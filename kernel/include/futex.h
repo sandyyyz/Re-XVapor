@@ -46,6 +46,14 @@
 struct futex {
     struct spinlock lock; // uncessary, using p->lock is ok
     struct queue waiting_queue;
+    /**
+     * Number of threads that hold a reference to this futex:
+     * every thread queued on (or just popped from) waiting_queue
+     * owns one reference. The futex is removed from the hash table
+     * and freed by the thread that drops the last reference.
+     * Protected by futex_hashtable.lock.
+     */
+    int refs;
 };
 
 struct robust_list {

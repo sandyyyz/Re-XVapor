@@ -23,7 +23,9 @@ int cond_wait(struct cond *cond, struct spinlock *mutex) {
 
     tcb_q_change_state(t, TCB_SLEEPING);
 
-    queue_push_back(&cond->waiting_queue, (void *)t);
+    /* the matching pop in cond_signal/broadcast takes the queue lock,
+     * so the push must take it too */
+    queue_push_back_atomic(&cond->waiting_queue, (void *)t);
 
     t->wait_chan_entry = &cond->waiting_queue; // !!!
 
@@ -51,11 +53,12 @@ void cond_signal(struct cond *cond) {
 
     if (!queue_isempty_atomic(&cond->waiting_queue)) {
         t = (struct tcb *)queue_pop_atomic(&cond->waiting_queue, 1); // remove it
-        acquire(&t->lock);
         if (t == NULL)
-            panic("cond signal : this cond has no object waiting queue");
+            return;
+        acquire(&t->lock);
         if (t->state != TCB_SLEEPING) {
-            printf("%s\n", t->state);
+            printf("cond signal: thread %d state=%d\n", t->tid, t->state);
+            release(&t->lock);
             panic("cond signal : this thread is not sleeping");
         }
         ASSERT(t->wait_chan_entry != NULL);
@@ -70,13 +73,13 @@ void cond_broadcast(struct cond *cond) {
     struct tcb *t;
     while (!queue_isempty_atomic(&cond->waiting_queue)) {
         t = (struct tcb *)queue_pop_atomic(&cond->waiting_queue, 1); // remove it
+        if (t == NULL)
+            break;
 
         acquire(&t->lock);
-        if (t == NULL)
-            panic("cond signal : this cond has no object waiting queue");
         if (t->state != TCB_SLEEPING) {
-            printf("%s\n", cond->waiting_queue.name);
-            printf("%s\n", t->state);
+            printf("cond broadcast: thread %d state=%d\n", t->tid, t->state);
+            release(&t->lock);
             panic("cond broadcast : this thread is not sleeping");
         }
         ASSERT(t->wait_chan_entry != NULL);

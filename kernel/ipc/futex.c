@@ -12,9 +12,9 @@ extern struct spinlock tickslock;
 extern struct spinlock timeout_lock;
 
 static uint64 __futex_hash_key(void *key);
-static void *__futex_hash_lookup(struct hash_table *table, void *key);
+static struct futex_hash_node *__futex_hash_lookup(struct hash_table *table, void *key);
 static int __futex_hash_insert(struct hash_table *table, void *fhnp);
-static void __futex_hash_delete(struct hash_table *table, void *uaddr);
+static struct futex_hash_node *__futex_hash_delete(struct hash_table *table, void *uaddr);
 static int futex_wait(uint64 uaddr, uint32 val, __nullable __kernel_space const struct timespec *timeout);
 
 struct hash_table futex_hashtable = {
@@ -23,9 +23,6 @@ struct hash_table futex_hashtable = {
 
 static struct hash_table_operation futex_hash_table_op = {
     .hash_key = __futex_hash_key,
-    .hash_lookup = __futex_hash_lookup,
-    .hash_insert = __futex_hash_insert,
-    .hash_delete = __futex_hash_delete,
 };
 
 void futex_hash_init() {
@@ -43,10 +40,10 @@ static uint64 __futex_hash_key(void *key){
  * 
  * @param table hash table
  * @param key key to lookup, here is the user address of futex
- * @return pointer to the struct futex (in the struct futex node)if found, otherwise NULL.
- * @attention call with holding the lock of hash table. and it will return with holding the lock of hash table.
+ * @return pointer to the futex hash node if found, otherwise NULL.
+ * @attention call with holding the lock of hash table.
  */
-static void *__futex_hash_lookup(struct hash_table *table, void *key) {
+static struct futex_hash_node *__futex_hash_lookup(struct hash_table *table, void *key) {
     uint64 uaddr = (uint64) key;
     struct hash_entry *entry = hash_get_entry(table, key);
     if (entry == NULL) {
@@ -56,7 +53,7 @@ static void *__futex_hash_lookup(struct hash_table *table, void *key) {
     struct futex_hash_node *pos, *n;
     list_for_each_entry_safe(pos, n, &entry->list, futex_hash_list_node) {
         if (pos->uaddr == uaddr) {
-            return pos->fp;
+            return pos;
         }
     }
     return NULL;
@@ -73,8 +70,8 @@ static void *__futex_hash_lookup(struct hash_table *table, void *key) {
 static int __futex_hash_insert(struct hash_table *table, void *fhnp) {
     struct futex_hash_node *fhn = (struct futex_hash_node *) fhnp;
     uint64 uaddr = fhn->uaddr;
-    struct futex *fp_old = (struct futex *) __futex_hash_lookup(table, (void *) uaddr);
-    if (fp_old != NULL) {
+    struct futex_hash_node *old = __futex_hash_lookup(table, (void *) uaddr);
+    if (old != NULL) {
         // same futex hash node exists
         return -1;
     }
@@ -90,93 +87,48 @@ static int __futex_hash_insert(struct hash_table *table, void *fhnp) {
 }
 
 /**
- * @brief delete a futex hash node from the hash table.
- * 
+ * @brief unlink a futex hash node from the hash table (without freeing).
+ *
  * @param table hash table
  * @param uaddr user address of futex
- * @attention call with holding the lock of hash table.And return with hash table lock held.
+ * @return the unlinked futex hash node, or NULL if not found.
+ * @attention call with holding the hash table lock.
  */
-static void __futex_hash_delete(struct hash_table *table, void *uaddr) {
-    struct futex_hash_node *fhn =
-            (struct futex_hash_node *) __futex_hash_lookup(table, uaddr); 
+static struct futex_hash_node *__futex_hash_delete(struct hash_table *table, void *uaddr) {
+    struct futex_hash_node *fhn = __futex_hash_lookup(table, uaddr);
     if (fhn == NULL) {
-        return;
+        return NULL;
     }
-    // Should I free futex here?
-    // Note that fp's lock is redundant, so it is NEVER acquired!
-    struct futex *fp = fhn->fp;
-    kfree(fp);
     list_del(&fhn->futex_hash_list_node);
-    kfree(fhn);
-    return;
-}
-
-/**
- * @brief free the futex structure and its hash node with the user address addr.
- * 
- * @param uaddr user address of futex
- */
-static void futex_free(uint64 uaddr) {
-    acquire(&futex_hashtable.lock);
-    futex_hashtable.op->hash_delete(&futex_hashtable, (void *) uaddr);
-    release(&futex_hashtable.lock);
+    return fhn;
 }
 
 static void futex_init(struct futex *fp, char *name) {
     initlock(&fp->lock, name);
     queue_init(&fp->waiting_queue, name, TCB_WAIT_QUEUE);
+    fp->refs = 0;
 }
 
 /**
- * @brief Get the futex object
- * 
- * @param uaddr user address of futex
- * @param assert if 1, return NULL if the futex does not exist, otherwise create a new futex(including the futex hash node)
- * @return pointer to the futex structure if found or created, otherwise NULL.
- * @attention will deal with hash table lock inside, and return without holding the hash table lock.So needn't to acquire the hash table lock before calling this function.
+ * @brief drop one reference of the futex; free it when the last one is gone.
+ *
+ * @param fp the futex whose reference is dropped
+ * @param uaddr user address of the futex (used to locate the hash node)
+ * @attention call with the hash table lock held. The caller must own a
+ *            reference (fp->refs > 0).
  */
-static struct futex *get_futex(uint64 uaddr, int assert) {
-    acquire(&futex_hashtable.lock);
-    struct futex *fp = NULL;
-    struct futex_hash_node *fhn = NULL;
+static void futex_put(struct futex *fp, uint64 uaddr) {
+    fp->refs--;
+    if (fp->refs > 0)
+        return;
 
-    fp = futex_hashtable.op->hash_lookup(&futex_hashtable, (void *) uaddr);
-    if (fp) {
-        /* find futex */
-        goto bad;
-    }
-    /* not found */
-
-    if (assert == 1) {
-        goto bad;
-    }
-    /* create futex */
-    fp = (struct futex *) kmalloc(sizeof(struct futex));
-    if (fp == NULL) {
-        Warn("get_futex: no free space for futex\n");
-        goto bad;
-    }
-    futex_init(fp, "futex");
-
-    fhn = (struct futex_hash_node *) kmalloc(sizeof(struct futex_hash_node));
-    if (fhn == NULL) {
-        Warn("get_futex: no free space for futex hash node\n");
-        goto bad;
-    }
-    fhn->uaddr = uaddr;
-    fhn->fp = fp;
-
-    futex_hashtable.op->hash_insert(&futex_hashtable, (void *) fhn);
-    release(&futex_hashtable.lock);
-
-    return fp;
-bad:
-    release(&futex_hashtable.lock);
-    if(fp)
-        kfree(fp);
-    if(fhn)
-        kfree(fhn);
-    return NULL;
+    struct futex_hash_node *fhn = __futex_hash_delete(&futex_hashtable, (void *) uaddr);
+    if (fhn == NULL)
+        panic("futex_put: futex not in hash table");
+    if (fhn->fp != fp)
+        panic("futex_put: hash node mismatch");
+    kfree(fhn);
+    kfree(fp);
 }
 
 /**
@@ -235,63 +187,122 @@ int do_futex(uint64 uaddr, int futex_op, uint32 val, __nullable __kernel_space c
 }
 
 /**
- * @brief wait on a futex at the user address uaddr until the value at uaddr is equal to val.
- * 
+ * @brief wait on a futex at the user address uaddr until the value at uaddr changes.
+ *
+ * Lock ordering (global, do not violate):
+ *   t->lock  ->  futex_hashtable.lock  ->  (queue ops on fp->waiting_queue)
+ * futex_wake never holds the hash lock while acquiring t->lock, so no
+ * deadlock cycle is possible between waiters and wakers.
+ *
  * @param uaddr user address
  * @param val val to wait for
  * @param timeout timeout of the wait operation, if NULL, wait indefinitely
- * @return return 0 on success, -1 on failure. 
+ * @return 0 on success, -1 on failure.
  */
 static int futex_wait(uint64 uaddr, uint32 val, __nullable __kernel_space const struct timespec *timeout) {
     uint32 uval = 0;
-    struct proc* p = myproc();
+    struct proc *p = myproc();
     struct tcb *t = mythread();
     struct futex *fp = NULL;
+    uint tmo = 0;
 
-    if(copyin(p->mm.pagetable, (char*)&uval, uaddr, sizeof(uval)) < 0) {
-        Warn("futex_wait: failed to read value from user address %p\n", (void *)uaddr);
+    /* compute the deadline BEFORE taking t->lock: get_timeout_ticks()
+     * acquires tickslock, and clockintr holds tickslock while acquiring
+     * t->lock (thread_wakeup_chan), so taking them in the reverse order
+     * can deadlock across harts. */
+    if (timeout)
+        tmo = get_timeout_ticks(timeout);
+
+    acquire(&t->lock);
+    acquire(&futex_hashtable.lock);
+
+    /* re-verify the value under the hash lock: a concurrent futex_wake
+     * holds this lock while popping waiters, so a wake can no longer slip
+     * in between the value check and the enqueue (lost wakeup). */
+    if (copyin(p->mm.pagetable, (char *) &uval, uaddr, sizeof(uval)) < 0) {
+        release(&futex_hashtable.lock);
+        release(&t->lock);
+        Warn("futex_wait: failed to read value from user address %p\n", (void *) uaddr);
         return -1;
     }
-    if(uval != val) {
-        // the value has changed, no need to wait
-#ifdef __DEBUG_FUTEX_WAIT
-        Warn("futex_wait: value at address %p is %d, expected %d\n", (void *)uaddr, uval, val);
-#endif
+    if (uval != val) {
+        /* the value has changed, no need to wait */
+        release(&futex_hashtable.lock);
+        release(&t->lock);
         return 0;
     }
 
-    /* futex wait */
-    fp = get_futex(uaddr, 0);
-    if(fp == NULL) {
-#ifdef __DEBUG_FUTEX_WAIT
-        Warn("futex_wait: failed to get futex for address %p", (void *)uaddr);
-#endif
-        return -1;
+    struct futex_hash_node *fhn = __futex_hash_lookup(&futex_hashtable, (void *) uaddr);
+    fp = (fhn != NULL) ? fhn->fp : NULL;
+    if (fp == NULL) {
+        /* create the futex on first wait */
+        fp = kmalloc(sizeof(struct futex));
+        if (fp == NULL) {
+            release(&futex_hashtable.lock);
+            release(&t->lock);
+            Warn("futex_wait: no free space for futex\n");
+            return -1;
+        }
+        futex_init(fp, "futex");
+
+        struct futex_hash_node *fhn = kmalloc(sizeof(struct futex_hash_node));
+        if (fhn == NULL) {
+            kfree(fp);
+            release(&futex_hashtable.lock);
+            release(&t->lock);
+            Warn("futex_wait: no free space for futex hash node\n");
+            return -1;
+        }
+        fhn->uaddr = uaddr;
+        fhn->fp = fp;
+        if (__futex_hash_insert(&futex_hashtable, (void *) fhn) < 0) {
+            /* someone else created it first: use theirs */
+            struct futex_hash_node *existing = __futex_hash_lookup(&futex_hashtable, (void *) uaddr);
+            if (existing == NULL)
+                panic("futex_wait: insert failed but lookup empty");
+            kfree(fhn);
+            fp = existing->fp;
+        }
     }
-    acquire(&timeout_lock);
-    acquire(&t->lock);
-    release(&timeout_lock);
-    tcb_q_change_state(t, TCB_SLEEPING);
+
+    /* take a reference and enqueue (we hold the hash lock) */
+    fp->refs++;
     queue_push_back(&fp->waiting_queue, t);
     t->wait_chan_entry = &fp->waiting_queue;
-    if(timeout) {
-        t->timeout = get_timeout_ticks(timeout);
-    }
+    if (tmo)
+        t->timeout = tmo;
+    tcb_q_change_state(t, TCB_SLEEPING);
 #ifdef __DEBUG_FUTEX_WAIT
-    Log("futex_wait: thread %d waiting on futex at address %p with value %d, timeout %d ticks\n", t->tid, (void *)uaddr, val, t->timeout);
+    Log("futex_wait: thread %d waiting on futex at address %p with value %d, timeout %d ticks\n", t->tid, (void *) uaddr, val, t->timeout);
 #endif
+    release(&futex_hashtable.lock);
     thread_sched();
 #ifdef __DEBUG_FUTEX_WAIT
-    Log("futex_wait: thread %d woke up from futex wait on address %p\n", t->tid, (void *)uaddr);
+    Log("futex_wait: thread %d woke up from futex wait on address %p\n", t->tid, (void *) uaddr);
 #endif
-    release(&t->lock);
 
+    /* Woken: either by futex_wake (already popped from the queue) or by
+     * the timeout machinery (still linked in the queue). Remove ourselves
+     * in the latter case, and drop our reference in both cases. */
+    fp = container_of(t->wait_chan_entry, struct futex, waiting_queue);
+    t->wait_chan_entry = NULL;
+    t->timeout = 0; // reset timeout
+
+    acquire(&futex_hashtable.lock);
+    if (!list_empty(&t->wait_list)) {
+        /* timed out (or otherwise woken while still queued): unlink self */
+        queue_remove(t, TCB_WAIT_QUEUE);
+    }
+    futex_put(fp, uaddr);
+    release(&futex_hashtable.lock);
+
+    release(&t->lock);
     return 0;
 }
 
 /**
- * @brief wakes at most val of the waiters that are waiting on the futex at the user address uaddr.
- * 
+ * @brief wakes at most nr_wake of the waiters that are waiting on the futex at the user address uaddr.
+ *
  * @param uaddr user address of futex
  * @param nr_wake number of waiters to wake up
  * @return the number of waiters that were woken up, or 0 if no waiters were waiting.
@@ -301,34 +312,32 @@ int futex_wake(uint64 uaddr, int nr_wake) {
     struct futex *fp = NULL;
     int ret = 0;
 #ifdef __DEBUG_FUTEX_WAKE
-    Log("futex_wake: waking up at most %d waiters on futex at address %p\n", nr_wake, (void *)uaddr);
+    Log("futex_wake: waking up at most %d waiters on futex at address %p\n", nr_wake, (void *) uaddr);
 #endif
-    fp = get_futex(uaddr, 1);
-    if (fp == NULL) {
-#ifdef __DEBUG_FUTEX_WAKE
-        Warn("futex_wake: futex not found for address %p\n", (void *)uaddr);
-#endif
-        return 0;
-    }
-    while (!queue_isempty_atomic(&fp->waiting_queue) && ret < nr_wake) {
-        t = (struct tcb *)queue_pop_atomic(&fp->waiting_queue, 1);
-        if (t == NULL)
-            panic("futex wakeup : no waiting queue");
-        if (t->state != TCB_SLEEPING) {
-            printf("%s\n", fp->waiting_queue.name);
-            printf("%s\n", t->state);
-            panic("futex wakeup : this thread is not sleeping");
+    while (ret < nr_wake) {
+        acquire(&futex_hashtable.lock);
+        struct futex_hash_node *fhn = __futex_hash_lookup(&futex_hashtable, (void *) uaddr);
+        if (fhn == NULL) {
+            release(&futex_hashtable.lock);
+            break;
         }
+        fp = fhn->fp;
+        t = queue_pop(&fp->waiting_queue, 1); /* we hold the hash lock */
+        release(&futex_hashtable.lock);
+        if (t == NULL)
+            break;
+
+        /* NOTE: t->lock is acquired WITHOUT holding the hash lock, so a
+         * concurrent waiter in its post-wakeup path (holding t->lock and
+         * waiting for the hash lock) can always make progress. */
         acquire(&t->lock);
-        ASSERT(t->wait_chan_entry != NULL);
-        t->wait_chan_entry = NULL;
-        tcb_q_change_state(t, TCB_RUNNABLE);
+        if (t->state == TCB_SLEEPING) {
+            tcb_q_change_state(t, TCB_RUNNABLE);
+        }
+        /* the thread was popped: its own post-wakeup path will notice the
+         * empty wait_list and simply drop its reference */
         release(&t->lock);
         ret++;
-    }
-
-    if (queue_isempty_atomic(&fp->waiting_queue)) {
-        futex_free(uaddr);
     }
     return ret;
 }

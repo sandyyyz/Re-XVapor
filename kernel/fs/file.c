@@ -109,12 +109,10 @@ void fileclose(struct file *f, int drop_ofile_cnt)
     release(&ftable.lock);
     return;
   }
-  if(f->private_data) {
-    f->fops->close(f);
-    if(f->istmp)
-      f->info.fs->fsops->unlink(f->info.path, 0);
-    f->fops->cleansf(f);
-  }
+  /* last reference gone: snapshot the file and detach the slot NOW,
+   * then release the ftable lock BEFORE doing any blocking I/O
+   * (ext4 closes / unlinks issue block reads and take sleeplocks;
+   * calling them with the ftable spinlock held can deadlock). */
   ff = *f;
   f->ref = 0;
   f->flags = 0;
@@ -127,9 +125,16 @@ void fileclose(struct file *f, int drop_ofile_cnt)
   memset(&f->dir, 0, sizeof(f->dir));
   release(&ftable.lock);
 
+  if(ff.private_data) {
+    ff.fops->close(&ff);
+    if(ff.istmp)
+      ff.info.fs->fsops->unlink(ff.info.path, 0);
+    ff.fops->cleansf(&ff);
+  }
+
   if(ff.type == FD_PIPE){
     pipeclose(ff.pipe, IS_WRITABLE(ff.flags));
-  } else if(ff.type == FD_INODE || ff.type == FD_DEVICE){ 
+  } else if(ff.type == FD_INODE || ff.type == FD_DEVICE){
   }
 }
 

@@ -27,6 +27,26 @@ int ext4_vmkdir(const char *pathname, mode_t mode);
 int ext4_vgetdents(struct file *fp, struct linux_dirent64 *dirp, int count);
 int ext4_vstatfs(struct vfs_filesystem *fs, struct statfs *buf);
 
+/* lwext4 is not thread-safe by itself: it expects the OS glue to provide
+ * a per-mount-point lock (see EXT4_MP_LOCK in ext4.c). Without it, every
+ * public lwext4 call runs unlocked and concurrent file operations corrupt
+ * the block cache / journal state. The lock must be a sleeplock because it
+ * is held across block I/O. */
+static struct sleeplock ext4_mp_slock;
+
+static void ext4_mp_lock_impl(void) {
+    acquiresleep(&ext4_mp_slock);
+}
+
+static void ext4_mp_unlock_impl(void) {
+    releasesleep(&ext4_mp_slock);
+}
+
+static const struct ext4_lock ext4_mp_locks = {
+    .lock = ext4_mp_lock_impl,
+    .unlock = ext4_mp_unlock_impl,
+};
+
 struct {
     struct ext4_mfile fpool[NFILE];
     spinlock_t lock;
@@ -105,6 +125,17 @@ int ext4_init()
     if (r != EOK)
     {
         printf("[ext4] mount error! r=%d\n", r);
+        return -1;
+    }
+
+    /* install the mount-point lock: from now on every lwext4 API call is
+     * serialized, making the whole ext4 stack safe against concurrent
+     * access from multiple threads */
+    initsleeplock(&ext4_mp_slock, "ext4_mp");
+    r = ext4_mount_setup_locks(mount_point, &ext4_mp_locks);
+    if (r != EOK)
+    {
+        printf("[ext4] mount setup locks error! r=%d\n", r);
         return -1;
     }
 

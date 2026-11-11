@@ -332,6 +332,13 @@ thread_sleep(void *chan, struct spinlock *lk, __nullable const struct timespec *
 {
 //   struct proc *p = myproc();
   struct tcb *t  = mythread();
+  /*
+   * Compute the deadline BEFORE acquiring t->lock: get_timeout_ticks()
+   * takes tickslock, while clockintr() holds tickslock and acquires
+   * t->lock (via thread_wakeup_chan). Taking them in the reverse order
+   * deadlocks across harts.
+   */
+  uint tmo = timeout ? get_timeout_ticks(timeout) : 0;
   // Must acquire p->lock in order to
   // change p->state and then call sched.
   // Once we hold p->lock, we can be
@@ -347,8 +354,8 @@ thread_sleep(void *chan, struct spinlock *lk, __nullable const struct timespec *
 
   // Go to sleep.
   t->chan = chan;
-  if(timeout)
-    t->timeout = get_timeout_ticks(timeout);
+  if(tmo)
+    t->timeout = tmo;
   // p->state = SLEEPING;
   tcb_q_change_state(t, TCB_SLEEPING);
   // sched();
@@ -377,16 +384,19 @@ void thread_wakeup_timeout(uint ticks_now)
     for(t = tcb_pool; t < &tcb_pool[NTHREADS]; t++) {
         if(t != cur_thread) {
             acquire(&t->lock);
-            if(t->state == TCB_SLEEPING && t->timeout == ticks_now) {
+            /* wake EVERY thread whose deadline has passed: a strict
+             * equality check misses threads when several of them time
+             * out on the same tick (the old code broke out of the scan
+             * after the first match) or when a tick was skipped. */
+            if(t->state == TCB_SLEEPING && t->timeout != 0 && t->timeout <= ticks_now) {
 #ifdef __DEBUG_WAKEUP_TIMEOUT
                 Log("thread_wakeup_timeout: thread %d wakeup on timeout %d", t->tid, t->timeout);
 #endif
                 tcb_q_change_state(t, TCB_RUNNABLE);
-                // t->timeout = UINT64_MAX; // reset timeout
                 release(&t->lock);
-                break;
+            } else {
+                release(&t->lock);
             }
-            release(&t->lock);
         }
     }
     return;
@@ -662,5 +672,9 @@ uint get_timeout_ticks(const struct timespec *ts) {
     uint ticks0 = ticks;
     release(&tickslock);
     uint rticks = TIMESPEC2TICKS(*ts);
-    return rticks + ticks0;
+    /* round the deadline up by one tick: the tick counter has no phase
+     * relation to this call, so "ticks0 + rticks" can elapse in as little
+     * as (rticks-1)*INTERVAL. The extra tick guarantees we always sleep
+     * at least the requested duration (xv6-style round-up). */
+    return rticks + 1 + ticks0;
 }  

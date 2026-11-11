@@ -10,7 +10,10 @@
 #define ROOTDEV       1  // device number of file system root disk
 #define BLOCKMAJOR   1  // major number of block device
 #define MAXARG       512  // max exec arguments
-#define MAXENV       8  // max exec environment variables
+/* busybox re-execs applets with the inherited environment plus its own
+ * variables (PWD, SHLVL, ...), which easily exceeds 8 entries; the old
+ * limit made every external command fail with EPERM */
+#define MAXENV       64  // max exec environment variables
 #define MAXOPBLOCKS  10  // max # of blocks any FS op writes
 #define LOGSIZE      (MAXOPBLOCKS*3)  // max data blocks in on-disk log
 #define NBUF         (MAXOPBLOCKS*3)  // size of disk block cache

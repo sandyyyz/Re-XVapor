@@ -36,10 +36,27 @@
 #include "buf.h"
 #include "debug.h"
 #include "thread.h"
+#include "sleeplock.h"
 
 #ifndef BSIZE
 #define BSIZE 512
 #endif
+
+/* lwext4's block cache calls bdev->lock/bdev->unlock around its cache
+ * management; a real lock is required for multi-threaded access. It must
+ * be a sleeplock: it is held while the block device does I/O (which can
+ * sleep in the bio layer). */
+static struct sleeplock ext4_blockdev_slock;
+
+static int blockdev_lock_impl(void) {
+    acquiresleep(&ext4_blockdev_slock);
+    return EOK;
+}
+
+static int blockdev_unlock_impl(void) {
+    releasesleep(&ext4_blockdev_slock);
+    return EOK;
+}
 
 /**********************BLOCKDEV INTERFACE**************************************/
 static int blockdev_open(struct ext4_blockdev *bdev);
@@ -59,7 +76,7 @@ EXT4_BLOCKDEV_STATIC_INSTANCE(blockdev, BSIZE, (uint64)1 << 32, blockdev_open,
 /******************************************************************************/
 static int blockdev_open(struct ext4_blockdev *bdev)
 {
-	/*blockdev_open: skeleton*/
+	initsleeplock(&ext4_blockdev_slock, "ext4_bd");
 	return EOK;
 }
 
@@ -117,14 +134,12 @@ static int blockdev_close(struct ext4_blockdev *bdev)
 
 static int blockdev_lock(struct ext4_blockdev *bdev)
 {
-	/*blockdev_lock: skeleton*/
-	return EOK;
+	return blockdev_lock_impl();
 }
 
 static int blockdev_unlock(struct ext4_blockdev *bdev)
 {
-	/*blockdev_unlock: skeleton*/
-	return EOK;
+	return blockdev_unlock_impl();
 }
 
 /******************************************************************************/
