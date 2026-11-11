@@ -59,6 +59,7 @@
 [SYS_setgid] sys_setgid,
 [SYS_setuid] sys_setuid,
 [SYS_times] sys_times,
+[SYS_setpgid] sys_setpgid,
 [SYS_getpgid] sys_getpgid,
 [SYS_uname] sys_uname,
 [SYS_gettimeofday] sys_gettimeofday,

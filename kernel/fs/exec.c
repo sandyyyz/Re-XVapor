@@ -55,7 +55,8 @@ int execve(char *path, char **argv, char **envp)
 
   if((f = filealloc()) == 0)
     return -1;
-  get_absolute_path(path, myproc()->cinfo.path, abs_path);
+  if (get_absolute_path(path, myproc()->cinfo.path, abs_path, sizeof(abs_path)) < 0)
+    return -1;
 #ifdef __DEBUG_EXECVE
   Log("execve abs_path: %s, path %s, cinfo.path %s", abs_path, path, myproc()->cinfo.path);
 #endif

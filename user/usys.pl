@@ -72,6 +72,7 @@ entry("sigreturn");
 entry("setgid");
 entry("setuid");
 entry("times");
+entry("setpgid");
 entry("getpgid");
 entry("uname");
 entry("gettimeofday");

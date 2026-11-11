@@ -184,7 +184,7 @@ void install_rootfs(void);
 void init_vfssw(void);
 void init_vfsmlist(void);
 
-void get_absolute_path(const char *path, const char *cwd, char *absolute_path);
+int get_absolute_path(const char *path, const char *cwd, char *absolute_path, size_t dstsz);
 struct inode *ifind_fempty(void *pdata);
 void init_vfs_mtable();
 int vfs_mount(struct vfs_filesystem *fs, char *path);

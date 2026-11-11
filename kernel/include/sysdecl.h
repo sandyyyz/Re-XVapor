@@ -59,6 +59,7 @@ extern uint64 sys_sigreturn(void);
 extern uint64 sys_setgid(void);
 extern uint64 sys_setuid(void);
 extern uint64 sys_times(void);
+extern uint64 sys_setpgid(void);
 extern uint64 sys_getpgid(void);
 extern uint64 sys_uname(void);
 extern uint64 sys_gettimeofday(void);

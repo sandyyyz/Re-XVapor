@@ -10,6 +10,8 @@
 #include "rc.h"
 #include "futex.h"
 
+extern struct proc proc[NPROC];
+
 /**
  * @brief clock_nanosleep() allows the calling thread to
        sleep for an interval specified with nanosecond precision.  It
@@ -156,6 +158,26 @@ uint64 sys_nanosleep(void)
     release(&tickslock);
     return 0;
 }
+
+/**
+ * @brief look up a live process by pid.
+ *
+ * @param pid process id, 0 means the calling process
+ * @return pointer to the process, or NULL if not found.
+ * @details PIDs are allocated from a monotonic counter and must NOT be
+ * used as indices into proc[] (NPROC is 16 while pids go up to 2^16:
+ * proc[pid] used to read far out of bounds).
+ */
+static struct proc *find_proc_by_pid(pid_t pid) {
+  if (pid == 0)
+    return myproc();
+  for (int i = 0; i < NPROC; i++) {
+    if (proc[i].state != UNUSED && proc[i].pid == pid)
+      return &proc[i];
+  }
+  return NULL;
+}
+
 
 uint64
 sys_getppid(void) {
@@ -504,19 +526,12 @@ uint64 sys_prlimit64(void) {
     rlim64_to_rlim(&new_limit64, &new_limit);
   }
 
-  if (pid) {
-    for (int i = 0; i < NPROC; i++) {
-        if (proc[i].pid == pid) {
-            p = &proc[i];
-            break;
-        }
-    }
-  } else {
-    p = myproc();
-  }
+  p = find_proc_by_pid(pid);
 
   if (!p) {
-    panic("proc get error\n");
+    /* a bad pid must return an error, not panic the kernel (this was
+     * reachable with any nonexistent pid from user space) */
+    return -ESRCH;
   }
   acquire(&p->lock);
 
@@ -554,13 +569,10 @@ uint64 sys_getpgid(void) {
   pid_t pid,pgid;
   struct proc *p = NULL;
   argint(0, &pid); // Get the process ID from the syscall argument
-  
-  p = &proc[pid]; // Find the process by its ID
-  if (pid < 0 || pid >= NPROC || p == NULL) {
+
+  p = find_proc_by_pid(pid);
+  if (p == NULL) {
     return -1; // Invalid process ID or process not found
-  }
-  if (p->state == UNUSED) {
-    return -1; // Process is not in use
   }
   acquire(&p->lock); // Acquire the process lock to ensure thread safety
   pgid = p->pgid; // Get the process group ID
@@ -591,19 +603,14 @@ uint64 sys_setpgid(void) {
   if(pgid < 0 || pgid >= NPROC_GROUP) {
     return -1; // Invalid process group ID
   }
-  if(pid == 0) {
-    p = myproc(); // If pid is 0, use the current process
-  } else {
-    p = &proc[pid]; // Otherwise, find the process by its ID
-  }
-  if (p == NULL || p->state == UNUSED) {
+  p = find_proc_by_pid(pid);
+  if (p == NULL) {
     return -1; // Process not found or not in use
   }
   acquire(&p->lock); // Acquire the process lock to ensure thread safety
   if (pgid == 0) {
     pgid = p->pid; // If pgid is 0, set it to the process ID
   }
-  acquire(&p->lock);
   p->pgid = pgid; // Set the process group ID
   release(&p->lock); // Release the process lock
 

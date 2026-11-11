@@ -59,6 +59,7 @@
 #define SYS_setgid 144
 #define SYS_setuid 146
 #define SYS_times 153
+#define SYS_setpgid 154
 #define SYS_getpgid 155
 #define SYS_uname 160
 #define SYS_gettimeofday 169

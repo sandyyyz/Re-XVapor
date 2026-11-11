@@ -20,7 +20,6 @@
 extern struct file_ops ext4_fops;
 extern struct file_ops xv6fs_fops;
 
-static struct inode* namex(char *path, int nameiparent, char *name);
 
 
 struct superblock sb[NDEV];
@@ -241,7 +240,8 @@ struct vfs_filesystem * vfs_resolve_fs(const char* path) {
   int longest_match_len = -1;
   char abs_path[MAXPATH] = {0};
 
-  get_absolute_path(path, "/", abs_path);
+  if (get_absolute_path(path, "/", abs_path, sizeof(abs_path)) < 0)
+    return NULL;
   // printf("vfs_resolve_fs: abs_path = %s\n", abs_path);
 
   acquire(&vfs_mount_table.lock);
@@ -252,7 +252,11 @@ struct vfs_filesystem * vfs_resolve_fs(const char* path) {
 
       int len = strlen(mp);
 
-      if (substr_cmp(mp, abs_path) == 0) {
+      /* a mount point must match up to a path-component boundary:
+       * plain prefix matching made mount "/a" capture "/about".
+       * The root mount "/" matches every absolute path. */
+      if (substr_cmp(mp, abs_path) == 0 &&
+          (len == 1 || abs_path[len] == '/' || abs_path[len] == '\0')) {
           if (len > longest_match_len) {
               longest_match_len = len;
               selected_fs = fs;
@@ -273,31 +277,60 @@ struct vfs_filesystem * vfs_resolve_fs(const char* path) {
  * @param absolute_path pointer to the buffer to store the absolute path
  * @attention If path is NULL, it will return the current working directory.
  */
-void get_absolute_path(const char *path, const char *cwd, char *absolute_path) {
-    if (path == NULL) {
-        strncpy(absolute_path, cwd, strlen(cwd));
-    } else if (path[0] == '/') {
-        strcpy(absolute_path, path);
+static struct inode* namex(char *path, int nameiparent, char *name);
+
+int get_absolute_path(const char *path, const char *cwd, char *absolute_path, size_t dstsz) {
+    size_t n = 0;
+
+    if (absolute_path == NULL || dstsz == 0 || cwd == NULL)
+        return -1;
+
+    /* join cwd and path into the buffer with bounds checking: the old
+     * unbounded strcpy/strcat could write ~2*MAXPATH bytes into a
+     * MAXPATH stack buffer (user-controlled: cwd + relative path),
+     * smashing the kernel stack from any *at() syscall */
+    if (path != NULL && path[0] == '/') {
+        if (strlen(path) >= dstsz)
+            return -1;
+        strncpy(absolute_path, path, dstsz - 1);
+        absolute_path[dstsz - 1] = '\0';
     } else {
-        strcpy(absolute_path, cwd);
-        strcat(absolute_path, "/");
-        strcat(absolute_path, path);
+        n = strlen(cwd);
+        if (n >= dstsz)
+            return -1;
+        strncpy(absolute_path, cwd, dstsz - 1);
+        absolute_path[dstsz - 1] = '\0';
+        if (path != NULL) {
+            if (n > 0 && absolute_path[n - 1] != '/') {
+                if (n + 1 >= dstsz)
+                    return -1;
+                absolute_path[n] = '/';
+                absolute_path[n + 1] = '\0';
+                n++;
+            }
+            if (n + strlen(path) >= dstsz)
+                return -1;
+            strncpy(absolute_path + n, path, dstsz - n - 1);
+            absolute_path[dstsz - 1] = '\0';
+        }
     }
-    // handle ./ and ../
+
+    /* normalize ./ and ../ components IN PLACE: every component move
+     * only shortens the string, so no overflow is possible */
     char *p = absolute_path;
     while (*p != '\0') {
         if (*p == '.' && *(p + 1) == '/') {
-            strcpy(p, p + 2);
+            memmove(p, p + 2, strlen(p + 2) + 1);
         } else if (*p == '.' && *(p + 1) == '.' && *(p + 2) == '/') {
-            char *q = p - 2;
-            while (q >= absolute_path && *q != '/') {
+            char *q = (p > absolute_path) ? p - 2 : absolute_path;
+            while (q > absolute_path && *q != '/') {
                 q--;
             }
-            if (q >= absolute_path) {
-                strcpy(q + 1, p + 3);
+            if (q > absolute_path) {
+                memmove(q + 1, p + 3, strlen(p + 3) + 1);
                 p = q;
             } else {
-                strcpy(absolute_path, p + 3);
+                memmove(absolute_path, p + 3, strlen(p + 3) + 1);
                 p = absolute_path;
             }
         } else {
@@ -305,51 +338,37 @@ void get_absolute_path(const char *path, const char *cwd, char *absolute_path) {
         }
     }
 
-    /* handle trailing . and .. */
-    p = absolute_path + strlen(absolute_path) - 2;
-    if ((*p == '/' || *p == '.') && *(p + 1) == '.' && *(p + 2) == '\0') {
-        *p = *(p + 1) = *(p + 2) = '\0';
-    }
-    p--;
-    if (*p == '/' && *(p + 1) == '.' && *(p + 2) == '.' && *(p + 3) == '\0') {
-        if (p == absolute_path) {
-            *(p + 1) = *(p + 2) = *(p + 3) = '\0';
-            return;
-        }
-        char *q = p - 1;
-        while (q >= absolute_path && *q != '/') {
+    /* strip trailing slashes / "./" / ".." */
+    n = strlen(absolute_path);
+    p = absolute_path + n;
+    while (p > absolute_path + 1 && *(p - 1) == '/')
+        p--;
+    *p = '\0';
+
+    n = strlen(absolute_path);
+    if (n >= 2 && absolute_path[n - 1] == '.' && absolute_path[n - 2] == '.' &&
+        (n == 2 || absolute_path[n - 3] == '/')) {
+        /* ends with "..": drop the last component */
+        char *q = absolute_path + n - 3;
+        while (q > absolute_path && *q != '/')
             q--;
-        }
-        if (q >= absolute_path) {
+        if (q > absolute_path)
             *q = '\0';
-            p = q;
-        } else {
-            strcpy(absolute_path, p + 4);
-            p = absolute_path;
-        }
+        else
+            absolute_path[1] = '\0';
+    } else if (n >= 1 && absolute_path[n - 1] == '.') {
+        /* ends with ".": drop it */
+        absolute_path[n - 1] = '\0';
+        n = strlen(absolute_path);
+        if (n >= 1 && absolute_path[n - 1] == '/')
+            absolute_path[n - 1] = '\0';
     }
 
-
-    while (absolute_path[0] == '/' && absolute_path[1] == '/') {
-        strcpy(absolute_path, absolute_path + 1);
+    if (absolute_path[0] == '\0') {
+        absolute_path[0] = '/';
+        absolute_path[1] = '\0';
     }
-    size_t len = strlen(absolute_path);
-    if (absolute_path[len - 1] == '/') {
-        absolute_path[len - 1] = '\0';
-        --len;
-    }
-    if (strlen(absolute_path) == 0) {
-        strcpy(absolute_path, "/");
-    } else if (absolute_path[0] != '/') {
-        size_t len2 = strlen(absolute_path);
-        char *x = absolute_path + len2;
-        *(x + 1) = 0;
-        while (x > absolute_path) {
-            *x = *(x - 1);
-            x--;
-        }
-        *x = '/';
-    }
+    return 0;
 }
 
 int sb_set_blocksize(struct superblock *sb, int size)

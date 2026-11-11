@@ -256,7 +256,9 @@ struct inode *ext4_namei(char *rel_path) {
     uint32_t ino;
     char abs_path[MAXPATH];
     char *cwd = myproc()->cinfo.path;
-    get_absolute_path(rel_path, cwd, abs_path);
+    if (get_absolute_path(rel_path, cwd, abs_path, sizeof(abs_path)) < 0) {
+        return NULL;
+    }
     if (abs_path == NULL) {
         printf("[ext4] get_absolute_path error!\n");
         return NULL;
@@ -572,7 +574,11 @@ int ext4_vstat(char *path, struct kstat *st) {
     st->st_gid = ext4_inode_get_gid(&inode);
     st->st_rdev = 0;
     st->st_size = (off_t) inode.size_lo;
-    st->st_blksize = inode.size_lo / inode.blocks_count_lo;
+    /* an empty file has blocks_count_lo == 0: the division used to
+     * raise an integer divide exception inside the kernel (user-
+     * triggerable panic on stat of any empty file) */
+    st->st_blksize = inode.blocks_count_lo
+                         ? (inode.size_lo / inode.blocks_count_lo) : 512;
     st->st_blocks = (blkcnt_t) inode.blocks_count_lo;
     st->st_atime_sec = 0;
     st->st_atime_nsec = 0;
@@ -608,18 +614,23 @@ int ext4_vfstat(struct file *f, struct kstat *st) {
     st->st_dev = 0;
     st->st_ino = ref.index;
     st->st_mode = ref.inode->mode;
-    st->st_nlink = ref.inode->size_lo;
+    st->st_nlink = ref.inode->links_count; /* was size_lo (file size!) */
     st->st_uid = 0;
     st->st_gid = 0;
     st->st_rdev = 0;
     st->st_size = ref.inode->size_lo;
-    st->st_blksize = ref.inode->size_lo / ref.inode->blocks_count_lo;
+    /* empty file: blocks_count_lo == 0 must not divide by zero */
+    st->st_blksize = ref.inode->blocks_count_lo
+                         ? (ref.inode->size_lo / ref.inode->blocks_count_lo) : 512;
     st->st_blocks = (uint64) ref.inode->blocks_count_lo;
 
     st->st_atime_sec = ext4_inode_get_access_time(ref.inode);
     st->st_ctime_sec = ext4_inode_get_change_inode_time(ref.inode);
     st->st_mtime_sec = ext4_inode_get_modif_time(ref.inode);
 
+    /* release the inode reference taken above (it was never returned,
+     * pinning lwext4 inode refs forever) */
+    ext4_fs_put_inode_ref(&ref);
 
     return EOK;
 }
@@ -736,6 +747,8 @@ int ext4_temp_vgentdents(struct file *fp, __user_space struct linux_dirent64 *u_
         }
         if(de->entry_length <= 0) {
             printf("[ext4] de->rec_len <= 0!\n");
+            /* the kalloc'ed page leaked on this error path */
+            kfree(dirp);
             return -1;
         }
         reclen = sizeof(struct linux_dirent64) + de->name_length + 1;
@@ -829,11 +842,13 @@ int ext4_vgetdents(struct file *fp, __kernel_space struct linux_dirent64 *dirp, 
     d = dirp;
     while(1) {
         de = ext4_dir_entry_next(&dir);
-        if(de->inode == 0) {
-            continue;
-        }
+        /* the NULL check used to come AFTER the dereference, and
+         * inode==0 entries spun forever without advancing */
         if(de == NULL) {
             break;
+        }
+        if(de->inode == 0) {
+            continue;
         }
         if(de->entry_length <= 0) {
             printf("[ext4] de->rec_len <= 0!\n");

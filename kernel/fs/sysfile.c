@@ -90,10 +90,29 @@ static int fdalloc_spec(struct file *f, int spec_fd) {
   return spec_fd;
 }
 
-static void get_abpath_from_dirfd(__nullable const char* path, int dirfd, char* abs_path) {
+/**
+ * @brief resolve a path relative to a dirfd into abs_path.
+ * @return 0 on success, -1 on a bad dirfd or overlong path.
+ * @details dirfd used to index p->ofile[] unchecked: any negative or
+ *          out-of-range value read kernel memory out of bounds, and an
+ *          empty slot was a NULL deref.
+ */
+static int get_abpath_from_dirfd(__nullable const char* path, int dirfd, char* abs_path) {
   struct proc *p = myproc();
-  const char *dirpath = dirfd == AT_FDCWD ? p->cinfo.path : p->ofile[dirfd]->info.path;
-  get_absolute_path(path, dirpath, abs_path);
+  struct file *f;
+  const char *dirpath;
+
+  if (dirfd == AT_FDCWD) {
+    dirpath = p->cinfo.path;
+  } else {
+    if (dirfd < 0 || dirfd >= NOFILE)
+      return -1;
+    f = p->ofile[dirfd];
+    if (f == NULL || f->info.path == NULL || f->info.path[0] == '\0')
+      return -1;
+    dirpath = f->info.path;
+  }
+  return get_absolute_path(path, dirpath, abs_path, MAXPATH);
 }
 
 uint64
@@ -318,8 +337,10 @@ uint64 sys_link(void)
   argstr(0, oldpath, MAXPATH);
   argstr(1, newpath, MAXPATH);
 
-  get_abpath_from_dirfd(oldpath, AT_FDCWD, oldpath_abs);
-  get_abpath_from_dirfd(newpath, AT_FDCWD, newpath_abs);
+  if (get_abpath_from_dirfd(oldpath, AT_FDCWD, oldpath_abs) < 0)
+    return -1;
+  if (get_abpath_from_dirfd(newpath, AT_FDCWD, newpath_abs) < 0)
+    return -1;
 
   return generic_link(oldpath_abs, newpath_abs, 0);
 }
@@ -336,8 +357,10 @@ uint64 sys_linkat(void) {
   argstr(3, newpath, MAXPATH);
   argint(4, &flags);
 
-  get_abpath_from_dirfd(oldpath, olddirfd, abs_oldpath);
-  get_abpath_from_dirfd(newpath, newdirfd, abs_newpath);
+  if (get_abpath_from_dirfd(oldpath, olddirfd, abs_oldpath) < 0)
+    return -1;
+  if (get_abpath_from_dirfd(newpath, newdirfd, abs_newpath) < 0)
+    return -1;
 
   return generic_link(abs_oldpath, abs_newpath, flags);
 }
@@ -375,7 +398,8 @@ uint64 sys_unlink(void)
     printf("sys_unlink: argstr failed\n");
     return -1;
   }
-  get_abpath_from_dirfd(path, AT_FDCWD, abs_path);
+  if (get_abpath_from_dirfd(path, AT_FDCWD, abs_path) < 0)
+    return -1;
 
   return generic_unlink(abs_path, 0);
 }
@@ -399,7 +423,8 @@ uint64 sys_unlinkat(void) {
   }
   argint(2, &flags);
   
-  get_abpath_from_dirfd(path, dirfd, abs_path);
+  if (get_abpath_from_dirfd(path, dirfd, abs_path) < 0)
+    return -1;
   
   return generic_unlink(abs_path, flags);
 }
@@ -464,7 +489,8 @@ uint64 sys_mkdirat(void) {
   }
   argint(0, &dirfd);
   arguint32(2, &mode);
-  get_abpath_from_dirfd(path, dirfd, abs_path);
+  if (get_abpath_from_dirfd(path, dirfd, abs_path) < 0)
+    return -1;
   // printf("sys_mkdirat: abs_path = %s\n", abs_path);
   return generic_mkdir(abs_path, mode);
 }
@@ -544,7 +570,8 @@ uint64 sys_mknodat(void) {
     printf("sys_mknodat: argstr failed\n");
     return -1;
   }
-  get_abpath_from_dirfd(path, dirfd, abs_path);
+  if (get_abpath_from_dirfd(path, dirfd, abs_path) < 0)
+    return -1;
   printf("sys_mknodat: abs_path = %s\n", abs_path);
 
   return generic_mknod(abs_path, mode, dev);
@@ -567,7 +594,12 @@ uint64 sys_chdir(void)
   struct vfs_filesystem *fs = NULL;
   if(argstr(0, path, MAXPATH) < 0)
     return -1;
-  get_absolute_path(path, cwd, abs_path);
+  /* the join is bounds-checked now; the old strlen() check ran after
+   * the buffer had already been overrun */
+  if (get_absolute_path(path, cwd, abs_path, sizeof(abs_path)) < 0) {
+    printf("sys_chdir: path too long\n");
+    return -1;
+  }
   fs = vfs_resolve_fs(abs_path);
 
   if(strlen(abs_path) >= MAXPATH) {
@@ -934,7 +966,8 @@ uint64 sys_openat(void) {
   argint(3, &omode);
 
   // printf("[sys_openat] dirfd = %d, path = %s, flags = %d, omode = %d\n", dirfd, path, flags, omode);
-  get_abpath_from_dirfd(path, dirfd, abs_path);
+  if (get_abpath_from_dirfd(path, dirfd, abs_path) < 0)
+    return -1;
 #ifdef __DEBUG_SYS_OPENAT
   Log("[sys_openat] abs_path = %s, flags = 0x%x, omode = 0x%x", abs_path, flags, omode);
 #endif
@@ -1032,7 +1065,8 @@ uint64 sys_fstatat() {
   argaddr(2, &statbuf);
   argint(3, &flags);
 
-  get_abpath_from_dirfd(pathname, dirfd, abs_path);
+  if (get_abpath_from_dirfd(pathname, dirfd, abs_path) < 0)
+    return -1;
 #ifdef __DEBUG_SYS_FSTATAT
   Log("[sys_fstatat] abs_path = %s", abs_path);
 #endif
@@ -1337,7 +1371,8 @@ uint64 sys_faccessat(void) {
   }
   argint(2, &amode);
   argint(3, &flag);
-  get_abpath_from_dirfd(path, dirfd, abs_path);
+  if (get_abpath_from_dirfd(path, dirfd, abs_path) < 0)
+    return -1;
 #ifdef __DEBUG_SYS_FACCESSAT
   printf("sys_faccessat: abs_path = %s, amode = %d, flag = %d\n", abs_path, amode, flag);
 #endif
@@ -1382,7 +1417,8 @@ int generic_utimensat(int dirfd, __nullable char *pathname, __nullable struct ti
     printf("generic_utimensat: flags & ~AT_SYMLINK_NOFOLLOW is not supported\n");
     return -1;
   }
-  get_abpath_from_dirfd(pathname, dirfd, abs_path);
+  if (get_abpath_from_dirfd(pathname, dirfd, abs_path) < 0)
+    return -1;
   
 #ifdef __DEBUG_GENERIC_UTIMENSAT
   Log("[generic_utimensat] dirfd = %d, pathname = %s, abs_path = %s, flags = %d", dirfd, pathname ? pathname : "NULL", abs_path, flags);
@@ -1811,10 +1847,18 @@ uint64 sys_renameat2() {
   }
   argint(4, &flags);
 
-  get_abpath_from_dirfd(oldpath, olddirfd, oldpath_abs);
-  get_abpath_from_dirfd(newpath, newdirfd, newpath_abs);
+  if (get_abpath_from_dirfd(oldpath, olddirfd, oldpath_abs) < 0)
+    return -1;
+  if (get_abpath_from_dirfd(newpath, newdirfd, newpath_abs) < 0)
+    return -1;
 
   fs = vfs_resolve_fs(oldpath_abs);
+  /* resolve_fs / fsops->rename were used unchecked: an unresolvable
+   * path NULL-deref'd the kernel */
+  if (fs == NULL || fs->fsops == NULL || fs->fsops->rename == NULL) {
+    printf("[sys_renameat2] cannot resolve %s\n", oldpath_abs);
+    return -1;
+  }
 
   int r = fs->fsops->rename(oldpath_abs, newpath_abs);
 #ifdef __DEBUG_SYS_RENAMEAT2
