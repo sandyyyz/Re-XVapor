@@ -23,7 +23,7 @@ extern char trampoline[], uservec[], userret[], __user_rt_sigreturn[];
 
 atomic_t nextpid;
 
-static int inline allocpid(){ return atomic_inc_return(&nextpid);}
+static int inline allocpid(){ return atomic_fetch_inc(&nextpid);}
 
 // cpu table
 struct cpu cpus[NCPU];
@@ -296,9 +296,9 @@ void freeproc(struct proc *p)
 
   list_for_each_entry_safe(t, tt, &(p->tg.threads), threads) {
     list_del_reinit(&t->threads);
-    /* atomic_dec_return yields the OLD value: 0 means the count was
+    /* atomic_fetch_dec yields the OLD value: 0 means the count was
      * already zero before this drop (underflow) */
-    if (atomic_dec_return(&p->tg.thread_cnt) == 0)
+    if (atomic_fetch_dec(&p->tg.thread_cnt) == 0)
       panic("freeproc: thread count underflow\n");
     acquire(&t->lock);
     free_thread(t);
@@ -619,7 +619,7 @@ int do_clone(int flags, uint64 stack, uint64 ptid, uint64 tls, uint64 ctid)
       acquire(&p->tg.lock);
       list_del_reinit(&t->threads);
       release(&p->tg.lock);
-      atomic_dec_return(&p->tg.thread_cnt);
+      atomic_fetch_dec(&p->tg.thread_cnt);
       free_thread(t);
       release(&t->lock);
       return -1;
@@ -675,7 +675,7 @@ int do_clone(int flags, uint64 stack, uint64 ptid, uint64 tls, uint64 ctid)
     printf("CLONE_SIGHAND\n");
 #endif
     t->sigs = p->tg.group_leader->sigs; // share the signal handler
-    atomic_add_return(&t->sigs->ref, 1); // increment the reference count
+    atomic_fetch_add(&t->sigs->ref, 1); // increment the reference count
   } else {
     sighandinit(t); // init the signal handler
   }
@@ -802,7 +802,7 @@ bad:
     acquire(&p->tg.lock);
     list_del_reinit(&t->threads);
     release(&p->tg.lock);
-    atomic_dec_return(&p->tg.thread_cnt);
+    atomic_fetch_dec(&p->tg.thread_cnt);
     free_thread(t);
     release(&t->lock);
   }

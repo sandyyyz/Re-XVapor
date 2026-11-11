@@ -60,7 +60,7 @@ void kfree(void *pa) {
   kmem.freelist = r;
   release(&kmem.lock);
 
-  atomic_inc_return(&g_freecnt);
+  atomic_fetch_inc(&g_freecnt);
 }
 
 // 1. 尝试从freelist中取
@@ -77,9 +77,10 @@ void *kalloc(void) {
     kmem.freelist = r->next;
   release(&kmem.lock);
 
-  if (r)
+  if (r) {
     memset((char *)r, 0, PGSIZE); // fill with junk
-  atomic_inc_return(&g_freecnt);
+    atomic_fetch_dec(&g_freecnt);
+  }
   return (void *)r;
 }
 
@@ -95,10 +96,10 @@ void *kzalloc(void) {
     kmem.freelist = r->next;
   release(&kmem.lock);
 
-  if (r)
+  if (r) {
     memset((char *)r, 0, PGSIZE); // fill with junk
-
-  atomic_inc_return(&g_freecnt);
+    atomic_fetch_dec(&g_freecnt);
+  }
   return (void *)r;
 }
 

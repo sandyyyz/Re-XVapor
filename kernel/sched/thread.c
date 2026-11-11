@@ -18,7 +18,7 @@ queue_t unused_t_queue, used_t_queue, runnable_t_queue, sleeping_t_queue;
 
 atomic_t next_tid = ATOMIC_INIT(1); // tid
 
-static inline tid_t alloctid() {return atomic_inc_return(&next_tid);}
+static inline tid_t alloctid() {return atomic_fetch_inc(&next_tid);}
 
 
 void TCB_Q_ALL_INIT() {
@@ -194,7 +194,7 @@ void free_thread(struct tcb *t) {
     t->chan = NULL;
     t->wait_chan_entry = NULL;
     if(t->sigs) {
-        int ref = atomic_dec_return(&t->sigs->ref);
+        int ref = atomic_fetch_dec(&t->sigs->ref);
         if(ref == 1) {
             // last thread using this sighand, free it
             kfree(t->sigs);
@@ -215,7 +215,7 @@ void free_thread(struct tcb *t) {
 int proc_join_thread(struct proc *p, struct tcb *t, char *name) {
     struct thread_group *tg = &(p->tg);
     t->tg = tg;
-    atomic_inc_return(&tg->thread_cnt);
+    atomic_fetch_inc(&tg->thread_cnt);
     
     acquire(&tg->lock);
     if (tg->group_leader == NULL) {
@@ -289,7 +289,7 @@ void thread_exit(int status) {
         futex_wake(t->clear_child_tid, 1);
     }
 
-    if((thread_cnt = atomic_dec_return(&tg->thread_cnt))== 1) {
+    if((thread_cnt = atomic_fetch_dec(&tg->thread_cnt))== 1) {
 
         proc_exit(status);
         release(&p->lock);

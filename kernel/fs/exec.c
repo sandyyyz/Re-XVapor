@@ -20,11 +20,13 @@
 
 static int floadseg(pagetable_t pagetable, struct file *f, uint64 va, uint64 offset, uint sz);
 
+/* ELF program-header flags (PF_X=1, PF_W=2, PF_R=4) -> PTE bits */
 int flags2perm(int flags)
 {
-    int perm = PTE_A;
+    /* RISC-V PTEs: W requires R; a page with neither is reserved */
+    int perm = PTE_A | PTE_R;
     if(flags & 0x1)
-      perm = PTE_X;
+      perm |= PTE_X;
     if(flags & 0x2)
       perm |= PTE_W;
     return perm;
@@ -114,7 +116,9 @@ int execve(char *path, char **argv, char **envp)
         ph.vaddr, ph.memsz, ph.filesz, ph.off, ph.flags);
 #endif
     // allocate and map memory for the segment into process' pagetable
-    if((sz1 = uvmalloc(pagetable, sz, ph.vaddr + ph.memsz, flags2perm(ph.flags) | PTE_W)) == 0)
+    /* map with the segment's own permissions: the old unconditional
+     * '| PTE_W' made the read-only text segment writable (no W^X) */
+    if((sz1 = uvmalloc(pagetable, sz, ph.vaddr + ph.memsz, flags2perm(ph.flags))) == 0)
       goto bad;
     sz = sz1;
 #ifdef __DEBUG_EXECVE
@@ -173,7 +177,7 @@ int execve(char *path, char **argv, char **envp)
               interp_ph.vaddr, interp_ph.memsz, interp_ph.filesz, interp_ph.off, interp_ph.flags);
 #endif
           uint64 sz1;
-          if ((sz1 = uvmalloc(pagetable, sz, interp_base + interp_ph.vaddr + interp_ph.memsz, PTE_W | PTE_X)) == 0)
+          if ((sz1 = uvmalloc(pagetable, sz, interp_base + interp_ph.vaddr + interp_ph.memsz, flags2perm(interp_ph.flags))) == 0)
               goto bad;
           sz = sz1;
 

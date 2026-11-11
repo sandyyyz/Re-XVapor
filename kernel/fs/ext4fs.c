@@ -390,13 +390,11 @@ int ext4_vwritev(struct file *fp, int user_src, __kernel_space uint64 iovec, int
         }
         if ((r = ext4_vwrite(fp, user_src, (uint64)vecs[i].iov_base, fp->fpos, vecs[i].iov_len, &wc)) != EOK) {
             printf("[ext4] ext4_vwrite error! r=%d\n", r);
-            if(user_src) {
-                kfree(kvecs);
-            }
+            /* kvecs belongs to the caller (generic_writev) and is
+             * freed there: freeing it here was a double free */
             return -1;
         }
         *wcnt += wc;
-        vecs++;
     }
     return r;
     

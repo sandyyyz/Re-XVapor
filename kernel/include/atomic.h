@@ -31,23 +31,26 @@ typedef struct {
 #define atomic_set(v, i) WRITE_ONCE(((v)->counter), (i))
 // #define atomic_set(v, i)
 
-// 自增并返回旧值
-static inline int atomic_inc_return(atomic_t *v) {
+/*
+ * NOTE: these return the OLD value (fetch-and-add semantics), like
+ * C11 atomic_fetch_add. They were previously called atomic_*_return,
+ * which in Linux means "return the NEW value" -- a trap for anyone
+ * writing new code against the familiar API. Every existing call site
+ * has been audited for old-value semantics.
+ */
+static inline int atomic_fetch_inc(atomic_t *v) {
     return __sync_fetch_and_add(&v->counter, 1);
 }
 
-// 自减并且返回旧值
-static inline int atomic_dec_return(atomic_t *v) {
+static inline int atomic_fetch_dec(atomic_t *v) {
     return __sync_fetch_and_sub(&v->counter, 1);
 }
 
-// 增加
-static inline int atomic_add_return(atomic_t *v, int i) {
+static inline int atomic_fetch_add(atomic_t *v, int i) {
     return __sync_fetch_and_add(&v->counter, i);
 }
 
-// 减少
-static inline int atomic_sub_return(atomic_t *v, int i) {
+static inline int atomic_fetch_sub(atomic_t *v, int i) {
     return __sync_fetch_and_sub(&v->counter, i);
 }
 

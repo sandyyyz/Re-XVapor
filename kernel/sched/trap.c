@@ -63,33 +63,44 @@ static void pgfault_handler() {
   }
   char* mem;
   if(!(mem = kzalloc())) {
+    release(&p->mm.lock);
     panic("usertrap: kalloc");
   }
-#ifdef __DEBUG_PGFAULT
-  Log("proc %d thread %d usertrap: mappages va %p, size %p, mem %p, prem %p\n", p->pid, t->tid, va, PGSIZE, mem, PROT2PTE_FLAGS(vma->prot) | PTE_U | PTE_X);
-#endif
-  if(mappages(p->mm.pagetable, va, PGSIZE, (uint64)mem, PROT2PTE_FLAGS(vma->prot) | PTE_U | PTE_X) != 0) {
+  /* map with the VMA's protection only: the old code OR-ed PTE_X into
+   * every page (W^X violation: PROT_READ|PROT_WRITE mappings became
+   * executable) */
+  int perm = PROT2PTE_FLAGS(vma->prot) | PTE_U;
+  struct file* fp = vma->file;
+  uint64 fileoff = vma->offset + (va - vma->vm_start); /* was just
+      va - vm_start, ignoring vma->offset: any non-zero-offset file
+      mapping read the wrong bytes */
+  int is_file = (vma->type == VMA_FILE) && fp != NULL;
+  if (is_file) {
+    /* pin the file: fp is used after releasing mm.lock, racing with
+     * a concurrent munmap that would otherwise drop the last ref */
+    filedup(fp);
+  }
+  if(mappages(p->mm.pagetable, va, PGSIZE, (uint64)mem, perm) != 0) {
+    release(&p->mm.lock);
+    kfree(mem);
     panic("usertrap: mappages");
   }
-#ifdef __DEBUG_UTRAP
-  // vmprint(p->mm.pagetable);
-#endif
   release(&p->mm.lock);
-  if(vma->type != VMA_FILE) {
+  if(!is_file) {
     // anonymous vma, just return
     return;
   }
-  struct file* fp = vma->file;
-  int offset = va - vma->vm_start;
   size_t rcnt = 0;
-  if(fp->fops->read(fp, 1, va, offset, PGSIZE, &rcnt) != 0) {
+  if(fp->fops->read(fp, 1, va, fileoff, PGSIZE, &rcnt) != 0) {
     printf("thread %d usertrap: read file %s failed\n", t->tid, fp->info.path);
     printf("sepc=%p stval=%p\n", r_sepc(), r_stval());
     printf("scause=%p\n", r_scause());
     printf("sstatus=%p\n", r_sstatus());
     printf("satp=%p\n", r_satp());
+    fileclose(fp, 0);
     panic("usertrap: read file failed");
   }
+  fileclose(fp, 0);
   // release(&p->mm.lock);
 }
 
@@ -381,7 +392,7 @@ devintr()
 
       // acknowledge the software interrupt by clearing
       // the STIP bit in sip.
-      w_sip(r_sip() & ~1 << 5);
+      w_sip(r_sip() & ~(1 << 5)); /* was ~1<<5: cleared SSIP too */
       set_next_trigger();
 
       return 2;

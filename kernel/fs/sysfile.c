@@ -219,7 +219,6 @@ int generic_readv(struct file *f, uint64 iov, int iovcnt) {
       goto bad;
     }
     rcnt += rc;
-    kvec++;
   }
 
 #ifdef __DEBUG_SYS_READV
@@ -1287,7 +1286,6 @@ int generic_writev(struct file *f, uint64 iov, int iovcnt) {
         goto bad;
       }
       wcnt += wc;
-      kvec++;
     }
   goto out;
   }

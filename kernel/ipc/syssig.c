@@ -45,7 +45,9 @@ uint64 sys_sigaction() {
     }
     ret = do_sigaction(signum, act_addr ? &act : NULL, oldact_addr ? &oldact : NULL);
     if(!ret && oldact_addr) {
-        if(copyout(p->mm.pagetable, oldact_addr, (char*) &oldact_addr, sizeof(oldact)) < 0) {
+        /* was (char*)&oldact_addr (the ADDRESS of the pointer, 8 bytes of
+         * kernel stack leaked to userspace and garbage in oldact) */
+        if(copyout(p->mm.pagetable, oldact_addr, (char*) &oldact, sizeof(oldact)) < 0) {
             return -1;
         }
     }
