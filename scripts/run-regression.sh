@@ -1,0 +1,71 @@
+#!/usr/bin/env bash
+# Re-XVapor full regression run:
+#   builds the kernel, injects the regression tests into the sdcard
+#   image (from a backup copy), boots QEMU and runs everything.
+# Usage: scripts/run-regression.sh [sdcard image] [timeout secs]
+set -euo pipefail
+
+IMAGE="${1:-sdcard-rv.img}"
+TIMEOUT="${2:-300}"
+ROOT="$(git rev-parse --show-toplevel)"
+TESTS=(futex_test lifecycle_test panic_test iovec_test)
+BUILD_DIR="$ROOT/user/test/regression/build"
+BACKUP="$ROOT/scripts/sdcard-rv.img.pristine"
+CMD="$(mktemp /tmp/opencode/cmd-reg.XXXXXX)"
+LOG="$(mktemp /tmp/opencode/qemu-reg.XXXXXX)"
+
+cd "$ROOT"
+echo "==> building kernel"
+make all >/dev/null
+
+mkdir -p "$BUILD_DIR"
+echo "==> building regression tests"
+for t in "${TESTS[@]}"; do
+    riscv64-linux-gnu-gcc -static -O2 -w \
+        -o "$BUILD_DIR/$t" "user/test/regression/$t.c"
+done
+
+# Repeated debugfs rm+write on a live image corrupts ext4 metadata
+# (observed: eftype=0 assertion in lwext4, dead binaries). Always
+# start from a pristine copy of the stock image instead.
+if [ ! -f "$BACKUP" ]; then
+    echo "==> creating pristine image backup at $BACKUP"
+    cp "$IMAGE" "$BACKUP"
+fi
+echo "==> restoring pristine image + injecting tests"
+cp "$BACKUP" "$IMAGE"
+for t in "${TESTS[@]}"; do
+    debugfs -w -R "write $BUILD_DIR/$t $t" "$IMAGE" >/dev/null
+done
+
+printf '%s\n' "/${TESTS[0]}" > "$CMD"
+for t in "${TESTS[@]:1}"; do printf '%s\n' "/$t" >> "$CMD"; done
+printf 'uname -a\nls /\n' >> "$CMD"
+
+echo "==> running QEMU regression (timeout ${TIMEOUT}s)"
+if ! scripts/run-qemu-test.sh "$CMD" "$LOG" "$TIMEOUT"; then
+    echo "QEMU runner FAILED - see $LOG"; exit 1
+fi
+
+declare -A MARKERS=(
+    [futex_test]="ALL FUTEX TESTS PASSED"
+    [lifecycle_test]="ALL LIFECYCLE TESTS PASSED"
+    [panic_test]="ALL PANIC TESTS SURVIVED"
+    [iovec_test]="ALL IOVEC TESTS PASSED"
+)
+rc=0
+for t in "${TESTS[@]}"; do
+    if grep -aqF "${MARKERS[$t]}" "$LOG"; then
+        echo "PASS  $t"
+    else
+        echo "FAIL  $t (marker not found)"
+        rc=1
+    fi
+done
+FAILS=$(grep -ac '^\[FAIL\]' "$LOG" || true)
+PASSES=$(grep -ac '^\[PASS\]' "$LOG" || true)
+echo "-----"
+echo "individual checks: $PASSES passed, $FAILS failed"
+if grep -aq 'panic(' "$LOG"; then echo "KERNEL PANIC PRESENT - see $LOG"; rc=1; fi
+[ "$rc" -eq 0 ] && echo "REGRESSION SUITE: ALL GREEN"
+exit "$rc"
