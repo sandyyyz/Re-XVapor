@@ -6,7 +6,7 @@
 void queue_init(queue_t *q, char *name, enum queue_type type) {
     initlock(&q->lock, name);
     INIT_LIST_HEAD(&q->list);
-    safestrcpy(q->name, name, strlen(name));
+    safestrcpy(q->name, name, sizeof(q->name));
     q->type = type;
     q->cnt = 0;
 }

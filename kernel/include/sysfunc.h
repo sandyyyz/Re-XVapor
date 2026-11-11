@@ -67,7 +67,7 @@
 [SYS_getuid] sys_getuid,
 [SYS_geteuid] sys_geteuid,
 [SYS_getgid] sys_getgid,
-[SYS_getttid] sys_gettid,
+[SYS_gettid] sys_gettid,
 [SYS_sysinfo] sys_sysinfo,
 [SYS_brk] sys_brk,
 [SYS_munmap] sys_munmap,

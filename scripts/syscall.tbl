@@ -65,7 +65,7 @@
 37  linkat  sys_linkat
 35  unlinkat    sys_unlinkat
 135 rt_sigprocmask sys_rt_sigprocmask
-178 getttid sys_gettid
+178 gettid sys_gettid
 155 getpgid sys_getpgid
 129   kill        sys_kill
 116 sys_log sys_syslog

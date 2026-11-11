@@ -67,7 +67,7 @@
 #define SYS_getuid 174
 #define SYS_geteuid 175
 #define SYS_getgid 176
-#define SYS_getttid 178
+#define SYS_gettid 178
 #define SYS_sysinfo 179
 #define SYS_brk 214
 #define SYS_munmap 215

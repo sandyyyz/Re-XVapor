@@ -80,7 +80,7 @@ entry("getppid");
 entry("getuid");
 entry("geteuid");
 entry("getgid");
-entry("getttid");
+entry("gettid");
 entry("sysinfo");
 entry("brk");
 entry("munmap");

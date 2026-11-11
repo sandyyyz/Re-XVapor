@@ -103,8 +103,6 @@ fs.img: $(UPROGS_TEST) $(UEXTRA) $(UPROGS) README
 	$(MAKE) -C $(USER_DIR) all
 	@mkdir -p build/fs
 
--include kernel/*.d user/*.d
-
 -include $(BUILD_DIR)/user/uprogs-list.mk
 
 # mk_uplist: $(UPROGS) $(UPROGS_TEST)
