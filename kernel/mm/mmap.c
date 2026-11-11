@@ -41,16 +41,32 @@ struct vma_struct *find_vma(struct proc *p, uint64 addr) {
  * @attention call with two processes' mm lock held
  */
 int proc_copy_vma(struct proc *p, struct proc *np) {
-    struct vma_struct *vma, *nvma;
-    list_for_each_entry(vma, &p->mm.vma_list, vma_list) {
+    struct vma_struct *vma, *nvma, *tmp;
+    list_for_each_entry_safe(vma, tmp, &p->mm.vma_list, vma_list) {
         if((nvma = (struct vma_struct *)allocvma()) == 0) {
-            return -1;
+            goto bad;
         }
         *nvma = *vma;
-        nvma->file->ref++;
+        /* anonymous VMAs have no backing file (vma->file == NULL):
+         * dereferencing it unconditionally panicked the kernel on
+         * fork-after-mmap(MAP_ANONYMOUS) */
+        if (nvma->type == VMA_FILE && nvma->file)
+            nvma->file->ref++;
         list_add_tail(&nvma->vma_list, &np->mm.vma_list);
     }
     return 0;
+bad:
+    /* np is a fresh process: its vma list contains only what we just
+     * copied, so rolling the whole list back is safe */
+    list_for_each_entry_safe(nvma, tmp, &np->mm.vma_list, vma_list) {
+        if (nvma->type == VMA_FILE && nvma->file) {
+            nvma->file->ref--;
+            nvma->file = 0;
+        }
+        list_del(&nvma->vma_list);
+        kfree((void *)nvma);
+    }
+    return -1;
 }
 /**
  * @brief free process vm
@@ -61,13 +77,57 @@ int proc_copy_vma(struct proc *p, struct proc *np) {
 void freeprocvm(struct proc *p) {
     struct vma_struct *vma, *next;
     list_for_each_entry_safe(vma, next, &p->mm.vma_list, vma_list) {
-        mmap_writeback_unmapf(p->mm.pagetable, vma, vma->vm_end - vma->vm_start);
+        mmap_writeback_unmapf(p, p->mm.pagetable, vma, vma->vm_end - vma->vm_start);
+        /* drop the file-table reference the VMA held. fileclose()
+         * decrements the ref and runs the full cleanup when it drops
+         * to zero (plain ref-- leaked the ext4 file state) */
+        if (vma->type == VMA_FILE && vma->file) {
+            fileclose(vma->file, 0);
+            vma->file = 0;
+        }
         acquire(&p->mm.lock);
         list_del(&vma->vma_list);
         release(&p->mm.lock);
         kfree(vma);
         vma = 0;
     }
+}
+
+/**
+ * @brief eagerly copy every faulted-in page of p's VMAs into np's page
+ * table. VMA ranges live at high addresses that uvmcopy() (bounded by
+ * p->sz) never touches, so after fork the child would page-fault into
+ * FRESH zero pages instead of a copy of the parent's data. Copying the
+ * present pages eagerly preserves fork() semantics for private
+ * mappings (a COW implementation can replace this later).
+ *
+ * @param p parent (source)
+ * @param np child (destination)
+ * @return 0 on success, -1 on allocation failure (child mappings may be
+ *         partially copied; the caller aborts the fork)
+ * @attention call with both p->mm.lock and np->mm.lock held
+ */
+int proc_copy_vma_pages(struct proc *p, struct proc *np) {
+    struct vma_struct *vma;
+    uint64 va;
+    list_for_each_entry(vma, &p->mm.vma_list, vma_list) {
+        for (va = vma->vm_start; va < vma->vm_end; va += PGSIZE) {
+            pte_t *pte = walk(p->mm.pagetable, va, 0);
+            if (pte == 0 || (*pte & PTE_V) == 0)
+                continue; /* never faulted in */
+            uint64 pa = PTE2PA(*pte);
+            uint64 flags = PTE_FLAGS(*pte);
+            char *mem = kalloc();
+            if (mem == 0)
+                return -1;
+            memmove(mem, (char *)pa, PGSIZE);
+            if (mappages(np->mm.pagetable, va, PGSIZE, (uint64)mem, flags) < 0) {
+                kfree(mem);
+                return -1;
+            }
+        }
+    }
+    return 0;
 }
 uint64 sys_mmap(void) {
     /* come in like :
@@ -147,15 +207,25 @@ uint64 do_mmap(uint64 addr, uint64 length, uint64 prot, uint64 flags, uint64 fd,
         return -1;
     }
     acquire(&p->mm.lock);
+    /* validate the new range BEFORE touching p->mm.max_vma: the old
+     * code updated max_vma first and bailed out without restoring it,
+     * permanently losing address space on every failed mmap */
+    uint64 new_max = PGROUNDDOWN(p->mm.max_vma - length);
+    if(new_max < MMAP_END_ADDRESS) {
+        release(&p->mm.lock);
+        Warn("mmap: out of memory\n");
+        kfree((void *)vma);
+        return -1;
+    }
     vma->vm_end = PGROUNDDOWN(p->mm.max_vma);
-    vma->vm_start = PGROUNDDOWN(p->mm.max_vma - length);
+    vma->vm_start = new_max;
     vma->valid = 1;
     vma->prot = prot;
     vma->flags = flags;
     vma->fd = fd;
     vma->file = fp;
     vma->offset = offset;
-    p->mm.max_vma = vma->vm_start;
+    p->mm.max_vma = new_max;
     if(flags & MAP_ANONYMOUS) {
         // fp = NULL. fd = -1 or 0. just ignore
         vma->type = VMA_ANONYMOUS;
@@ -163,14 +233,8 @@ uint64 do_mmap(uint64 addr, uint64 length, uint64 prot, uint64 flags, uint64 fd,
         vma->type = VMA_FILE;
         vma->file->ref++;
     }
-    // TODO: here has a problem that the max_vma is always going down for a given process...
-    // just make a check right now...
-    if(p->mm.max_vma < MMAP_END_ADDRESS) {
-        release(&p->mm.lock);
-        Warn("mmap: out of memory\n");
-        kfree((void *)vma);
-        return -1;
-    }
+    // TODO: the max_vma only ever decreases; freed ranges are never
+    // recycled. Acceptable for now, but worth a proper allocator later.
     list_add_tail(&vma->vma_list, &p->mm.vma_list);
     release(&p->mm.lock);
 #ifdef __DEBUG_DO_MMAP
@@ -186,33 +250,37 @@ uint64 do_mmap(uint64 addr, uint64 length, uint64 prot, uint64 flags, uint64 fd,
  * @param len length of the vma want to unmap
  * @return return 0 if success, -1 if failed
  */
-int mmap_writeback_unmapf(pagetable_t pgtable, struct vma_struct *vma, int len) {
+int mmap_writeback_unmapf(struct proc *p, pagetable_t pgtable, struct vma_struct *vma, int len) {
     pte_t *pte;
     uint64 va;
     struct file *fp = vma->file;
     for(va = PGROUNDDOWN(vma->vm_start); va < vma->vm_start + len  && va < vma->vm_end; va += PGSIZE) {
-        pte = walk(myproc()->mm.pagetable, va, 0);
+        /* walk() returns NULL when the intermediate page-table page was
+         * never created (range never faulted in); that used to be a
+         * kernel panic reachable from munmap on a lazily-untouched
+         * mapping. Use the pagetable PARAMETER, not myproc()'s. */
+        pte = walk(pgtable, va, 0);
         if(pte == 0) {
-            panic("mmap_writeback: walk");
+            continue;
         }
         // the page could not be mapped and allocated because never access by the thread, then never reach mmap pgfault handler
         if(!(*pte) || !(*pte & PTE_V)) {
             continue;
         }
         if((*pte & PTE_D) && (vma->flags & MAP_SHARED) && (vma->type == VMA_FILE)) {
-        // dirty page, write back to file
-        // write back 
-        filewrite(fp, 1, va, PGSIZE, fp->fpos);
+        // dirty page, write back at the offset this page represents in
+        // the file (the old fp->fpos writeback corrupted mappings with
+        // a non-zero base offset)
+        filewrite(fp, 1, va, PGSIZE, vma->offset + (va - vma->vm_start));
         }
 #ifdef __DEBUG_MMAP_WRITEBACK
         Log("mmap_writeback_unmapf: va %p, pte %p, pa %p\n", va, *pte, PTE2PA(*pte));
 #endif
         uvmunmap(pgtable, va, 1, 1);
-        *pte = 0;
     }
-    acquire(&myproc()->mm.lock);
+    acquire(&p->mm.lock);
     vma->vm_start += len;
-    release(&myproc()->mm.lock);
+    release(&p->mm.lock);
 
     return 0;
 }
@@ -237,12 +305,16 @@ int do_munmap(uint64 addr, int len) {
         // release(&p->mm.lock);
         return -1;
     }
-    mmap_writeback_unmapf(p->mm.pagetable, vma, len);
+    mmap_writeback_unmapf(p, p->mm.pagetable, vma, len);
     // free vma if it's empty
     acquire(&p->mm.lock);
     if(vma->vm_start >= vma->vm_end) {
-        if(vma->type == VMA_FILE)
-            vma->file->ref--;
+        if(vma->type == VMA_FILE && vma->file) {
+            release(&p->mm.lock);
+            fileclose(vma->file, 0);
+            vma->file = 0;
+            acquire(&p->mm.lock);
+        }
         list_del(&vma->vma_list);
         kfree((void *)vma);
     }
@@ -262,7 +334,9 @@ static int setperm(pagetable_t pagetable, uint64 va, uint64 perm)
         return 0;
     if ((*pte & PTE_U) == 0)
         return -1;
-    *pte |= perm;
+    /* replace the R/W/X bits instead of only OR-ing the new ones in:
+     * mprotect(..., PROT_NONE) must be able to REMOVE permissions */
+    *pte = (*pte & ~(PTE_R | PTE_W | PTE_X)) | perm;
     return 0;
 }
 
@@ -284,7 +358,9 @@ int do_mprotect(uint64 addr, int size, int prot) {
     release(&p->mm.lock);
 
 notbymmap:
-    pgnum = PGROUNDDOWN(size) / PGSIZE;
+    /* round the page count UP: PGROUNDDOWN(size)/PGSIZE left the last
+     * partial page unprotected */
+    pgnum = (PGROUNDUP(addr + size) - PGROUNDDOWN(addr)) / PGSIZE;
     perm = PROT2PTE_FLAGS(prot);
     perm |= PTE_U;
 
@@ -292,8 +368,10 @@ notbymmap:
     Log("do_mprotect: addr %p, size %d, prot %p, perm %p, pgnum %d", addr, size, prot, perm, pgnum);
 #endif
     for(int i = 0; i < pgnum; i++) {
+        /* a bad address from user space must not take down the kernel
+         * (this used to panic with "out of maxva or not user page") */
         if (setperm(p->mm.pagetable, va, perm) != 0)
-            panic("out of maxva or not user page");
+            return -1;
         va += PGSIZE;
     }
     return 0;

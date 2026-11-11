@@ -138,10 +138,13 @@ int signal_handle(struct tcb *t, int sig, __nullable siginfo_t *retinfo) {
         }
         sig_act = sig_action(t, sig_no);
         if (sig_ignored(t, sig_no) || sig_act.sa_handler == SIG_IGN) {
-            // Ignore the signal
-            // list_del_reinit(&sig_cur->list);
-            // t->pending_cnt--;
-            // kfree(sig_cur); // Free the signal queue
+            /* Ignored signal: drop the pending entry (it used to stay
+             * queued forever, leaking the node and making every later
+             * signal_send of the same number fail with "already
+             * exists") */
+            t->pending_cnt--;
+            list_del_reinit(&sig_cur->list);
+            kfree(sig_cur);
             continue;
         } else if (sig_act.sa_handler == SIG_DFL) {
 #ifdef __DEBUG_SIGNAL_HANDLE
@@ -374,17 +377,13 @@ int signal_send(siginfo_t *info, struct tcb *t) {
         Warn("signal_send : invalid signal %d", sig);
         return -1;
     }
-    if (sig_existed(t, sig)) {
-#ifdef __DEBUG_SIGNAL_SEND
-        Warn("signal_send : signal %d already exists in pending queue", sig);
-#endif
-        return -1;
-    }
-#ifdef __DEBUG_SIGNAL_SEND
-    Log("signal_send: thread %d send signal %d to thread %d", mythread()->tid, sig, t->tid);
-#endif
-    // be killed immediately !!!
-    if (sig == SIGKILL || sig == SIGSTOP || sig == SIGTERM) {
+    /* fast path: only SIGKILL kills unconditionally; SIGTERM kills
+     * only when no custom handler was installed (the old code killed on
+     * SIGTERM/SIGSTOP unconditionally, making user SIGTERM handlers
+     * and stop semantics impossible) */
+    if (sig == SIGKILL) {
+        t->killed = 1;
+    } else if (sig == SIGTERM && sig_action(t, sig).sa_handler == SIG_DFL) {
         t->killed = 1;
     }
 
@@ -397,10 +396,21 @@ int signal_send(siginfo_t *info, struct tcb *t) {
     q->info = *info;
     INIT_LIST_HEAD(&q->list);
     acquire(&t->sig_pending.siglock);
+    /* the duplicate check and the enqueue must happen under the same
+     * lock acquisition, otherwise two senders race past the check and
+     * both enqueue the same signal */
+    if (sig_existed(t, sig)) {
+#ifdef __DEBUG_SIGNAL_SEND
+        Warn("signal_send : signal %d already exists in pending queue", sig);
+#endif
+        release(&t->sig_pending.siglock);
+        kfree(q);
+        return -1;
+    }
     list_add_tail(&q->list, &t->sig_pending.list);
     sig_add_set(t->sig_pending.signal, sig);
-    release(&t->sig_pending.siglock);
     t->pending_cnt++;
+    release(&t->sig_pending.siglock);
 
     return 0;
 }

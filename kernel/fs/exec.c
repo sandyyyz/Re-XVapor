@@ -18,7 +18,7 @@
     aux[index++] = type;    \
     aux[index++] = val;
 
-static int floadseg(pagetable_t pagetable, struct file *f, uint64 va, uint offset, uint sz);
+static int floadseg(pagetable_t pagetable, struct file *f, uint64 va, uint64 offset, uint sz);
 
 int flags2perm(int flags)
 {
@@ -34,7 +34,8 @@ int execve(char *path, char **argv, char **envp)
 {
   
   char *s, *last;
-  int i, off;
+  int i;
+  uint64 off;
   int r = 0, index = 0;
   size_t rcnt = 0;
   uint64 argc, envc, sz = 0, sp, ustack[MAXARG], estack[MAXENV + 1], stackbase;
@@ -46,6 +47,7 @@ int execve(char *path, char **argv, char **envp)
   struct tcb *t = mythread();
   char abs_path[MAXPATH];
   struct file *f;
+  struct file *interp = NULL;
   int need_dynamic = 0;
   uint64 prog_entry = 0, interp_base = 0;
   uint64 progh_base = 0;
@@ -61,12 +63,17 @@ int execve(char *path, char **argv, char **envp)
 #ifdef __DEBUG_EXECVE
     Warn("ext4_fopen2 failed %d", r);
 #endif
+    /* the filealloc()ed ftable slot was leaked on every failed exec
+     * (each exec burns one of the NFILE slots; after NFILE execs the
+     * system can no longer open any file) */
+    fileclose(f, 0);
     return -1;
   }
   if(((r = ext4_vfread(f, 0, (uint64) &elf, 0, sizeof(elf), &rcnt)) != EOK) || 
      (rcnt != sizeof(elf))) {
     Log("ext4_fread failed %d, rcnt = %d, size of elf == %d", r, rcnt, sizeof(elf));
     ext4_vfclose(f);
+    fileclose(f, 0);
     return -1;
   }
   if(elf.magic != ELF_MAGIC)
@@ -122,9 +129,10 @@ int execve(char *path, char **argv, char **envp)
   }
 
   ext4_vfclose(f);
+  fileclose(f, 0);
+  f = 0; /* fully released; the bad path must not touch it again */
 
   if (need_dynamic) {
-      struct file* interp;
       struct elfhdr interp_elf;
       struct proghdr interp_ph;
       const char* interp_path = "/musl/lib/libc.so";
@@ -146,8 +154,6 @@ int execve(char *path, char **argv, char **envp)
           goto bad;
       if (interp_elf.magic != ELF_MAGIC) {
         Warn("ELF magic not match for dynamic linker");
-        ext4_vfclose(interp);
-        interp = NULL;
         goto bad;
       }
       for (i = 0, off = interp_elf.phoff; i < interp_elf.phnum; i++, off += sizeof(struct proghdr))
@@ -273,6 +279,8 @@ int execve(char *path, char **argv, char **envp)
   //三个向量的压栈顺序：AUX -> envp -> argv,argc
   // 1. AUX vector, 已经16字节对齐
   sp -= sizeof(aux);
+  if (sp < stackbase)
+      goto bad;
   if (copyout(pagetable, sp, (char *)aux, sizeof(aux)) < 0)
       goto bad;
 
@@ -346,13 +354,19 @@ int execve(char *path, char **argv, char **envp)
   bad:
   if(pagetable)
     proc_freepagetable(pagetable, sz, 1);
-  if(f)
+  if(f) {
     ext4_vfclose(f);
+    fileclose(f, 0);
+  }
+  if(interp) {
+    ext4_vfclose(interp);
+    fileclose(interp, 0);
+  }
   return -1;
 
 }
 
-static int floadseg(pagetable_t pagetable, struct file *f, uint64 va, uint offset, uint sz){
+static int floadseg(pagetable_t pagetable, struct file *f, uint64 va, uint64 offset, uint sz){
   #ifdef __DEBUG_FLOADSEG
   Log("enter floadseg: va %p, offset %p, sz 0x%x", va, offset, sz);
   #endif
@@ -360,10 +374,11 @@ static int floadseg(pagetable_t pagetable, struct file *f, uint64 va, uint offse
   int r = 0;
   size_t rcnt = 0;
   uint64 pa;
+  uint64 oi; /* file offset cursor */
   if ((va % PGSIZE) != 0)
     panic("loadseg: va must be page aligned");
 
-  for (i = 0; i < sz; i += PGSIZE)
+  for (i = 0, oi = 0; i < sz; i += PGSIZE, oi += PGSIZE)
   {
     pa = walkaddr(pagetable, va + i);
     if (pa == 0)
@@ -372,7 +387,7 @@ static int floadseg(pagetable_t pagetable, struct file *f, uint64 va, uint offse
         n = sz - i;
     else
         n = PGSIZE;
-    r = ext4_vfread(f, 0, (uint64) pa, offset + i, n, &rcnt);
+    r = ext4_vfread(f, 0, (uint64) pa, offset + oi, n, &rcnt);
     if (r != EOK || rcnt != n)
         return -1;
   }

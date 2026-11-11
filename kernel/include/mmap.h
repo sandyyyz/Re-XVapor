@@ -36,7 +36,8 @@ int do_munmap(uint64 addr, int len);
 struct vma_struct *find_vma(struct proc *p, uint64 addr);
 void freeprocvm(struct proc *p);
 int proc_copy_vma(struct proc *p, struct proc *np);
-int mmap_writeback_unmapf(pagetable_t pgtable, struct vma_struct *vma, int len);
+int mmap_writeback_unmapf(struct proc *p, pagetable_t pgtable, struct vma_struct *vma, int len);
+int proc_copy_vma_pages(struct proc *p, struct proc *np);
 
 typedef enum {
     VMA_FILE,

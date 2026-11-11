@@ -278,35 +278,38 @@ void freeproc(struct proc *p)
 
 
 #ifdef __DEBUG_FREEPROC
-  Log("thread %d freeproc %d", mythread()->tid, cur_proc->pid);
+  Log("thread %d freeproc %d", mythread()->tid, p->pid);
 #endif
 
-  // struct tcb  *cur_thread = mythread();
-  struct proc *cur_proc = myproc();
   /**
-   * acturally, we needn't to free the threads here,
-   * because we have freed them in thread_exit
-   * and the only entry to proc_exit() is last thread's thread_exit()
-   * so we needn't to free them again if we have freed them in thread_exit
-   * we just need to wait for the last thread to exit before free the process
-   * 
+   * Free any threads still linked in p's group (e.g. the fork failure
+   * path, or a multi-threaded process whose threads never ran
+   * thread_exit). Everything below must operate on p itself -- an
+   * earlier version used myproc() here, which decremented the CALLER's
+   * thread count and locked the CALLER's thread group whenever p was
+   * not the current process (fork failure), leaving the parent unable
+   * to ever become a zombie afterwards.
    */
   acquire(&p->lth_exitlock);
   struct tcb *t, *tt;
-  acquire(&cur_proc->tg.lock);
+  acquire(&p->tg.lock);
 
-  // sometimes it is not from the last thread's thread_exit
   list_for_each_entry_safe(t, tt, &(p->tg.threads), threads) {
-    // TODO: is it right?
-    if(t)
-      list_del_reinit(&t->threads);
-
-    if(!atomic_dec_return(&cur_proc->tg.thread_cnt)) {
-      panic("thread count error\n");
-    }
+    list_del_reinit(&t->threads);
+    /* atomic_dec_return yields the OLD value: 0 means the count was
+     * already zero before this drop (underflow) */
+    if (atomic_dec_return(&p->tg.thread_cnt) == 0)
+      panic("freeproc: thread count underflow\n");
+    acquire(&t->lock);
     free_thread(t);
+    release(&t->lock);
   }
-  release(&cur_proc->tg.lock);
+  release(&p->tg.lock);
+
+  /* release any VMA descriptors still attached (fork failure paths,
+   * or a process that never ran proc_exit): writes back file pages and
+   * drops the file references the VMAs held */
+  freeprocvm(p);
 
   // have unmmaped threads' trapframe in free_thread
   // so needn't free them again
@@ -333,7 +336,7 @@ void freeproc(struct proc *p)
   pcb_q_change_state(p, UNUSED);
   release(&p->lth_exitlock);
 #ifdef __DEBUG_FREEPROC
-  Log("thread %d freeproc %d end", mythread()->tid, cur_proc->pid);
+  Log("thread %d freeproc %d end", mythread()->tid, p->pid);
 #endif
 }
 
@@ -383,15 +386,22 @@ proc_pagetable(struct proc *p)
 void
 proc_freepagetable(pagetable_t pagetable, uint64 sz, int unmmap_ttf)
 {
-  int thread_cnt = atomic_read(&myproc()->tg.thread_cnt);
   uvmunmap(pagetable, TRAMPOLINE, 1, 0);
   uvmunmap(pagetable, SIGRETURN, 1, 0);
   // uvmunmap(pagetable, TRAPFRAME, 1, 0);
 
-  // and unmap the thread's trapframe
+  /* unmap every per-thread trapframe page that is actually still
+   * mapped. The old loop bounded by myproc()'s thread_cnt was wrong in
+   * both directions: after exec killed sibling threads (whose
+   * trapframes free_thread already unmapped) the count was stale and
+   * uvmunmap panicked on "not mapped"; with exited-but-reused slots it
+   * leaked trapframe pages. Scanning the fixed per-process trapframe
+   * window and checking presence is correct in every case. */
   if(unmmap_ttf)
-    for (int i = 0; i < thread_cnt; i++) {
-      uvmunmap(pagetable, THREAD_TRAPFRAME(i), 1, 0);
+    for (int i = 0; i < MAX_THREAD; i++) {
+      pte_t *pte = walk(pagetable, THREAD_TRAPFRAME(i), 0);
+      if (pte != 0 && (*pte & PTE_V))
+        uvmunmap(pagetable, THREAD_TRAPFRAME(i), 1, 0);
     }
   uvmfree(pagetable, sz);
 }
@@ -500,7 +510,23 @@ fork(void)
   // copy vma
   acquire(&p->mm.lock);
   acquire(&np->mm.lock);
-  proc_copy_vma(p, np);
+  if(proc_copy_vma(p, np) < 0){
+    release(&np->mm.lock);
+    release(&p->mm.lock);
+    freeproc(np);
+    release(&np->lock);
+    return -1;
+  }
+  /* VMA ranges live above p->sz at addresses uvmcopy never touched:
+   * copy the faulted-in pages so the child actually sees the parent's
+   * data (it used to fault into fresh zero pages instead) */
+  if(proc_copy_vma_pages(p, np) < 0){
+    release(&np->mm.lock);
+    release(&p->mm.lock);
+    freeproc(np);
+    release(&np->lock);
+    return -1;
+  }
   release(&np->mm.lock);
   release(&p->mm.lock);
 
@@ -585,9 +611,17 @@ int do_clone(int flags, uint64 stack, uint64 ptid, uint64 tls, uint64 ctid)
     printf("CLONE_THREAD\n");
 #endif
     if((t = alloc_thread(thread_forkret)) == 0)
-      return -1; 
+      return -1;
     if(proc_join_thread(p, t, NULL) < 0) {
+      /* unlink from the group and drop the count proc_join_thread
+       * took, then free (free_thread returns with t->lock held, and
+       * the lock must be released afterwards) */
+      acquire(&p->tg.lock);
+      list_del_reinit(&t->threads);
+      release(&p->tg.lock);
+      atomic_dec_return(&p->tg.thread_cnt);
       free_thread(t);
+      release(&t->lock);
       return -1;
     }
   } else {
@@ -596,10 +630,15 @@ int do_clone(int flags, uint64 stack, uint64 ptid, uint64 tls, uint64 ctid)
       return -1;
     }
     t = np->tg.group_leader;
+    acquire(&t->lock);
   }
   // TODO: let's just copy the leader thread right now
-  // copy saved user registers.
-  *(t->trapframe) = *(p->tg.group_leader->trapframe);
+  // copy saved user registers. NOTE: copy the CALLING thread's context,
+  // not the group leader's (pthread_create can run on any thread).
+  {
+    struct tcb *cur = mythread();
+    *(t->trapframe) = *(cur->trapframe);
+  }
   // Cause fork to return 0 in the child.
   t->trapframe->a0 = 0;
 
@@ -660,16 +699,25 @@ int do_clone(int flags, uint64 stack, uint64 ptid, uint64 tls, uint64 ctid)
     create a process
   */
   if(flags & CLONE_VM) {
+    /* Cross-process CLONE_VM shares the address space, which needs mm
+     * reference counting to free safely; the old code just overwrote
+     * np's pagetable pointer (leaking it) and let both processes free
+     * the same page tables on exit (double free). Reject it until mm
+     * sharing is implemented properly; note CLONE_THREAD implies
+     * CLONE_VM and is handled in the in-process branch above. */
 #ifdef __DEBUG_DO_CLONE
-    printf("CLONE_VM\n");
+    printf("CLONE_VM (cross-process) rejected\n");
 #endif
-    np->mm.pagetable = p->mm.pagetable; // share the same pagetable
-  } else {
-    if(uvmcopy(p->mm.pagetable, np->mm.pagetable, p->sz) < 0){
-      freeproc(np);
-      release(&np->lock);
-      return -1;
-    }
+    release(&t->lock);
+    freeproc(np);
+    release(&np->lock);
+    return -1;
+  }
+  if(uvmcopy(p->mm.pagetable, np->mm.pagetable, p->sz) < 0){
+    release(&t->lock);
+    freeproc(np);
+    release(&np->lock);
+    return -1;
   }
   // just not support right now
   if(flags & CLONE_FS) {
@@ -683,10 +731,23 @@ int do_clone(int flags, uint64 stack, uint64 ptid, uint64 tls, uint64 ctid)
 #endif
   }
   if(proc_copy_vma(p, np) < 0) {
+    release(&t->lock);
     freeproc(np);
     release(&np->lock);
     return -1;
   }
+  acquire(&p->mm.lock);
+  acquire(&np->mm.lock);
+  if(proc_copy_vma_pages(p, np) < 0) {
+    release(&np->mm.lock);
+    release(&p->mm.lock);
+    release(&t->lock);
+    freeproc(np);
+    release(&np->lock);
+    return -1;
+  }
+  release(&np->mm.lock);
+  release(&p->mm.lock);
   np->sz = p->sz;
 #ifdef __DEBUG_DO_CLONE
   Log("do_clone: old proc %d, sz %p, oldt->trapframe->sp %p", p->pid, p->sz, p->tg.group_leader->trapframe->sp);
@@ -706,6 +767,9 @@ int do_clone(int flags, uint64 stack, uint64 ptid, uint64 tls, uint64 ctid)
   pid = np->pid;
   strncpy(np->cinfo.path, p->cinfo.path, MAXPATH);
 
+  /* t->lock is held since the top of do_clone; np->lock must be
+   * released too (create_proc returned with it held) */
+  release(&t->lock);
   release(&np->lock);
 
   acquire(&wait_lock);
@@ -715,7 +779,7 @@ int do_clone(int flags, uint64 stack, uint64 ptid, uint64 tls, uint64 ctid)
   acquire(&p->lock);
   append_child(p, np);
   release(&p->lock);
-  
+
   acquire(&t->lock);
   tcb_q_change_state(t, TCB_RUNNABLE);
   release(&t->lock);
@@ -723,12 +787,24 @@ int do_clone(int flags, uint64 stack, uint64 ptid, uint64 tls, uint64 ctid)
   return pid;
 
 bad:
-  printf("bad \n");
+  printf("clone: bad path\n");
   if(np) {
+    /* freeproc unlinks and frees every thread in np's group, including
+     * t (== np's group leader): release t->lock first, and np->lock
+     * after freeproc, like the other error paths */
+    release(&t->lock);
     freeproc(np);
-  }
-  if(t) {
+    release(&np->lock);
+  } else if(t) {
+    /* in-process thread (CLONE_THREAD): unlink it from the group and
+     * drop the count proc_join_thread took. t->lock is still held
+     * (alloc_thread returns with it). */
+    acquire(&p->tg.lock);
+    list_del_reinit(&t->threads);
+    release(&p->tg.lock);
+    atomic_dec_return(&p->tg.thread_cnt);
     free_thread(t);
+    release(&t->lock);
   }
   return -1;
 }
