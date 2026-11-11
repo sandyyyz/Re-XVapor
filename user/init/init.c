@@ -257,10 +257,13 @@ char *busybox_envp[] = {
   "LC_ALL=C",
   "LANG=C",
   "CHARSET=C",
+  "PATH=/bin:/sbin:/usr/bin:/usr/sbin",
+  "HOME=/",
+  "TERM=linux",
   NULL
 };
 
-// #define SHELL
+#define SHELL
 
 int main(void)
 {
