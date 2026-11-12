@@ -890,9 +890,19 @@ virtio_disk_rw_multiple(struct buf *restrict bufs[], int nbuf, int write)
     return res;
 }
 
+
+
 int virtio_disk_rw(struct buf *b, int write)
 {
     return virtio_disk_rw_multiple(&b, 1, write);
+}
+
+/* Batch a run of consecutive 512-byte buffers into one virtio
+ * request (one sleep/interrupt round-trip instead of n). The
+ * buffers must map consecutive block numbers; validated inside. */
+int virtio_disk_rw_bufs(struct buf *bufs[], int n, int write)
+{
+    return virtio_disk_rw_multiple(bufs, n, write);
 }
 
 void virtio_disk_intr()

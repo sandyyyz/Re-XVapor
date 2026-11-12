@@ -82,6 +82,11 @@ static int blockdev_open(struct ext4_blockdev *bdev)
 
 /******************************************************************************/
 
+/* Max buffers held at once for a batched request. xv6's bcache has
+ * NBUF (30) entries; 8 (one 4096-byte ext4 block) leaves plenty of
+ * headroom for concurrent holders. */
+#define BATCH_MAX 8
+
 static int blockdev_bread(struct ext4_blockdev *bdev, void *buf, uint64_t blk_id,
 			 uint32_t blk_cnt)
 {
@@ -89,7 +94,46 @@ static int blockdev_bread(struct ext4_blockdev *bdev, void *buf, uint64_t blk_id
 	Log("blockdev_bread: bdev 0x%x, buf 0x%x, blockid 0x%x", bdev, buf, blk_id);
 #endif
 	uint64 bp = (uint64)buf;
-	for(int i = 0; i < blk_cnt; i++) {
+
+	/* Fast path: when every block in a run is missing from the xv6
+	 * buffer cache (typical for sequential 4096-byte reads), submit
+	 * them as one batched virtio request - one sleep instead of
+	 * blk_cnt. Mixed hit/miss falls back to per-block bread. */
+	while (blk_cnt >= 2) {
+		uint32_t n = blk_cnt < BATCH_MAX ? blk_cnt : BATCH_MAX;
+		struct buf *bs[BATCH_MAX];
+		bool all_miss = true;
+
+		for (uint32_t i = 0; i < n; i++) {
+			bs[i] = bget(ROOTDEV, blk_id + i);
+			if (bs[i]->valid)
+				all_miss = false;
+		}
+
+		if (all_miss) {
+			if (virtio_disk_rw_bufs(bs, n, 0) != 0) {
+				for (uint32_t i = 0; i < n; i++)
+					brelse(bs[i]);
+				return EIO;
+			}
+			for (uint32_t i = 0; i < n; i++) {
+				bs[i]->valid = 1;
+				memmove((void *)bp, bs[i]->data, BSIZE);
+				bp += BSIZE;
+				brelse(bs[i]);
+			}
+			blk_id += n;
+			blk_cnt -= n;
+			continue;
+		}
+
+		/* cache hit somewhere in the run: per-block path */
+		for (uint32_t i = 0; i < n; i++)
+			brelse(bs[i]);
+		break;
+	}
+
+	for(uint32_t i = 0; i < blk_cnt; i++) {
 		struct buf *b = bread(ROOTDEV, blk_id + i);
 		if (!b) {
 			/* device read failure; lwext4 propagates EIO */
@@ -115,22 +159,32 @@ static int blockdev_bwrite(struct ext4_blockdev *bdev, const void *buf,
 	if(mythread()->tid == 21)
 		Log("blockdev_bwrite: bdev %p, buf %p, blockid %d, blk_cnt %d", bdev, buf, blk_id, blk_cnt);
 #endif
-	for(int i = 0; i < blk_cnt; i++) {
-#ifdef __DEBUG_DEV_BWRITE
-		if(mythread()->tid == 21)
-			Log("blockdev_bwrite: writing block %d, i = %d", blk_id + i, i);
-#endif
-		struct buf *b = bget(ROOTDEV, blk_id + i);
-		memmove(b->data, (void*)bp, BSIZE);
-		if (bwrite(b) != 0) {
+	/* Batch runs of consecutive 512-byte blocks (one 4096-byte ext4
+	 * block = 8) into a single virtio request: one sleep/interrupt
+	 * round-trip instead of eight. */
+	while (blk_cnt) {
+		uint32_t n = blk_cnt < BATCH_MAX ? blk_cnt : BATCH_MAX;
+		struct buf *bs[BATCH_MAX];
+
+		for (uint32_t i = 0; i < n; i++) {
+			bs[i] = bget(ROOTDEV, blk_id + i);
+			memmove(bs[i]->data, (void*)(bp + i * BSIZE), BSIZE);
+		}
+
+		if (virtio_disk_rw_bufs(bs, n, 1) != 0) {
 			/* device write failure; lwext4 propagates EIO */
-			brelse(b);
+			for (uint32_t i = 0; i < n; i++)
+				brelse(bs[i]);
 			return EIO;
 		}
-		bp += BSIZE;
-		brelse(b);
+
+		for (uint32_t i = 0; i < n; i++)
+			brelse(bs[i]);
+		bp += n * BSIZE;
+		blk_id += n;
+		blk_cnt -= n;
 	}
-	
+
 	return EOK;
 }
 /******************************************************************************/

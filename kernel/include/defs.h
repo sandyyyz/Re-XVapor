@@ -201,6 +201,7 @@ void            plic_complete(int);
 // virtio_disk.c
 void            virtio_disk_init(void);
 int             virtio_disk_rw(struct buf *, int);
+int             virtio_disk_rw_bufs(struct buf *bufs[], int n, int write);
 void            virtio_disk_intr(void);
 
 uint64 generic_open(char *path, int flags, int omode);
