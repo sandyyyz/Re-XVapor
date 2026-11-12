@@ -18,7 +18,7 @@ struct timespec;
 void            binit(void);
 struct buf*     bread(uint, uint);
 void            brelse(struct buf*);
-void            bwrite(struct buf*);
+int             bwrite(struct buf*);
 void            bpin(struct buf*);
 void            bunpin(struct buf*);
 struct buf* bget(uint dev, uint blockno);
@@ -200,7 +200,7 @@ void            plic_complete(int);
 
 // virtio_disk.c
 void            virtio_disk_init(void);
-void            virtio_disk_rw(struct buf *, int);
+int             virtio_disk_rw(struct buf *, int);
 void            virtio_disk_intr(void);
 
 uint64 generic_open(char *path, int flags, int omode);

@@ -91,6 +91,10 @@ static int blockdev_bread(struct ext4_blockdev *bdev, void *buf, uint64_t blk_id
 	uint64 bp = (uint64)buf;
 	for(int i = 0; i < blk_cnt; i++) {
 		struct buf *b = bread(ROOTDEV, blk_id + i);
+		if (!b) {
+			/* device read failure; lwext4 propagates EIO */
+			return EIO;
+		}
 		memmove((void*)bp, b->data, BSIZE);
 		bp += BSIZE;
 		brelse(b);
@@ -118,7 +122,11 @@ static int blockdev_bwrite(struct ext4_blockdev *bdev, const void *buf,
 #endif
 		struct buf *b = bget(ROOTDEV, blk_id + i);
 		memmove(b->data, (void*)bp, BSIZE);
-		bwrite(b);
+		if (bwrite(b) != 0) {
+			/* device write failure; lwext4 propagates EIO */
+			brelse(b);
+			return EIO;
+		}
 		bp += BSIZE;
 		brelse(b);
 	}

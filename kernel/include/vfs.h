@@ -146,7 +146,7 @@ struct fs_ops {
     void            (*bzero)(int dev, int bno);
     void            (*bfree)(int dev, uint b);
     void            (*brelse)(struct buf *b);
-    void            (*bwrite)(struct buf *b);
+    int             (*bwrite)(struct buf *b);
     struct buf*     (*bread)(uint dev, uint blockno);
     int             (*namecmp)(const char *s, const char *t);
     int             (*mknod)(const char *pathname, mode_t mode, dev_t dev);
