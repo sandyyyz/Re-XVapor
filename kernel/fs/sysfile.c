@@ -1090,7 +1090,17 @@ sys_fstat(void)
   argaddr(1, &st);
   if(argfd(0, 0, &f) < 0)
     return -1;
-  if(generic_fstat(f->info.path, &kbuf) != 0) {
+  if(f->type == FD_DEVICE) {
+    /* Device files have no on-disk path: routing them through
+     * generic_fstat(f->info.path) printed a failure on every fstat of
+     * stdin/stdout (every static-glibc program does this at startup)
+     * and returned -1. Synthesize a character-device kstat instead. */
+    memset(&kbuf, 0, sizeof(kbuf));
+    kbuf.st_mode = S_IFCHR | 0666;
+    kbuf.st_rdev = f->major;
+    kbuf.st_nlink = 1;
+    kbuf.st_blksize = PGSIZE;
+  } else if(generic_fstat(f->info.path, &kbuf) != 0) {
     printf("[sys_fstat] generic_fstat failed\n");
     return -1;
   }
@@ -1204,34 +1214,35 @@ uint64 sys_fcntl(void) {
        On error, -1 is returned, and errno is set to indicate the error.
  */
 uint64 sys_getdents64(void) {
-  // int getdents(unsigned int fd, struct linux_dirent *dirp,unsigned int count);  
+  // int getdents(unsigned int fd, struct linux_dirent *dirp,unsigned int count);
   struct file *f;
   uint64 ubuf;
   uint64 count;
+  char *kbuf;
+  int r;
 
   argaddr(1, &ubuf);
   arguint64(2, &count);
   if(argfd(0, 0, &f) < 0)
     return -1;
-  
-  /*
-
-  here are the real implementations
-  because of lacking a memmory allocator that can offer a buffer larger than a page,
-  so the `kbuf` is not always allocated successfully.
-  so we reuse a page buffer to temporarily store the data right now.
-  However, this approach will make the interface non-standard, so it is listed separately.
-
-  real implementation:
-  
-  int r;
-  char *kbuf;
-  if(f->fops->getdents == NULL) {
+  if(f->type != FD_DIR) {
+    printf("sys_getdents64: not a directory fd\n");
+    return -1;
+  }
+  if(f->fops == NULL || f->fops->getdents == NULL) {
     printf("sys_getdents64: fops->getdents is NULL\n");
     return -1;
   }
-  if((kbuf = kmalloc(count)) == NULL) {
-    printf("sys_getdents64: kmalloc failed, count %d\n", count);
+
+  /* One page of kernel scratch is enough: the VFS layer iterates the
+   * directory in place and stops at the batch boundary, so any user
+   * buffer size works (clamped to the page). This replaces the old
+   * 'temporary' scheme that needed a kmalloc(count) larger than a
+   * page and failed with ENOMEM for large buffers. */
+  if(count > PGSIZE)
+    count = PGSIZE;
+  if((kbuf = kalloc()) == NULL) {
+    printf("sys_getdents64: kalloc failed\n");
     return -1;
   }
   if((r = f->fops->getdents(f, (struct linux_dirent64 *)kbuf, count)) < 0) {
@@ -1239,22 +1250,13 @@ uint64 sys_getdents64(void) {
     printf("sys_getdents64: fops->getdents failed\n");
     return -1;
   }
-  if(copyout(myproc()->mm.pagetable, ubuf, kbuf, r) < 0) {
+  if(r > 0 && copyout(myproc()->mm.pagetable, ubuf, kbuf, r) < 0) {
     kfree(kbuf);
     printf("sys_getdents64: copyout failed\n");
     return -1;
   }
   kfree(kbuf);
   return r;
-
-  real implement after realize a buddy system (or allocator that can offer a buffer lager than a page */
-
-
-  /* temporary impelementation */
-
-
-  return ext4_temp_vgentdents(f, (struct linux_dirent64*)ubuf, count);
-  
 }
 
 int generic_writev(struct file *f, uint64 iov, int iovcnt) {
@@ -1751,7 +1753,7 @@ uint64 sys_lseek(void) {
     printf("[sys_lseek] f is NULL\n");
     return -1;
   }
-  if(f->type != FD_INODE) {
+  if(f->type != FD_INODE && f->type != FD_DIR) {
     // printf("[sys_lseek] f->type is not FD_INODE, f->type = %d\n", f->type);
     return -1;
   }

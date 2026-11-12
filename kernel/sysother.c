@@ -7,6 +7,7 @@
 #include "uname.h"
 #include "debug.h"
 #include "sysinfo.h"
+#include "ext4fs.h"
 #include "signal.h"
 #include "memlayout.h"
 #include "sbi.h"
@@ -245,9 +246,59 @@ static int opensbi_poweroff(int sysfail) {
     sbi_shutdown(sysfail);
     return 0;
 }
-uint64 sys_poweroff(void) {
-    int sysfail;
-    argint(0, &sysfail);
-    opensbi_poweroff(sysfail);
-    return 0;
+
+/* sync(2)/syncfs(2): push the ext4 cache to the block device. The
+ * lwext4 cache runs in write-back mode (enabled at mount); toggling
+ * it off flushes everything, then we re-enable it. The reboot path
+ * additionally stops the journal (ext4_shutdown_flush). */
+static int ext4_sync_all(void) {
+    int r = 0;
+    if (ext4_cache_write_back("/", false) != EOK)
+        r = -1;
+    if (ext4_cache_write_back("/", true) != EOK)
+        r = -1;
+    return r;
+}
+
+uint64 sys_sync(void) {
+    return ext4_sync_all();
+}
+
+uint64 sys_syncfs(void) {
+    int fd;
+    argint(0, &fd);
+    return ext4_sync_all();
+}
+
+/* reboot(2) as specified by Linux: magic + command. The kernel used to
+ * expose this under the MADE-UP syscall number 4 -- which is Linux
+ * unlinkat -- so any program that tried unlinkat() would have powered
+ * the machine off, and real reboot(2) users (busybox poweroff) failed
+ * with EPERM because 142 was unimplemented. */
+uint64 sys_reboot(void) {
+    int magic1, magic2, cmd;
+    argint(0, &magic1);
+    argint(1, &magic2);
+    argint(2, &cmd);
+
+    if (magic1 != (int)0xfee1dead ||
+        (magic2 != (int)0x28121969 && magic2 != (int)0xfeed0000 + cmd))
+        return -EINVAL;
+
+    switch (cmd) {
+    case 0x01234567: /* LINUX_REBOOT_CMD_RESTART */
+        ext4_shutdown_flush();
+        sbi_call(SBI_EXT_SRST, SBI_EXT_SRST_RESET,
+                 SBI_SRST_RESET_TYPE_COLD_REBOOT, 0, 0, 0, 0, 0);
+        break;
+    case 0xCDEF0123:  /* LINUX_REBOOT_CMD_HALT */
+    case 0x4321FEDC:  /* LINUX_REBOOT_CMD_POWER_OFF */
+        ext4_shutdown_flush();
+        opensbi_poweroff(0);
+        break;
+    default:
+        return -EINVAL;
+    }
+    /* sbi reset should not return; if it did, report failure */
+    return -EINVAL;
 }

@@ -181,8 +181,9 @@ consoleintr(int c)
 
 int devnullread(int user_dst, uint64 dst, int n)
 {
-  // /dev/null: read returns nothing.
-  return n;
+  // /dev/null: read returns EOF. Returning n (as before) made every
+  // reader loop forever believing n bytes arrived.
+  return 0;
 }
 
 int devnullwrite(int user_src, uint64 src, int n)

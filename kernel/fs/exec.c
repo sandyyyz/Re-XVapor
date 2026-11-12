@@ -108,6 +108,12 @@ int execve(char *path, char **argv, char **envp)
       goto bad;
     if(ph.vaddr + ph.memsz < ph.vaddr)
       goto bad;
+    /* Segments must not share a page with already-mapped memory:
+     * uvmalloc would mappages() the same va again and panic("remap")
+     * -- a user-triggerable kernel panic via a crafted/corrupt ELF.
+     * Well-formed ELFs page-align their segments (p_align). */
+    if(PGROUNDDOWN(ph.vaddr) < sz)
+      goto bad;
     // if(ph.vaddr % PGSIZE != 0)
     //   goto bad;
     uint64 sz1;

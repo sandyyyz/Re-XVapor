@@ -8,7 +8,7 @@ set -euo pipefail
 IMAGE="${1:-sdcard-rv.img}"
 TIMEOUT="${2:-300}"
 ROOT="$(git rev-parse --show-toplevel)"
-TESTS=(futex_test lifecycle_test panic_test iovec_test)
+TESTS=(futex_test lifecycle_test panic_test iovec_test dirent_test)
 BUILD_DIR="$ROOT/user/test/regression/build"
 BACKUP="$ROOT/scripts/sdcard-rv.img.pristine"
 CMD="$(mktemp /tmp/opencode/cmd-reg.XXXXXX)"
@@ -40,6 +40,8 @@ done
 
 printf '%s\n' "/${TESTS[0]}" > "$CMD"
 for t in "${TESTS[@]:1}"; do printf '%s\n' "/$t" >> "$CMD"; done
+# /dev/null sanity: every backgrounded busybox job redirects here
+printf 'echo hi > /dev/null\nwc -c < /dev/null\n' >> "$CMD"
 printf 'uname -a\nls /\n' >> "$CMD"
 
 echo "==> running QEMU regression (timeout ${TIMEOUT}s)"
@@ -52,6 +54,7 @@ declare -A MARKERS=(
     [lifecycle_test]="ALL LIFECYCLE TESTS PASSED"
     [panic_test]="ALL PANIC TESTS SURVIVED"
     [iovec_test]="ALL IOVEC TESTS PASSED"
+    [dirent_test]="ALL DIRENT TESTS PASSED"
 )
 rc=0
 for t in "${TESTS[@]}"; do

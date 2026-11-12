@@ -99,3 +99,92 @@ crashed the pre-fix kernel):
   control `&`) is rejected; `/dev/null` does not exist in the init
   environment.
 - `sigtimedwait` wakeup, missing `reboot`/`poweroff` syscalls.
+
+---
+
+# Backlog batch (branch `fix/backlog`, merged into `fix/mainline`)
+
+Seven backlog items fixed, plus one root-cause investigation that
+went deeper than expected.
+
+## B1 — thread-group count leak
+`free_allother_threads_group` freed each sibling thread without
+decrementing `tg->thread_cnt`: after exec the count stayed inflated
+and the group never reached "last thread". Fixed.
+
+## B2 — poweroff squatted syscall 4 (unlinkat!)
+The custom `poweroff` syscall lived on number 4 — Linux's
+`unlinkat` — with no magic check. Real callers (busybox poweroff) use
+standard `reboot(142)`, which was unimplemented (EPERM). Now:
+`sys_reboot` implements the Linux protocol (magic validation,
+RESTART/POWER_OFF/HALT), plus `sync(34)`/`syncfs(81)` (busybox
+poweroff syncs first). init now powers off via `reboot(2)`.
+
+## B3 — power-off without flushing the filesystem
+The old path called SBI shutdown directly. Now
+`ext4_shutdown_flush()` drains the lwext4 cache and stops the journal
+before reset (it must NOT take `ext4_mp_slock` manually —
+`ext4_cache_write_back` already takes it via EXT4_MP_LOCK and the
+sleeplock is non-reentrant; the manual take deadlocked shutdown).
+Verified: data written before poweroff survives host-side readback;
+post-poweroff `e2fsck` clean.
+
+## B4 — /dev/null and /dev/console (and device fstat)
+Device nodes were creatable but unopenable: `ext4_fopen2` hardcoded
+`filetype = REG_FILE` (new `ext4_fopen2_type()` lets the VFS pass
+UNKNOWN); `ext4_vmknod` never applied permission bits (nodes landed
+mode 0); the unknown-eftype path double-released the efile
+(lwext4 assert). `devnullread` returned `n` instead of EOF (readers
+never terminated). `sys_fstat` now synthesizes a char-device kstat
+for FD_DEVICE (device fds have no on-disk path — this was the
+`[sys_fstat] generic_fstat failed` noise on every glibc program's
+startup). `ext4_vstat/vfstat` no longer put the inode rdev into
+`st_dev` (st_rdev now carries it for CHR/BLK nodes only).
+
+## B5 — busybox background jobs `&`
+Root cause was *not* fork: ash redirects background-job stdin to
+`/dev/null`, and the ENOENT surfaced as a misleading "can't fork:
+Operation not permitted". Fixed by B4; verified with pipelines and
+multiple concurrent background jobs.
+
+## B6 — getdents64 formalized
+The "temporary" implementation became the real one:
+- iterates `fp->dir` in place (the old code iterated a copy; the
+  stored offset never advanced — batch boundaries lost entries and
+  repeats were possible),
+- `d_reclen` 8-byte aligned (libc walks the record chain with it),
+- buffer-full rolls the offset back so the next call resumes exactly,
+- `sys_getdents64` uses one page of scratch with the user count
+  clamped (no more kmalloc(count) > 4K failure), the temp path and
+  dead code deleted,
+- `lseek` accepts directory fds: SEEK_SET = rewinddir.
+Regression: `dirent_test.c` (60-file dir, multi-batch, d_type,
+rewind, libc agreement) 8/8.
+
+## B7 — crafted-ELF kernel panic
+ELF segments sharing a page with already-mapped memory made
+`uvmalloc` remap the same va → `panic("remap")`. Overlapping
+segments are now rejected. Verified with a host-built overlap ELF.
+
+## B8 — image corruption root cause (the deep one)
+The "debugfs corrupts the image" theory from the earlier phase was
+**wrong**: 10 rounds of debugfs rm+write leave e2fsck clean. The real
+bug: with the stock **8-block lwext4 cache**, bursts of file creation
+nondeterministically lost the inode-table/bitmap-block writes while
+directory writes survived (mode-0 inodes, unset bitmap bits, dangling
+dirents, and the post-poweroff unattached-inode noise). Every suspect
+path was audited (shake flush, dirty-list insert/remove pairing,
+write_back refcounting, alloc-time readback) and checks out; failure
+counts shifted with unrelated printf calls. Raised
+`CONFIG_BLOCK_DEV_CACHE_SIZE` 8 → 32 — verified clean across
+60-file creation bursts, the full regression suite, and post-poweroff
+e2fsck. The exact failure mechanism inside the 8-block eviction
+interleave is *not* fully root-caused; recorded honestly in the
+config comment. (Also fixed en route: pristine image carried a
+historic orphan `/dev/null` dirent — removed by e2fsck + a direct
+directory-block rec_len merge.)
+
+## Suite
+`run-regression.sh` now runs 5 suites (futex 5, lifecycle 10, panic
+15, iovec 4, dirent 8 = 41 checks) plus /dev/null smoke; gates on
+per-suite markers, zero `[FAIL]` and no kernel panics.

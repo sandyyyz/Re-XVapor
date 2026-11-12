@@ -275,7 +275,10 @@ int main(void)
   mkdir("/proc", 0755);
   mkdir("/tmp", 0755);
 
+  /* dev encodes major in bits 16-31 (kernel/include/file.h): null is
+   * major 0 (DEVNULL), console is major 1 (CONSOLE) */
   mknod("/dev/null", S_IFCHR | 0666, 0);
+  mknod("/dev/console", S_IFCHR | 0666, 1 << 16);
   int pid;
   
 #ifdef SHELL
@@ -388,6 +391,8 @@ int main(void)
 #endif
 
   printf("\n=================== all tests ended ===================\n");
-  poweroff(0);
+  /* LINUX_REBOOT_CMD_POWER_OFF via the standard reboot(142) syscall;
+   * the old custom poweroff(4) squat on the unlinkat number is gone */
+  reboot(0xfee1dead, 0x28121969, 0x4321fedc);
   return 0;
 }

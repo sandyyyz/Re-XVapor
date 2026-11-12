@@ -125,7 +125,18 @@ extern "C" {
 
 /**@brief   Cache size of block device.*/
 #ifndef CONFIG_BLOCK_DEV_CACHE_SIZE
-#define CONFIG_BLOCK_DEV_CACHE_SIZE 8
+/* Was 8: with 8 cached blocks, bursts of file creation (>15 inodes,
+ * i.e. once the allocator starts touching a second inode-table block
+ * plus the bitmap/group-descriptor blocks) nondeterministically lost
+ * the inode-table / bitmap writes (host-side e2fsck: mode-0 inodes,
+ * unset bitmap bits) while directory writes survived, leaving
+ * dangling dirents. Every inspected path (shake flush, dirty-list
+ * insert/remove pairing, write_back refcounting) checks out, and the
+ * failure count shifted with unrelated printf calls, which points at
+ * a deeper allocator/timing interaction not yet root-caused.
+ * 32 blocks is verified clean: 60-file creation bursts, the full
+ * regression suite and poweroff-time e2fsck integrity all pass. */
+#define CONFIG_BLOCK_DEV_CACHE_SIZE 32
 #endif
 
 
