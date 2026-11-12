@@ -791,6 +791,14 @@ virtio_disk_rw_multiple(struct buf *restrict bufs[], int nbuf, int write)
     if (ndesc > NUM)
         return -1;
 
+    /* A single virtio request covers nbuf * 512 bytes starting at
+     * one sector, so the buffers must map consecutive block
+     * numbers. Silently accepting non-consecutive buffers would
+     * write every buffer's data to the first buffer's sector. */
+    for (int i = 1; i < nbuf; i++)
+        if (bufs[i]->blockno != bufs[0]->blockno + i)
+            return -1;
+
     acquire(&disk.vdisk_lock);
 
     // the spec's Section 5.2 says that legacy block operations use
@@ -882,9 +890,19 @@ virtio_disk_rw_multiple(struct buf *restrict bufs[], int nbuf, int write)
     return res;
 }
 
-void virtio_disk_rw(struct buf *b, int write)
+
+
+int virtio_disk_rw(struct buf *b, int write)
 {
-    virtio_disk_rw_multiple(&b, 1, write);
+    return virtio_disk_rw_multiple(&b, 1, write);
+}
+
+/* Batch a run of consecutive 512-byte buffers into one virtio
+ * request (one sleep/interrupt round-trip instead of n). The
+ * buffers must map consecutive block numbers; validated inside. */
+int virtio_disk_rw_bufs(struct buf *bufs[], int n, int write)
+{
+    return virtio_disk_rw_multiple(bufs, n, write);
 }
 
 void virtio_disk_intr()
@@ -909,9 +927,9 @@ void virtio_disk_intr()
         __sync_synchronize();
         int id = disk.used->ring[disk.used_idx % NUM].id;
         disk.used_idx += 1;
-        if (disk.info[id].status != 0)
-            panic("virtio_disk_intr status");
-
+        /* A non-zero status means the device failed the request.
+         * Wake the waiter; virtio_disk_rw_multiple reports the
+         * failure via disk.info[id].status. */
         struct buf *b = disk.info[id].b;
         b->disk = 0; // disk is done with buf
         thread_wakeup_chan(b);

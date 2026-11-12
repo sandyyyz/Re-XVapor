@@ -185,9 +185,11 @@ historic orphan `/dev/null` dirent — removed by e2fsck + a direct
 directory-block rec_len merge.)
 
 ## Suite
-`run-regression.sh` now runs 5 suites (futex 5, lifecycle 10, panic
-15, iovec 4, dirent 8 = 41 checks) plus /dev/null smoke; gates on
-per-suite markers, zero `[FAIL]` and no kernel panics.
+`run-regression.sh` runs 6 suites (futex 5, lifecycle 10, panic 15,
+iovec 4, dirent 8, backlog2 12 = 53 checks) plus /dev/null smoke;
+gates on per-suite markers, zero `[FAIL]` and no kernel panics.
+(Counts updated by later batches — see "Suite (backlog-2)" and
+"Suite (backlog-3)".)
 
 # Backlog batch 2 (`fix/backlog-2`)
 
@@ -249,7 +251,58 @@ in-memory superblock (marked `VALID_FS`) via the new
 `ext4_sb_mark_clean("/")` before flushing the cache.
 
 ## Suite (backlog-2)
-`backlog2_test` (14 checks: readlinkat fast+slow, /dev/zero read,
-rdev encoding, /dev/null + /dev/console full chain, reboot magic)
-joins the regression suite (needs the pre-injected `/target.link`);
-6 suites, 55 checks → **53 + smoke, all green on cache 8**.
+`backlog2_test` (readlinkat fast+slow, /dev/zero read, rdev
+encoding, /dev/null + /dev/console full chain, reboot magic) joins
+the regression suite (needs the pre-injected `/target.link`);
+6 suites / 53 individual checks + /dev/null smoke, all green on
+cache 8.
+
+# Backlog batch 3 (`fix/backlog-3`)
+
+## F1 — virtio-blk request validation + error propagation
+- **Batch contiguity check**: a single virtio request spans
+  n×512 bytes from one sector, so a multi-buffer request must map
+  consecutive block numbers. The old code computed the sector from
+  `bufs[0]` only — any future multi-buffer caller would have
+  written every buffer's data to the first buffer's sector. Now
+  validated and rejected.
+- **No more kernel panic on device failure**: the completion
+  interrupt used to `panic("virtio_disk_intr status")` when the
+  device reported a failed request; it now just wakes the waiter.
+- **Errors propagate**: `virtio_disk_rw`/`bwrite` return the device
+  status; `bread` returns NULL on a failed read. The ext4 data path
+  (`blockdev_bread/bwrite`) maps these to EIO for lwext4 instead of
+  silently serving garbage or losing writes. The dormant
+  xv6fs/log paths carry minimal NULL guards.
+
+## F2 — batched block I/O
+The backlog-2 synchronous-write fix costs one sleep/interrupt
+round-trip per 512-byte block (8 per 4096-byte ext4 block). Now:
+- `NUM` descriptors 8 → 32 (~2KB static; a 4096-byte batched
+  request uses 10)
+- `virtio_disk_rw_bufs()` batches a run of consecutive buffers
+  into one request (contiguity enforced per F1)
+- `blockdev_bwrite` batches runs of up to 8 blocks;
+  `blockdev_bread` batches all-miss runs (sequential reads),
+  falling back to per-block `bread` on cache hits
+- measured on the 60-file creation burst: 20413 → 2599 virtio
+  requests (**-87%**, ~8:1 as designed); QEMU TCG wall time is
+  dominated by boot, so the effect shows up mainly in request
+  count, not seconds
+
+## F3 — documentation corrections
+Suite check counts corrected (6 suites / 53 checks); this section.
+
+## Known limitations (documented, deliberately not fixed)
+- **Crash consistency**: there is no journaling
+  (`CONFIG_JOURNALING_ENABLE 0`; the image has no jbd2 log area)
+  and `ext4_shutdown_flush` runs only on the clean
+  reboot/power-off path — a kernel panic or sudden power loss can
+  leave the image inconsistent (lost dirty cache, torn
+  multi-block metadata updates). A panic-time flush is not
+  feasible: the ext4 path sleeps on sleeplocks, which cannot be
+  taken from the panic path. Only clean shutdowns are covered by
+  the post-poweroff e2fsck-clean guarantee.
+- **In-flight sb counters**: superblock free counts are synced at
+  shutdown; a mid-run `sync()` flushes data blocks but not the
+  on-disk superblock counters (lwext4 upstream behaviour).

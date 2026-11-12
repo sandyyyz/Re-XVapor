@@ -114,7 +114,11 @@ bread(uint dev, uint blockno)
 #ifdef __DEBUG_BREAD
     Log("bread: read block from disk");
 #endif
-    virtio_disk_rw(b, 0);
+    if(virtio_disk_rw(b, 0) != 0) {
+      // device read failed: release the buffer, report no data
+      brelse(b);
+      return 0;
+    }
     b->valid = 1;
   }
 #ifdef __DEBUG_BREAD
@@ -124,12 +128,13 @@ bread(uint dev, uint blockno)
 }
 
 // Write b's contents to disk.  Must be locked.
-void
+// Returns 0 on success, non-zero if the device reported a failure.
+int
 bwrite(struct buf *b)
 {
   if(!holdingsleep(&b->lock))
     panic("bwrite");
-  virtio_disk_rw(b, 1);
+  return virtio_disk_rw(b, 1);
 }
 
 // Release a locked buffer.

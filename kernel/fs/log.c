@@ -75,8 +75,12 @@ static void install_trans(int recovering) {
   for (tail = 0; tail < log.lh.n; tail++) {
     // skip the logheader
     struct buf *lbuf = bread(log.dev, log.start + tail + 1); // read log block
-    // why not just write disk??
     struct buf *dbuf = bread(log.dev, log.lh.block[tail]);   // read dst
+    if (!lbuf || !dbuf) { // device read failure during recovery
+      if (lbuf) brelse(lbuf);
+      if (dbuf) brelse(dbuf);
+      break;
+    }
     memmove(dbuf->data, lbuf->data, BSIZE); // copy block to dst
     bwrite(dbuf);                           // write dst to disk
     if (recovering == 0)
@@ -94,6 +98,8 @@ static void install_trans(int recovering) {
 // 4. release buf
 static void read_head(void) {
   struct buf *buf = bread(log.dev, log.start);
+  if (!buf) // device read failure; leave the log empty
+    return;
   struct logheader *lh = (struct logheader *)(buf->data);
   int i;
   log.lh.n = lh->n;
@@ -108,6 +114,8 @@ static void read_head(void) {
 // current transaction commits.
 static void write_head(void) {
   struct buf *buf = bread(log.dev, log.start);
+  if (!buf) // device read failure; header not persisted
+    return;
   struct logheader *hb = (struct logheader *)(buf->data);
   int i;
   hb->n = log.lh.n;
@@ -189,6 +197,11 @@ static void write_log(void) {
   for (tail = 0; tail < log.lh.n; tail++) {
     struct buf *to = bread(log.dev, log.start + tail + 1); // log block
     struct buf *from = bread(log.dev, log.lh.block[tail]); // cache block
+    if (!to || !from) { // device read failure mid-commit
+      if (to) brelse(to);
+      if (from) brelse(from);
+      break;
+    }
     memmove(to->data, from->data, BSIZE);
     bwrite(to); // write the log
     brelse(from);

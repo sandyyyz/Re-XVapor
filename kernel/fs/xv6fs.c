@@ -248,6 +248,8 @@ xv6fs_readsb(int dev, struct superblock *sb)
   sb->blocksize = BSIZE;
 
   bp = xv6fs_fsops.bread(dev, 1);
+  if (!bp)
+    return;
   memmove(xsb, bp->data, sizeof(*xsb) - sizeof(xsb->flags));
   xv6fs_fsops.brelse(bp);
 
@@ -267,6 +269,8 @@ xv6fs_ialloc(uint dev, short type)
 
   for(inum = 1; inum < xsb->ninodes; inum++){
     bp = xv6fs_fsops.bread(dev, IBLOCK(inum, (*xsb)));
+    if (!bp)
+      return 0;
     dip = (struct xv6fs_dinode*)bp->data + inum % IPB;
     if(dip->type == 0){  // a free inode
       memset(dip, 0, sizeof(*dip));
@@ -291,6 +295,8 @@ xv6fs_balloc(uint dev)
   bp = 0;
   for (b = 0; b < xsb->size; b += BPB) {
     bp = xv6fs_fsops.bread(dev, BBLOCK(b, (*xsb)));
+    if (!bp)
+      return 0;
     for (bi = 0; bi < BPB && b + bi < xsb->size; bi++) {
       m = 1 << (bi % 8);
       if ((bp->data[bi/8] & m) == 0) {  // Is block free?
