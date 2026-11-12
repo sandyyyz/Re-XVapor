@@ -8,7 +8,7 @@ set -euo pipefail
 IMAGE="${1:-sdcard-rv.img}"
 TIMEOUT="${2:-300}"
 ROOT="$(git rev-parse --show-toplevel)"
-TESTS=(futex_test lifecycle_test panic_test iovec_test dirent_test backlog2_test sigwait_test)
+TESTS=(futex_test lifecycle_test panic_test iovec_test dirent_test backlog2_test sigwait_test exec_overlap_test)
 BUILD_DIR="$ROOT/user/test/regression/build"
 BACKUP="$ROOT/scripts/sdcard-rv.img.pristine"
 CMD="$(mktemp /tmp/opencode/cmd-reg.XXXXXX)"
@@ -36,6 +36,10 @@ echo "==> restoring pristine image + injecting tests"
 cp "$BACKUP" "$IMAGE"
 # backlog2_test needs a fast symlink at / to exercise readlinkat
 debugfs -w -R 'symlink /target.link /hello.txt' "$IMAGE" >/dev/null 2>&1
+# exec_overlap_test needs the overlapping-segment ELF fixtures
+python3 "$ROOT/user/test/regression/gen_overlap_elfs.py" "$BUILD_DIR" >/dev/null
+debugfs -w -R "write $BUILD_DIR/overlap_sane.elf overlap_sane.elf" "$IMAGE" >/dev/null
+debugfs -w -R "write $BUILD_DIR/overlap_inside.elf overlap_inside.elf" "$IMAGE" >/dev/null
 for t in "${TESTS[@]}"; do
     debugfs -w -R "write $BUILD_DIR/$t $t" "$IMAGE" >/dev/null
 done
@@ -59,6 +63,7 @@ declare -A MARKERS=(
     [dirent_test]="ALL DIRENT TESTS PASSED"
     [backlog2_test]="ALL BACKLOG2 TESTS PASSED"
     [sigwait_test]="ALL SIGWAIT TESTS PASSED"
+    [exec_overlap_test]="ALL OVERLAP TESTS PASSED"
 )
 rc=0
 for t in "${TESTS[@]}"; do
