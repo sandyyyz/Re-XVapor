@@ -152,6 +152,12 @@ static dev_t linux_encode_rdev(dev_t kdev) {
  * EXT4_MP_LOCK (which IS ext4_mp_slock) internally; taking it here
  * too deadlocks the non-reentrant sleeplock against itself. */
 void ext4_shutdown_flush(void) {
+    /* Sync the in-memory superblock (free inode/block counters are
+     * updated there at runtime but lwext4 only writes the on-disk
+     * copy at mount/umount) and mark the fs cleanly unmounted, so
+     * e2fsck sees no differences after power-off. ext4_sb_sync takes
+     * the mp lock internally. */
+    ext4_sb_mark_clean("/");
     ext4_cache_write_back("/", false);
     ext4_journal_stop("/");
 }

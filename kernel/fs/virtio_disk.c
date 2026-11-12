@@ -604,7 +604,6 @@ static struct disk
     {
         struct buf *b;
         char status;
-        int idx1; // first index of a chain
     } info[NUM];
 
     // disk command headers.
@@ -804,11 +803,9 @@ virtio_disk_rw_multiple(struct buf *restrict bufs[], int nbuf, int write)
     {
         if (alloc_descs(idx, ndesc) == 0)
             break;
-        if (write)
-        { // write don't wait
-            release(&disk.vdisk_lock);
-            return -1;
-        }
+        /* Descriptors exhausted: in-flight I/O completions (handled in
+         * virtio_disk_intr) free their chains and wake us. Dropping
+         * the request here silently lost writes. */
         thread_sleep(&disk.free[0], &disk.vdisk_lock, 0);
     }
 
@@ -851,17 +848,12 @@ virtio_disk_rw_multiple(struct buf *restrict bufs[], int nbuf, int write)
     desc->flags = VRING_DESC_F_WRITE; // device writes the status
     desc->next = 0;
 
-    /**
-     * Record struct buf for virtio_disk_intr().
-     * If we are committing a wirte, we are not going to wait here.
-     * After the write is done, the interrupt handler will use idx1
-     * to free the desc chain that we allocated. In other way, this
-     * is also a hint that this is a write buf, the handler needs to
-     * do something about it.
-     */
-    disk.info[idx[0]].idx1 = write ? idx[0] : -1;
+    /* Record struct buf for virtio_disk_intr(), which clears
+     * b->disk and wakes us when the device reports completion. */
     disk.info[idx[0]].status = 0xff; // device writes 0 on success
     disk.info[idx[0]].b = bufs[0];
+    bufs[0]->disk = 1; /* must be set before notify: the completion
+                       * interrupt may arrive before we sleep */
 
     // tell the device the first index in our chain of descriptors.
     disk.avail->ring[disk.avail->idx % NUM] = idx[0];
@@ -876,19 +868,15 @@ virtio_disk_rw_multiple(struct buf *restrict bufs[], int nbuf, int write)
     *R(VIRTIO_MMIO_QUEUE_NOTIFY) = 0; // value is queue number
 
     // Wait for virtio_disk_intr() to say request has finished.
-    int res = 0;
-    if (!write)
-    {
-        bufs[0]->disk = 1;
-        // Wait for virtio_disk_intr() to say request has finished.
-        while (bufs[0]->disk == 1)
-        {
-            // printf(__INFO("virtio_disk_rw")" sleep on %d\n", b->sectorno);
-            thread_sleep(bufs[0], &disk.vdisk_lock, 0);
-        }
-        res = -(disk.info[idx[0]].status != 0);
-        free_chain(idx[0]);
-    }
+    // Writes must be synchronous as well: bio's bwrite ignores errors,
+    // and returning before completion let later reads race the write
+    // (and the old async path relied on the interrupt to free the
+    // chain, which starved when NUM descriptors ran out).
+    while (bufs[0]->disk == 1)
+        thread_sleep(bufs[0], &disk.vdisk_lock, 0);
+
+    int res = -(disk.info[idx[0]].status != 0);
+    free_chain(idx[0]);
 
     release(&disk.vdisk_lock);
     return res;
@@ -925,16 +913,8 @@ void virtio_disk_intr()
             panic("virtio_disk_intr status");
 
         struct buf *b = disk.info[id].b;
-        // disk.info[id].b = 0;
-        if (disk.info[id].idx1 < 0)
-        {                // read interrupt
-            b->disk = 0; // disk is done with buf
-            thread_wakeup_chan(b);
-        }
-        else
-        { // write interrupt
-            free_chain(disk.info[id].idx1);
-        }
+        b->disk = 0; // disk is done with buf
+        thread_wakeup_chan(b);
     }
 
     release(&disk.vdisk_lock);

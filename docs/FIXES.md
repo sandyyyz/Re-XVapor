@@ -188,3 +188,68 @@ directory-block rec_len merge.)
 `run-regression.sh` now runs 5 suites (futex 5, lifecycle 10, panic
 15, iovec 4, dirent 8 = 41 checks) plus /dev/null smoke; gates on
 per-suite markers, zero `[FAIL]` and no kernel panics.
+
+# Backlog batch 2 (`fix/backlog-2`)
+
+## C1 — ext4_unlink write-back refcount leak
+`ext4_unlink` bumped the mountpoint cache write-back counter but never
+dropped it, so deferred dirty blocks were never flushed.
+
+## C2 — sys_readlinkat
+Replaced the `-ENOSYS` stub with a real implementation backed by
+`ext4_vreadlink` (handles fast symlinks — target stored in i_block;
+going through `ext4_fread` hangs the whole syscall). Errors map to
+-errno.
+
+## C3 — st_rdev encoding
+The kernel's `major()` packs the major in bits 16-31 while glibc's
+`makedev` packs it in bits 8-15; `ext4_vstat/vfstat` now convert via
+`linux_encode_rdev()`, so `mknod` + `fstat` round-trips rdev
+identically to Linux.
+
+## C4 — /dev/zero + reboot(2) commands
+`/dev/zero` (DEVZERO=2, `devzeroread` reusing the /dev/null write
+path) plus `LINUX_REBOOT_CMD_RESTART2/CAD_ON/CAD_OFF` support with
+magic-number validation.
+
+## G — build hygiene
+`kernel/include/initcode.h` is a build product — untracked +
+ignored (verified byte-identical on rebuild); the xv6 `mkfs` gitignore
+pattern no longer swallows `mkfs/mkfs.c` (`!mkfs/` negation).
+
+## E — the bcache write-loss, actually root-caused (B8 revisited)
+B8's cache-32 workaround masked the real bug. With instrumentation
+(bcache alloc/flush/drop tracing, post-write verify, inode-mode
+readback) the 8-block failure reproduces as **silent write drops in
+the virtio-blk driver**:
+
+- `virtio_disk_rw_multiple` submitted writes fire-and-forget: on
+  completion the interrupt handler freed the descriptor chain, but a
+  new request needing descriptors while NUM=8 were exhausted hit
+  `if (write) { release; return -1; }` — the write was **silently
+  discarded** (bio's `bwrite` ignores the return value).
+- A 4096-byte ext4 block is written as 8×512 requests; the third
+  request already starves while the first two are still in flight,
+  so individual 512-byte sub-blocks of the bitmap / inode-table
+  vanish — exactly the observed mode-0 inodes / unset bitmap bits /
+  printf-timing-dependent failure counts. With cache 32 the write
+  bursts were sparse enough that descriptors were always free, which
+  is why 32 "fixed" it.
+
+Fix: writes are now fully synchronous like reads (sleep until the
+completion interrupt; `b->disk` is set *before* notify to avoid a lost
+wakeup), descriptor exhaustion sleeps waiting for in-flight
+completions instead of dropping the request, and the interrupt
+handler uniformly wakes the waiter. The stale `idx1` machinery is
+removed. `CONFIG_BLOCK_DEV_CACHE_SIZE` is back to the stock **8**.
+Post-poweroff e2fsck now reports **zero differences** — the residual
+"Free blocks/inodes count wrong" was lwext4 never writing the runtime
+superblock counters back to disk; `ext4_shutdown_flush` now syncs the
+in-memory superblock (marked `VALID_FS`) via the new
+`ext4_sb_mark_clean("/")` before flushing the cache.
+
+## Suite (backlog-2)
+`backlog2_test` (14 checks: readlinkat fast+slow, /dev/zero read,
+rdev encoding, /dev/null + /dev/console full chain, reboot magic)
+joins the regression suite (needs the pre-injected `/target.link`);
+6 suites, 55 checks → **53 + smoke, all green on cache 8**.

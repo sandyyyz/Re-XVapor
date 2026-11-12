@@ -8,7 +8,7 @@ set -euo pipefail
 IMAGE="${1:-sdcard-rv.img}"
 TIMEOUT="${2:-300}"
 ROOT="$(git rev-parse --show-toplevel)"
-TESTS=(futex_test lifecycle_test panic_test iovec_test dirent_test)
+TESTS=(futex_test lifecycle_test panic_test iovec_test dirent_test backlog2_test)
 BUILD_DIR="$ROOT/user/test/regression/build"
 BACKUP="$ROOT/scripts/sdcard-rv.img.pristine"
 CMD="$(mktemp /tmp/opencode/cmd-reg.XXXXXX)"
@@ -34,6 +34,8 @@ if [ ! -f "$BACKUP" ]; then
 fi
 echo "==> restoring pristine image + injecting tests"
 cp "$BACKUP" "$IMAGE"
+# backlog2_test needs a fast symlink at / to exercise readlinkat
+debugfs -w -R 'symlink /target.link /hello.txt' "$IMAGE" >/dev/null 2>&1
 for t in "${TESTS[@]}"; do
     debugfs -w -R "write $BUILD_DIR/$t $t" "$IMAGE" >/dev/null
 done
@@ -55,6 +57,7 @@ declare -A MARKERS=(
     [panic_test]="ALL PANIC TESTS SURVIVED"
     [iovec_test]="ALL IOVEC TESTS PASSED"
     [dirent_test]="ALL DIRENT TESTS PASSED"
+    [backlog2_test]="ALL BACKLOG2 TESTS PASSED"
 )
 rc=0
 for t in "${TESTS[@]}"; do

@@ -462,6 +462,17 @@ static struct ext4_mountpoint *ext4_get_mount(const char *path)
 	return NULL;
 }
 
+int ext4_sb_mark_clean(const char *path)
+{
+	struct ext4_mountpoint *mp = ext4_get_mount(path);
+
+	if (!mp || mp->fs.read_only)
+		return ENOENT;
+
+	ext4_set16(&mp->fs.sb, state, EXT4_SUPERBLOCK_STATE_VALID_FS);
+	return ext4_sb_write(mp->fs.bdev, &mp->fs.sb);
+}
+
 __unused
 static int __ext4_journal_start(const char *mount_point)
 {
