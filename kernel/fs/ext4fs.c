@@ -481,16 +481,17 @@ int ext4_vfopen(struct file *fp, const char *path, int flags) {
     fp->private_data = efp;
     fp->fpos = efp->fpos;
 isdir:
-    // to get the file type
+    /* From here on the file layer owns efp via fp->private_data and
+     * will run ext4_vfclose on failure. Recycling it here as well
+     * memset the object and the later ext4_fclose tripped
+     * assert(file->mp). */
     if(ext4_raw_inode_fill(path, &ino, &inode) != EOK) {
         printf("[ext4] ext4_raw_inode_fill error!\n");
-        recycle_efile(efp);
         return -EINVAL;
     }
 
     if(ext4_get_sblock(path, &sb) != EOK) {
         printf("[ext4] ext4_get_sblock error!\n");
-        recycle_efile(efp);
         return -EINVAL;
     }
     eftype = ext4_inode_type(sb, &inode);
@@ -539,7 +540,9 @@ isdir:
     if(fp->type == FD_DEVICE) {
         dev_t dev = ext4_inode_get_dev(&inode);
         fp->major = major(dev);
+#ifdef __DEBUG_EXT4_VFOPEN
         Log("[ext4] ext4_vfopen: device file opened, major = %d, path = %s", fp->major, path);
+#endif
     }
         
     return r;
@@ -744,113 +747,6 @@ int ext4_vmkdir(const char *pathname, mode_t mode) {
 
 
 /**
- * @brief temporary function to get directory entries when cannot allocator a large kernel buffer
- * 
- * @attention copy data to user buffer directly, reuse a kernel buffer
- * @param fp file pointer
- * @param u_dirp pointer to the user space buffer
- * @param count size of the buffer
- * @return read bytes on success when quit in the loop, -1 on error, 0 on no more entries
- */
-int ext4_temp_vgentdents(struct file *fp, __user_space struct linux_dirent64 *u_dirp, int count) {
-    struct ext4_dir *dir = &fp->dir;
-    struct linux_dirent64 *d;
-    struct linux_dirent64 *dirp;
-    uint64 off = 0;
-    const ext4_direntry *de;
-    int totlen = 0;
-    int reclen = 0;
-    if(count <= 0) {
-        printf("[ext4] count <= 0!\n");
-        return 0;
-    }
-    if(fp->type != FD_DIR) {
-        printf("[ext4] fp->type != FD_DIR!, == %d\n", fp->type);
-        return 0;
-    }
-    dirp = kalloc();
-    if(dirp == NULL) {
-        printf("[ext4] dirp is NULL!\n");
-        return 0;
-    }
-
-    d = dirp;
-    while(1) {
-        de = ext4_dir_entry_next(dir);
-        if(de == NULL) {
-            break;
-        }
-        if(de->entry_length <= 0) {
-            printf("[ext4] de->rec_len <= 0!\n");
-            /* the kalloc'ed page leaked on this error path */
-            kfree(dirp);
-            return -1;
-        }
-        reclen = sizeof(struct linux_dirent64) + de->name_length + 1;
-        if(totlen + reclen >= count) {
-            break;
-        }
-        strncpy(d->d_name, (const char*)de->name, de->name_length);
-        d->d_name[de->name_length] = '\0';
-        d->d_reclen = reclen;
-        d->d_ino = de->inode;
-        d->d_off = off; //
-        off = dir->next_off;
-        /**@brief   Directory entry types. */
-        /*
-        enum { EXT4_DE_UNKNOWN = 0,
-            EXT4_DE_REG_FILE,
-            EXT4_DE_DIR,
-            EXT4_DE_CHRDEV,
-            EXT4_DE_BLKDEV,
-            EXT4_DE_FIFO,
-            EXT4_DE_SOCK,
-            EXT4_DE_SYMLINK };
-        */        
-        switch(de->inode_type) {
-            case EXT4_DE_UNKNOWN:
-                d->d_type = T_UNKNOWN;
-                break;
-            case EXT4_DE_REG_FILE:
-                d->d_type = T_REG;
-                break;
-            case EXT4_DE_DIR:
-                d->d_type = T_DIR;
-                break;
-            case EXT4_DE_CHRDEV:
-                d->d_type = T_CHR;
-                break;
-            case EXT4_DE_BLKDEV:
-                d->d_type = T_BLK;
-                break;
-            case EXT4_DE_FIFO:
-                d->d_type = T_FIFO;
-                break;
-            case EXT4_DE_SOCK:
-                d->d_type = T_SOCK;
-                break;
-            case EXT4_DE_SYMLINK:
-                d->d_type = T_LNK;
-                break;
-            default:
-                d->d_type = T_UNKNOWN;
-                break;
-        }
-        if(copyout(myproc()->mm.pagetable, (uint64)u_dirp, (char*)dirp, reclen) != EOK) {
-            // printf("[ext4] copyout error!, udirp = %p\n", u_dirp);
-            kfree(dirp);
-            return totlen;
-        }
-        totlen += reclen;
-        u_dirp = (struct linux_dirent64 *)((char *)u_dirp + reclen);
-    }
-    kfree(dirp);
-#ifdef __DEBUG_EXT4_VGENTDENTS
-    Log("[ext4] ext4_temp_vgentdents: totlen=%d, path = %s\n", totlen, fp->info.path);
-#endif
-    return totlen;
-}
-/**
  * @brief get directory entries
  * 
  * @param fp file pointer
@@ -859,12 +755,9 @@ int ext4_temp_vgentdents(struct file *fp, __user_space struct linux_dirent64 *u_
  * @return number of bytes read on success, -1 on error
  */
 int ext4_vgetdents(struct file *fp, __kernel_space struct linux_dirent64 *dirp, int count) {
-    struct ext4_dir dir = fp->dir;
     struct linux_dirent64 *d;
     const ext4_direntry *de;
     int totlen = 0;
-    int reclen = 0;
-    int index = 1;
     if(count <= 0) {
         printf("[ext4] count <= 0!\n");
         return -1;
@@ -874,9 +767,14 @@ int ext4_vgetdents(struct file *fp, __kernel_space struct linux_dirent64 *dirp, 
         return -1;
     }
 
+    /* Iterate fp->dir IN PLACE (the old code iterated a local copy:
+     * the stored offset never advanced, so repeated calls returned the
+     * same entries while entries consumed near a batch boundary were
+     * silently lost). */
     d = dirp;
     while(1) {
-        de = ext4_dir_entry_next(&dir);
+        uint64_t entry_off = fp->dir.next_off; /* start of next entry */
+        de = ext4_dir_entry_next(&fp->dir);
         /* the NULL check used to come AFTER the dereference, and
          * inode==0 entries spun forever without advancing */
         if(de == NULL) {
@@ -889,30 +787,22 @@ int ext4_vgetdents(struct file *fp, __kernel_space struct linux_dirent64 *dirp, 
             printf("[ext4] de->rec_len <= 0!\n");
             return -1;
         }
-        reclen = sizeof(struct linux_dirent64) + de->name_length + 1;
+        /* Linux requires d_reclen to be a multiple of 8: libc walks
+         * the record chain with it and unaligned steps misread the
+         * following d_type/d_name fields */
+        int reclen = (sizeof(struct linux_dirent64) + de->name_length + 1 + 7) & ~7;
         if(totlen + reclen > count) {
+            /* buffer full: roll the iterator back so this entry is
+             * the first one returned by the next call */
+            fp->dir.next_off = entry_off;
             break;
         }
         strncpy(d->d_name, (const char*)de->name, de->name_length);
         d->d_name[de->name_length] = '\0';
         d->d_reclen = reclen;
         d->d_ino = de->inode;
-        d->d_off = index++;
-        /**@brief   Directory entry types. */
-        /*
-        enum { EXT4_DE_UNKNOWN = 0,
-            EXT4_DE_REG_FILE,
-            EXT4_DE_DIR,
-            EXT4_DE_CHRDEV,
-            EXT4_DE_BLKDEV,
-            EXT4_DE_FIFO,
-            EXT4_DE_SOCK,
-            EXT4_DE_SYMLINK };
-        */        
+        d->d_off = entry_off;
         switch(de->inode_type) {
-            case EXT4_DE_UNKNOWN:
-                d->d_type = T_UNKNOWN;
-                break;
             case EXT4_DE_REG_FILE:
                 d->d_type = T_REG;
                 break;
@@ -1123,6 +1013,17 @@ int ext4_vfile_exist(const char *path) {
 }
 
 off_t ext4_vlseek(struct file *fp, off_t offset, int whence) {
+    /* Directories keep their iterator in fp->dir (not private_data):
+     * SEEK_SET 0 is rewinddir(). A nonzero directory offset is a
+     * valid d_off from a previous getdents64. */
+    if(fp->type == FD_DIR) {
+        if(whence != SEEK_SET)
+            return -EINVAL;
+        if(offset < 0)
+            return -EINVAL;
+        fp->dir.next_off = offset;
+        return offset;
+    }
     struct ext4_file *efp = fp->private_data;
     if(!efp) {
         printf("[ext4] efp is NULL!\n");
