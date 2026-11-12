@@ -6,6 +6,7 @@ set -u
 CMD_FILE="$1"
 OUT_LOG="$2"
 TMO="${3:-90}"
+SMP="${QEMU_SMP:-1}"  # CPU count; 2+ requires a kernel built with SMP=1
 
 rm -f "$OUT_LOG"
 {
@@ -19,7 +20,7 @@ rm -f "$OUT_LOG"
   sleep 5
 } | timeout "$TMO" qemu-system-riscv64 \
     -machine virt -bios default -kernel build/kernel/kernel \
-    -m 1G -smp 1 -nographic \
+    -m 1G -smp "$SMP" -nographic \
     -drive file=sdcard-rv.img,if=none,format=raw,id=x0 \
     -device virtio-blk-device,drive=x0,bus=virtio-mmio-bus.0 \
     -no-reboot > "$OUT_LOG" 2>&1

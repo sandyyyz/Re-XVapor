@@ -119,6 +119,13 @@ ifndef CPUS
 CPUS := 1
 endif
 
+# SMP=1 builds the kernel with secondary-hart support (__START_HARTS):
+# after the boot hart finishes initialization it starts the remaining
+# harts via the SBI HSM extension. Pair with CPUS=<n> for QEMU.
+ifdef SMP
+CFLAGS += -D__START_HARTS
+endif
+
 
 QEMUOPTS = -machine virt -bios default -kernel $(BUILD_DIR)/kernel/kernel -m 1G -smp $(CPUS) -nographic
 # QEMUOPTS += -global virtio-mmio.force-legacy=false

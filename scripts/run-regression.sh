@@ -7,16 +7,23 @@ set -euo pipefail
 
 IMAGE="${1:-sdcard-rv.img}"
 TIMEOUT="${2:-300}"
+# SMP mode: SMP=2 builds with secondary-hart support and runs QEMU with
+# 2 CPUs (regression on the multi-core scheduling path)
+SMPN="${SMP:-1}"
 ROOT="$(git rev-parse --show-toplevel)"
-TESTS=(futex_test lifecycle_test panic_test iovec_test dirent_test backlog2_test sigwait_test exec_overlap_test)
+TESTS=(futex_test lifecycle_test panic_test iovec_test dirent_test backlog2_test sigwait_test exec_overlap_test stress_test)
 BUILD_DIR="$ROOT/user/test/regression/build"
 BACKUP="$ROOT/scripts/sdcard-rv.img.pristine"
 CMD="$(mktemp /tmp/opencode/cmd-reg.XXXXXX)"
 LOG="$(mktemp /tmp/opencode/qemu-reg.XXXXXX)"
 
 cd "$ROOT"
-echo "==> building kernel"
-make all >/dev/null
+echo "==> building kernel (SMP=$SMPN)"
+if [ "$SMPN" -gt 1 ]; then
+    make all SMP=1 CPUS="$SMPN" >/dev/null
+else
+    make all >/dev/null
+fi
 
 mkdir -p "$BUILD_DIR"
 echo "==> building regression tests"
@@ -50,8 +57,8 @@ for t in "${TESTS[@]:1}"; do printf '%s\n' "/$t" >> "$CMD"; done
 printf 'echo hi > /dev/null\nwc -c < /dev/null\n' >> "$CMD"
 printf 'uname -a\nls /\n' >> "$CMD"
 
-echo "==> running QEMU regression (timeout ${TIMEOUT}s)"
-if ! scripts/run-qemu-test.sh "$CMD" "$LOG" "$TIMEOUT"; then
+echo "==> running QEMU regression (timeout ${TIMEOUT}s, smp=$SMPN)"
+if ! QEMU_SMP="$SMPN" scripts/run-qemu-test.sh "$CMD" "$LOG" "$TIMEOUT"; then
     echo "QEMU runner FAILED - see $LOG"; exit 1
 fi
 
@@ -64,6 +71,7 @@ declare -A MARKERS=(
     [backlog2_test]="ALL BACKLOG2 TESTS PASSED"
     [sigwait_test]="ALL SIGWAIT TESTS PASSED"
     [exec_overlap_test]="ALL OVERLAP TESTS PASSED"
+    [stress_test]="ALL STRESS TESTS PASSED"
 )
 rc=0
 for t in "${TESTS[@]}"; do
