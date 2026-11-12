@@ -462,6 +462,17 @@ static struct ext4_mountpoint *ext4_get_mount(const char *path)
 	return NULL;
 }
 
+int ext4_sb_mark_clean(const char *path)
+{
+	struct ext4_mountpoint *mp = ext4_get_mount(path);
+
+	if (!mp || mp->fs.read_only)
+		return ENOENT;
+
+	ext4_set16(&mp->fs.sb, state, EXT4_SUPERBLOCK_STATE_VALID_FS);
+	return ext4_sb_write(mp->fs.bdev, &mp->fs.sb);
+}
+
 __unused
 static int __ext4_journal_start(const char *mount_point)
 {
@@ -1474,6 +1485,10 @@ int ext4_fremove(const char *path)
 		ext4_block_cache_write_back(mp->fs.bdev, 1);
 		r = ext4_trunc_inode(mp, child.index, 0);
 		if (r != EOK) {
+			/* drop the write-back reference we took above: leaking it
+			 * left cache_write_back > 0, so every later flush (and the
+			 * cache-write-back bookkeeping) was silently postponed */
+			ext4_block_cache_write_back(mp->fs.bdev, 0);
 			ext4_fs_put_inode_ref(&parent);
 			ext4_fs_put_inode_ref(&child);
 			ext4_trans_abort(mp);

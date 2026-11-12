@@ -1010,8 +1010,34 @@ sys_open(void)
  * @return On success, it returns the number of bytes placed in buf. On error, -1 is returned and errno is set to indicate the error.
  */
 uint64 sys_readlinkat() {
-//  int readlinkat(int dirfd, const char *pathname, char *buf, size_t bufsiz);
-  return 0;
+// int readlinkat(int dirfd, const char *pathname, char *buf, size_t bufsiz);
+  char path[MAXPATH];
+  char abs_path[MAXPATH];
+  int dirfd;
+  uint64 ubuf;
+  uint64 bufsiz;
+  char kbuf[MAXPATH];
+  size_t rcnt = 0;
+
+  argint(0, &dirfd);
+  if(argstr(1, path, MAXPATH) < 0)
+    return -1;
+  argaddr(2, &ubuf);
+  arguint64(3, &bufsiz);
+  if(ubuf == 0 || bufsiz == 0)
+    return -1;
+  if(get_abpath_from_dirfd(path, dirfd, abs_path) < 0)
+    return -1;
+  /* was an empty stub returning 0 ("success", empty target) */
+  int r = ext4_vreadlink(abs_path, kbuf, bufsiz < MAXPATH ? bufsiz : MAXPATH,
+                         &rcnt);
+  if(r != EOK)
+    return -r; /* real errno (ENOENT/EINVAL), was a bare -1 (EPERM) */
+  if(rcnt == 0)
+    return -1; /* not a symlink / no target */
+  if(copyout(myproc()->mm.pagetable, ubuf, kbuf, rcnt) < 0)
+    return -1;
+  return rcnt;
 }
 
 

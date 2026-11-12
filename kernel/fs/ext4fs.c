@@ -103,6 +103,46 @@ void init_ext4_fpool() {
     initlock(&ext4_fpool.lock, "ext4_fpool");
 }
 
+/* Read a symlink's target. lwext4's ext4_readlink() feeds the inode
+ * through ext4_fread(), which walks the extent tree - but FAST
+ * symlinks (target <= 60 bytes) store the target string inline in
+ * i_block, which fread would misread as block pointers (observed:
+ * the whole syscall hung). Handle fast symlinks directly and only
+ * fall back to fread for slow (extent-based) symlinks. */
+int ext4_vreadlink(const char *path, char *buf, size_t bufsize, size_t *rcnt) {
+    struct ext4_inode inode;
+    struct ext4_sblock *sb = NULL;
+    uint32_t ino = 0;
+    uint64_t sz;
+
+    if(ext4_raw_inode_fill(path, &ino, &inode) != EOK)
+        return EINVAL;
+    if(ext4_get_sblock(path, &sb) != EOK)
+        return EINVAL;
+
+    sz = ext4_inode_get_size(sb, &inode);
+    if (sz <= sizeof(inode.blocks) &&
+        !(inode.flags & EXT4_INODE_FLAG_EXTENTS)) {
+        /* fast symlink: target bytes live in inode.blocks */
+        size_t n = sz < bufsize ? sz : bufsize;
+        memmove(buf, inode.blocks, n);
+        *rcnt = n;
+        return EOK;
+    }
+    /* slow symlink: the target is in a data block, fread is safe */
+    return ext4_readlink(path, buf, bufsize, rcnt);
+}
+
+/* The kernel stores device ids with the major in bits 16-31
+ * (kernel/include/file.h major()/minor() macros), but userland uses
+ * glibc's makedev encoding (minor in bits 0-7, major in bits 8-19).
+ * Convert so stat().st_rdev decodes correctly in userland. */
+static dev_t linux_encode_rdev(dev_t kdev) {
+    unsigned kmajor = (kdev >> 16) & 0xFFFF;
+    unsigned kminor = kdev & 0xFF;
+    return (dev_t)((kmajor << 8) | (kminor & 0xFF));
+}
+
 /* Flush the ext4 cache and stop the journal before a machine reset.
  * Called on the reboot(2)/power-off path: without this, data written
  * since mount sat in the lwext4 cache and the sdcard image could be
@@ -112,6 +152,12 @@ void init_ext4_fpool() {
  * EXT4_MP_LOCK (which IS ext4_mp_slock) internally; taking it here
  * too deadlocks the non-reentrant sleeplock against itself. */
 void ext4_shutdown_flush(void) {
+    /* Sync the in-memory superblock (free inode/block counters are
+     * updated there at runtime but lwext4 only writes the on-disk
+     * copy at mount/umount) and mark the fs cleanly unmounted, so
+     * e2fsck sees no differences after power-off. ext4_sb_sync takes
+     * the mp lock internally. */
+    ext4_sb_mark_clean("/");
     ext4_cache_write_back("/", false);
     ext4_journal_stop("/");
 }
@@ -593,10 +639,14 @@ int ext4_vstat(char *path, struct kstat *st) {
     st->st_nlink = ext4_inode_get_links_cnt(&inode);
     st->st_uid = ext4_inode_get_uid(&inode);
     st->st_gid = ext4_inode_get_gid(&inode);
-    /* rdev only carries a device id for char/block special files */
+    /* rdev only carries a device id for char/block special files.
+     * The stored value uses the kernel-internal encoding (major in
+     * bits 16-31, kernel/include/file.h); userland expects glibc's
+     * makedev encoding (minor in bits 0-7, major in bits 8-19), so
+     * convert before handing it out. */
     st->st_rdev = ((st->st_mode & S_IFMT) == S_IFCHR ||
                    (st->st_mode & S_IFMT) == S_IFBLK)
-                      ? ext4_inode_get_dev(&inode)
+                      ? linux_encode_rdev(ext4_inode_get_dev(&inode))
                       : 0;
     st->st_size = (off_t) inode.size_lo;
     /* an empty file has blocks_count_lo == 0: the division used to
@@ -642,10 +692,11 @@ int ext4_vfstat(struct file *f, struct kstat *st) {
     st->st_nlink = ref.inode->links_count; /* was size_lo (file size!) */
     st->st_uid = 0;
     st->st_gid = 0;
-    /* rdev only carries a device id for char/block special files */
+    /* rdev only carries a device id for char/block special files;
+     * see the vstat comment about the glibc makedev encoding */
     st->st_rdev = ((st->st_mode & S_IFMT) == S_IFCHR ||
                    (st->st_mode & S_IFMT) == S_IFBLK)
-                      ? ext4_inode_get_dev(ref.inode)
+                      ? linux_encode_rdev(ext4_inode_get_dev(ref.inode))
                       : 0;
     st->st_size = ref.inode->size_lo;
     /* empty file: blocks_count_lo == 0 must not divide by zero */

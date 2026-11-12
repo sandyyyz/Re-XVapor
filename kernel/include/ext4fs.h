@@ -16,6 +16,7 @@ struct ext4_mfile {
 
 int ext4_init();
 void ext4_shutdown_flush(void);
+int ext4_vreadlink(const char *path, char *buf, size_t bufsize, size_t *rcnt);
 int init_ext4fs();
 struct inode *ext4_namei(char *rel_path);
 void ext4_ilock(struct inode *ip);

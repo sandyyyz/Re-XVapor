@@ -12,6 +12,7 @@ initcode
 initcode.out
 kernelmemfs
 mkfs
+!mkfs/
 kernel/kernel
 user/usys.S
 .gdbinit
@@ -37,3 +38,5 @@ kernel-la
 scripts/sdcard-rv.img.pristine
 user/test/regression/build/
 .tmp
+kernel/include/initcode.h
+!mkfs/mkfs.c

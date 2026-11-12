@@ -276,9 +276,11 @@ int main(void)
   mkdir("/tmp", 0755);
 
   /* dev encodes major in bits 16-31 (kernel/include/file.h): null is
-   * major 0 (DEVNULL), console is major 1 (CONSOLE) */
+   * major 0 (DEVNULL), console is major 1 (CONSOLE), zero is major
+   * 2 (DEVZERO) */
   mknod("/dev/null", S_IFCHR | 0666, 0);
   mknod("/dev/console", S_IFCHR | 0666, 1 << 16);
+  mknod("/dev/zero", S_IFCHR | 0666, 2 << 16);
   int pid;
   
 #ifdef SHELL
