@@ -84,5 +84,8 @@
 137 sigtimedwait    sys_sigtimedwait
 226 mprotect    sys_mprotect
 43  statfs  sys_statfs
-4   poweroff    sys_poweroff
 276 renameat2   sys_renameat2
+142 reboot    sys_reboot
+
+34 sync      sys_sync
+81 syncfs    sys_syncfs

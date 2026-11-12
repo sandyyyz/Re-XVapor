@@ -347,6 +347,7 @@ int ext4_fopen(ext4_file *file, const char *path, const char *flags);
  *
  * @return  Standard error code.*/
 int ext4_fopen2(ext4_file *file, const char *path, int flags);
+int ext4_fopen2_type(ext4_file *file, const char *path, int flags, int filetype);
 
 /**@brief   File close function.
  *

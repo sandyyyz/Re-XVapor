@@ -1535,14 +1535,19 @@ int ext4_fopen(ext4_file *file, const char *path, const char *flags)
 
 int ext4_fopen2(ext4_file *file, const char *path, int flags)
 {
+	/* regular files only: device nodes (chardev/blockdev) used to be
+	 * openable only by luck -- the hardcoded regular-file expectation
+	 * made every open of a device node return ENOENT */
+	return ext4_fopen2_type(file, path, flags, EXT4_DE_REG_FILE);
+}
+
+int ext4_fopen2_type(ext4_file *file, const char *path, int flags, int filetype)
+{
 	struct ext4_mountpoint *mp = ext4_get_mount(path);
 	int r;
-	int filetype;
 
 	if (!mp)
 		return ENOENT;
-
-        filetype = EXT4_DE_REG_FILE;
 
 	EXT4_MP_LOCK(mp);
 	ext4_block_cache_write_back(mp->fs.bdev, 1);

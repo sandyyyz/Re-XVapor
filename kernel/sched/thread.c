@@ -567,6 +567,11 @@ int free_allother_threads_group(struct tcb *t) {
         acquire(&tt->lock);
         if(tt != t) {
             free_thread(tt);
+            /* thread exit paths decrement tg->thread_cnt before calling
+             * free_thread(); this bulk path must not skew the count, or
+             * the group never reaches "last thread" and the proc slot
+             * leaks */
+            atomic_fetch_dec(&tg->thread_cnt);
             if(t->tg->group_leader == tt) {
                 t->tg->group_leader = mythread();
             }

@@ -1090,7 +1090,17 @@ sys_fstat(void)
   argaddr(1, &st);
   if(argfd(0, 0, &f) < 0)
     return -1;
-  if(generic_fstat(f->info.path, &kbuf) != 0) {
+  if(f->type == FD_DEVICE) {
+    /* Device files have no on-disk path: routing them through
+     * generic_fstat(f->info.path) printed a failure on every fstat of
+     * stdin/stdout (every static-glibc program does this at startup)
+     * and returned -1. Synthesize a character-device kstat instead. */
+    memset(&kbuf, 0, sizeof(kbuf));
+    kbuf.st_mode = S_IFCHR | 0666;
+    kbuf.st_rdev = f->major;
+    kbuf.st_nlink = 1;
+    kbuf.st_blksize = PGSIZE;
+  } else if(generic_fstat(f->info.path, &kbuf) != 0) {
     printf("[sys_fstat] generic_fstat failed\n");
     return -1;
   }

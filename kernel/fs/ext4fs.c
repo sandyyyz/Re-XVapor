@@ -103,6 +103,19 @@ void init_ext4_fpool() {
     initlock(&ext4_fpool.lock, "ext4_fpool");
 }
 
+/* Flush the ext4 cache and stop the journal before a machine reset.
+ * Called on the reboot(2)/power-off path: without this, data written
+ * since mount sat in the lwext4 cache and the sdcard image could be
+ * left with a dirty journal (observed as an ext4 assertion on the
+ * poweroff path).
+ * NOTE: no manual ext4_mp_slock here -- ext4_cache_write_back takes
+ * EXT4_MP_LOCK (which IS ext4_mp_slock) internally; taking it here
+ * too deadlocks the non-reentrant sleeplock against itself. */
+void ext4_shutdown_flush(void) {
+    ext4_cache_write_back("/", false);
+    ext4_journal_stop("/");
+}
+
 void init_ext4_ipool() {
     memset(&ext4_ipool, 0, sizeof(ext4_ipool));
     initlock(&ext4_ipool.lock, "ext4_ipool");
@@ -457,7 +470,10 @@ int ext4_vfopen(struct file *fp, const char *path, int flags) {
         printf("[ext4] ext4_falloc error!\n");
         return -ENOMEM;
     }
-    if((r = ext4_fopen2(efp, path, flags)) != EOK) {
+    /* EXT4_DE_UNKNOWN: the inode type is validated below from the raw
+     * inode; demanding REG_FILE here made every device node
+     * (/dev/null, /dev/console) fail open with ENOENT */
+    if((r = ext4_fopen2_type(efp, path, flags, EXT4_DE_UNKNOWN)) != EOK) {
         // printf("[ext4] ext4_fopen2 error! r=%d\n", r);
         recycle_efile(efp);
         return -r;
@@ -512,8 +528,12 @@ isdir:
             fp->type = FD_SOCKET;
             break;
         default:
+            /* Corrupt/orphan inode: do NOT recycle efp here. The file
+             * layer still holds fp->private_data == efp and will run
+             * ext4_vfclose on the failure path; recycling here memset
+             * the object and the later ext4_fclose tripped its
+             * assert(file->mp). Recycling is vfclose's job. */
             printf("[ext4] unknown file type! eftype=%d\n", eftype);
-            recycle_efile(efp);
             return -EINVAL;
     }
     if(fp->type == FD_DEVICE) {
@@ -564,13 +584,17 @@ int ext4_vstat(char *path, struct kstat *st) {
         return r;
     }
 
-    st->st_dev = ext4_inode_get_dev(&inode);
+    st->st_dev = 0; /* single block device hosts the whole fs */
     st->st_ino = ino;
     st->st_mode = ext4_inode_get_mode(sb, &inode);
     st->st_nlink = ext4_inode_get_links_cnt(&inode);
     st->st_uid = ext4_inode_get_uid(&inode);
     st->st_gid = ext4_inode_get_gid(&inode);
-    st->st_rdev = 0;
+    /* rdev only carries a device id for char/block special files */
+    st->st_rdev = ((st->st_mode & S_IFMT) == S_IFCHR ||
+                   (st->st_mode & S_IFMT) == S_IFBLK)
+                      ? ext4_inode_get_dev(&inode)
+                      : 0;
     st->st_size = (off_t) inode.size_lo;
     /* an empty file has blocks_count_lo == 0: the division used to
      * raise an integer divide exception inside the kernel (user-
@@ -615,7 +639,11 @@ int ext4_vfstat(struct file *f, struct kstat *st) {
     st->st_nlink = ref.inode->links_count; /* was size_lo (file size!) */
     st->st_uid = 0;
     st->st_gid = 0;
-    st->st_rdev = 0;
+    /* rdev only carries a device id for char/block special files */
+    st->st_rdev = ((st->st_mode & S_IFMT) == S_IFCHR ||
+                   (st->st_mode & S_IFMT) == S_IFBLK)
+                      ? ext4_inode_get_dev(ref.inode)
+                      : 0;
     st->st_size = ref.inode->size_lo;
     /* empty file: blocks_count_lo == 0 must not divide by zero */
     st->st_blksize = ref.inode->blocks_count_lo
@@ -686,6 +714,15 @@ int ext4_vmknod(const char *pathname, mode_t mode, dev_t dev) {
     }
     if(ext4_mknod(pathname, filetype, dev) != EOK) {
         printf("[ext4] ext4_mknod error!\n");
+        return -EINVAL;
+    }
+    /* ext4_mknod creates the node but never applies the permission
+     * bits: without this the node lands with mode 0 (ls: ?---------).
+     * ext4_mode_set REPLACES the whole mode, so pass the caller's
+     * full mode: the S_IFMT type bits are the same values lwext4 uses
+     * (EXT4_INODE_MODE_* == Linux S_IF*). */
+    if(ext4_mode_set(pathname, mode) != EOK) {
+        printf("[ext4] ext4_mode_set error!\n");
         return -EINVAL;
     }
     return EOK;
