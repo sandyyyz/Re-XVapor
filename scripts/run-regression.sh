@@ -8,7 +8,7 @@ set -euo pipefail
 IMAGE="${1:-sdcard-rv.img}"
 TIMEOUT="${2:-300}"
 ROOT="$(git rev-parse --show-toplevel)"
-TESTS=(futex_test lifecycle_test panic_test iovec_test dirent_test backlog2_test)
+TESTS=(futex_test lifecycle_test panic_test iovec_test dirent_test backlog2_test sigwait_test)
 BUILD_DIR="$ROOT/user/test/regression/build"
 BACKUP="$ROOT/scripts/sdcard-rv.img.pristine"
 CMD="$(mktemp /tmp/opencode/cmd-reg.XXXXXX)"
@@ -58,6 +58,7 @@ declare -A MARKERS=(
     [iovec_test]="ALL IOVEC TESTS PASSED"
     [dirent_test]="ALL DIRENT TESTS PASSED"
     [backlog2_test]="ALL BACKLOG2 TESTS PASSED"
+    [sigwait_test]="ALL SIGWAIT TESTS PASSED"
 )
 rc=0
 for t in "${TESTS[@]}"; do

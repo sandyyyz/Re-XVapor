@@ -137,14 +137,23 @@ int signal_handle(struct tcb *t, int sig, __nullable siginfo_t *retinfo) {
             *retinfo = sig_cur->info; // Fill the retinfo with the siginfo
         }
         sig_act = sig_action(t, sig_no);
-        if (sig_ignored(t, sig_no) || sig_act.sa_handler == SIG_IGN) {
-            /* Ignored signal: drop the pending entry (it used to stay
-             * queued forever, leaking the node and making every later
-             * signal_send of the same number fail with "already
-             * exists") */
+        if (sig_act.sa_handler == SIG_IGN) {
+            /* Explicitly ignored signal: drop the pending entry (it
+             * used to stay queued forever, leaking the node and making
+             * every later signal_send of the same number fail with
+             * "already exists") */
             t->pending_cnt--;
             list_del_reinit(&sig_cur->list);
+            sig_del_set(t->sig_pending.signal, sig_no);
             kfree(sig_cur);
+            continue;
+        } else if (sig_is_member(t->blocked, sig_no)) {
+            /* BLOCKED is not IGNORED: a blocked signal must stay
+             * pending until it is unblocked (or consumed by
+             * sigtimedwait). The old sig_ignored() check treated
+             * blocked as ignored and silently dropped these signals
+             * on every user-return scan, so raise() on a blocked
+             * signal vanished before sigtimedwait could see it. */
             continue;
         } else if (sig_act.sa_handler == SIG_DFL) {
 #ifdef __DEBUG_SIGNAL_HANDLE
@@ -388,7 +397,7 @@ int signal_send(siginfo_t *info, struct tcb *t) {
     }
 
     struct sigqueue *q;
-    if ((q = (struct sigqueue *)kalloc()) == NULL) {
+    if ((q = (struct sigqueue *)kmalloc(sizeof(struct sigqueue))) == NULL) {
         Warn("signal_send : no space in heap\n");
         return -1;
     }
@@ -444,40 +453,82 @@ void signal_info_init(sig_t sig, siginfo_t *info, int opt) {
  * @param timeout sleeping timeout, if NULL, will wait indefinitely
  * @return return the signal number if success, -1 if error or timeout
  */
+/* POSIX sigtimedwait: wait for ANY member of `set` to become pending.
+ * Returns the consumed signal number; -EAGAIN on timeout, -EINVAL on
+ * a bad set/timeout, -EFAULT handled by the syscall wrapper. A NULL
+ * timeout means wait indefinitely. The old implementation only ever
+ * waited for the FIRST member of the set and spun on a hand-rolled
+ * t->timeout flag that thread_sleep resets, so it effectively slept
+ * once and returned -1. */
 int do_sigtimedwait(__kernel_space sigset_t *set,  __nullable __kernel_space siginfo_t *info, __nullable __kernel_space struct timespec *timeout) {
 
     struct tcb *t = mythread();
-    sig_t sig_no;
     siginfo_t siginfo;
 
-    if (sig_test_empty(*set)) {
-        Warn("sigtimewait_common: set is empty");
-        return -1;
-    }
-    sig_no = sig_first_member(*set);
-    acquire(&t->sig_pending.siglock);
-    if (!sig_existed(t, sig_no)) {
-        // No pending signal in the set
-        t->timeout = INT_MAX; // Set a large timeout value
-        // sleep on the signal pending queue
-        while(t->timeout != 0) {
-            // Log("sigtimewait_common: thread %d waiting for signal %d", t->tid, sig_no);
-            thread_sleep((void *) sig_no, &t->sig_pending.siglock, timeout);
-        }
-        release(&t->sig_pending.siglock);
-    }
-    if(!sig_existed(t, sig_no)) 
-        return -EAGAIN ; // timeout
-    
-    if(holding(&t->sig_pending.siglock)) 
-        release(&t->sig_pending.siglock);
-    if(signal_handle(t, sig_no, &siginfo) < 0) {
-        Warn("sigtimewait_common: signal_handle failed for signal %d", sig_no);
-        return -1;
+    if (!set || sig_test_empty((*set)))
+        return -EINVAL;
+
+    bool timed = false;
+    uint64_t deadline = 0;
+    if (timeout) {
+        if (timeout->tv_sec < 0 || timeout->tv_nsec < 0 ||
+            timeout->tv_nsec >= 1000000000)
+            return -EINVAL;
+        timed = true;
+        /* get_timeout_ticks rounds up, so {0,0} polls once */
+        deadline = get_timeout_ticks(timeout);
     }
 
-    if(info)
-        *info = siginfo; // Copy the siginfo to the output info
-    return siginfo.si_signo; // Return the signal number
+    /* Loop protocol: we hold sig_pending.siglock at the top of every
+     * iteration. thread_sleep() drops it while sleeping and
+     * REACQUIRES it before returning, so the loop must NOT acquire it
+     * again (that double-acquire panicked). The hit/timeout paths
+     * release it before returning. */
+    acquire(&t->sig_pending.siglock);
+    for (;;) {
+        /* Dequeue the FIRST pending signal that is a member of set.
+         * sigtimedwait CONSUMES the signal: it must not run a
+         * handler or the default action, and it must succeed for
+         * blocked signals -- that is its whole purpose. The old code
+         * called signal_handle(), which drops blocked signals as
+         * "ignored" and leaves retinfo unfilled (garbage return). */
+        struct sigqueue *q, *qtmp;
+        sig_t hit = 0;
+        list_for_each_entry_safe(q, qtmp, &t->sig_pending.list, list) {
+            sig_t cand = q->info.si_signo;
+            if (sig_is_member((*set), cand)) {
+                siginfo = q->info;
+                hit = cand;
+                list_del_reinit(&q->list);
+                kfree(q);
+                t->pending_cnt--;
+                sig_del_set_mask(t->sig_pending.signal, sig_gen_mask(cand));
+                break;
+            }
+        }
+        if (hit) {
+            release(&t->sig_pending.siglock);
+            if (info)
+                *info = siginfo;
+            return hit;
+        }
+
+        if (timed && (uint64_t)get_ticksnow() >= deadline) {
+            release(&t->sig_pending.siglock);
+            return -EAGAIN; /* timeout expired */
+        }
+
+        /* Sleep in one-tick slices and re-check the pending set
+         * after each slice. Signallers cannot wake us directly:
+         * callers like thread_kill() hold the target's t->lock
+         * while sending, so a wakeup from inside signal_send() would
+         * re-acquire it and panic. One-tick polling at 10Hz is
+         * cheap and keeps the wait correct for both timed and
+         * infinite waits. */
+        struct timespec one_tick = {.tv_sec = 0, .tv_nsec = 1000000000 / TICKS_PER_SECOND};
+        thread_sleep(&t->sig_pending, &t->sig_pending.siglock, &one_tick);
+        /* woken (or timed out): loop and re-check the pending set
+         * (siglock is held again on return from thread_sleep) */
+    }
 }
 

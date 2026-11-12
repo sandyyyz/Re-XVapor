@@ -875,6 +875,9 @@ void proc_exit(int status)
   acquire(&pp->tg.group_leader->lock);
   thread_send_signal(pp->tg.group_leader, &info); // send SIGCHLD to the group leader thread
   release(&pp->tg.group_leader->lock);
+  /* wake the (likely waiting) leader -- outside its lock: waking from
+   * inside thread_send_signal re-acquired t->lock and panicked */
+  thread_try_wakeup(pp->tg.group_leader);
 
   release(&wait_lock);
 
@@ -1154,6 +1157,7 @@ void proc_sendsignal_all_thread(struct proc *p, sig_t signo, int opt) {
       acquire(&t_cur->lock);
       thread_send_signal(t_cur, &info);
       release(&t_cur->lock);
+      thread_try_wakeup(t_cur);
 
       // one thread may wait for the sig
       acquire(&t_cur->sig_pending.siglock);

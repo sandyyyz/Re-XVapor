@@ -504,7 +504,21 @@ void thread_wakeup_specific_atomic(struct tcb *t) {
 }
 
 
-/// @brief wake up a given thread, call and return with thread's lock held 
+/* Lock-safe conditional wakeup: wake t only if it is sleeping.
+ * Unlike thread_wakeup_specific (caller holds t->lock, target must be
+ * sleeping), this takes the lock itself and is a no-op for
+ * non-sleeping targets -- safe to call speculatively after sending a
+ * signal. */
+void thread_try_wakeup(struct tcb *t) {
+    acquire(&t->lock);
+    if (t->state == TCB_SLEEPING) {
+        t->chan = NULL;
+        tcb_q_change_state(t, TCB_RUNNABLE);
+    }
+    release(&t->lock);
+}
+
+/// @brief wake up a given thread, call and return with thread's lock held
 /// @param t given thread
 void thread_wakeup_specific(struct tcb *t) {
     // ASSERT(t->wait_chan_entry != NULL);
@@ -600,12 +614,13 @@ void sighandinit(struct tcb *t) {
  * @param info siginfo_t pointer containing signal information
  * @details this function will send a signal to the given thread, and wake it up if it is sleeping.
  */
+/* Send a signal to a thread. NOTE: must NOT be called while holding
+ * t_given->lock: we used to wake a SLEEPING target from inside, and
+ * thread_wakeup_specific() re-acquires t->lock, which deadlocked the
+ * acquire() reentrancy check. Callers wake the target themselves
+ * AFTER releasing t->lock, when a wakeup is wanted at all. */
 void thread_send_signal(struct tcb *t_given, siginfo_t *info) {
     signal_send(info, t_given);
-
-    if (t_given->state == TCB_SLEEPING) {
-        thread_wakeup_specific(t_given);
-    }
 
     switch(info->si_signo) {
         case SIGKILL:  
@@ -622,10 +637,11 @@ void thread_send_signal(struct tcb *t_given, siginfo_t *info) {
 int thread_kill(int tid, sig_t sig) {
     struct tcb *t = NULL;
     siginfo_t info;
-    if(tid < 0 || tid >= NTHREADS) {
-#ifdef __DEBUG_THREAD_KILL
-        Warn("thread_kill: invalid tid %d", tid);
-#endif  
+    /* tid is an unbounded counter (alloctid), NOT a pool index:
+     * the old "tid >= NTHREADS" bound rejected every tgkill/tkill
+     * once the system had created NTHREADS threads in its whole
+     * life, breaking glibc raise() silently. Scan the pool instead. */
+    if(tid < 0) {
         return -1;
     }
     for(t = tcb_pool; t < &tcb_pool[NTHREADS]; t++) {
@@ -634,10 +650,12 @@ int thread_kill(int tid, sig_t sig) {
             signal_info_init(sig, &info, 0);
             thread_send_signal(t, &info);
             release(&t->lock);
-            // one thread may wait for the sig
+            /* wake the target if it sleeps on the signal channel --
+             * outside t->lock (see thread_send_signal) */
             acquire(&t->sig_pending.siglock);
             thread_wakeup_chan_timeout((void*) sig, get_ticksnow());
             release(&t->sig_pending.siglock);
+            thread_try_wakeup(t);
             return 0;
         }
         release(&t->lock);
@@ -649,7 +667,7 @@ int thread_kill(int tid, sig_t sig) {
 int thread_group_kill(int tgid, int tid, sig_t sig) {
     struct tcb *t = NULL;
     siginfo_t info;
-    if(tid < 0 || tid >= NTHREADS) {
+    if(tid < 0) {
         Warn("thread_group_kill: invalid tid %d", tid);
         return -1;
     }
@@ -664,6 +682,7 @@ int thread_group_kill(int tgid, int tid, sig_t sig) {
             acquire(&t->sig_pending.siglock);
             thread_wakeup_chan_timeout((void*) sig, get_ticksnow());
             release(&t->sig_pending.siglock);
+            thread_try_wakeup(t);
             return 0;
         }
         release(&t->lock);
