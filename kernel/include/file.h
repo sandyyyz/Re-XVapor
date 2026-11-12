@@ -128,8 +128,9 @@ struct devsw {
 
 extern struct devsw devsw[];
 
-#define CONSOLE 1
 #define DEVNULL 0
+#define CONSOLE 1
+#define DEVZERO 2
 
 int is_exc_rcfile(struct proc *p);
 

@@ -287,6 +287,7 @@ uint64 sys_reboot(void) {
 
     switch (cmd) {
     case 0x01234567: /* LINUX_REBOOT_CMD_RESTART */
+    case 0xA1B2C3D4: /* LINUX_REBOOT_CMD_RESTART2 (args ignored) */
         ext4_shutdown_flush();
         sbi_call(SBI_EXT_SRST, SBI_EXT_SRST_RESET,
                  SBI_SRST_RESET_TYPE_COLD_REBOOT, 0, 0, 0, 0, 0);
@@ -296,6 +297,9 @@ uint64 sys_reboot(void) {
         ext4_shutdown_flush();
         opensbi_poweroff(0);
         break;
+    case 0x00000000: /* LINUX_REBOOT_CMD_CAD_ON (no ctrl-alt-del here) */
+    case 0x00000001: /* LINUX_REBOOT_CMD_CAD_OFF */
+        return 0;
     default:
         return -EINVAL;
     }

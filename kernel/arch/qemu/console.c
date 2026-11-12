@@ -192,6 +192,22 @@ int devnullwrite(int user_src, uint64 src, int n)
   return n;
 }
 
+int devzeroread(int user_dst, uint64 dst, int n)
+{
+  // /dev/zero: reads return zero bytes, in any amount.
+  static char zeros[512];
+  int done = 0;
+  while (done < n) {
+    int chunk = n - done;
+    if (chunk > (int)sizeof(zeros))
+      chunk = sizeof(zeros);
+    if (either_copyout(user_dst, dst + done, zeros, chunk) == -1)
+      return done;
+    done += chunk;
+  }
+  return n;
+}
+
 void
 consoleinit(void)
 {
@@ -206,4 +222,7 @@ consoleinit(void)
 
   devsw[DEVNULL].read = devnullread;
   devsw[DEVNULL].write = devnullwrite;
+
+  devsw[DEVZERO].read = devzeroread;
+  devsw[DEVZERO].write = devnullwrite; // writes to /dev/zero are dropped
 }
