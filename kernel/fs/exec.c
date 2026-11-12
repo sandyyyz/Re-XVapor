@@ -8,6 +8,7 @@
 #include "../include/elf.h"
 #include "thread.h"
 #include "debug.h"
+#include "mmap.h"
 #include "vm.h"
 #include "ext4fs.h"
 #include "fcntl.h"
@@ -108,14 +109,6 @@ int execve(char *path, char **argv, char **envp)
       goto bad;
     if(ph.vaddr + ph.memsz < ph.vaddr)
       goto bad;
-    /* Segments must not share a page with already-mapped memory:
-     * uvmalloc would mappages() the same va again and panic("remap")
-     * -- a user-triggerable kernel panic via a crafted/corrupt ELF.
-     * Well-formed ELFs page-align their segments (p_align). */
-    if(PGROUNDDOWN(ph.vaddr) < sz)
-      goto bad;
-    // if(ph.vaddr % PGSIZE != 0)
-    //   goto bad;
     uint64 sz1;
 #ifdef __DEBUG_EXECVE
     Log("ph.vaddr = %p, ph.memsz = 0x%x, ph.filesz = 0x%x, ph.off = %p, ph.flags = 0x%x", 
@@ -124,9 +117,36 @@ int execve(char *path, char **argv, char **envp)
     // allocate and map memory for the segment into process' pagetable
     /* map with the segment's own permissions: the old unconditional
      * '| PTE_W' made the read-only text segment writable (no W^X) */
-    if((sz1 = uvmalloc(pagetable, sz, ph.vaddr + ph.memsz, flags2perm(ph.flags))) == 0)
-      goto bad;
-    sz = sz1;
+    /* OR semantics for overlapping LOAD segments: a later segment may
+     * share a page with the already-mapped image (adjacent segments
+     * packed into one page, or a crafted/corrupt ELF). Unmap only the
+     * pages the new segment itself covers, then remap them with this
+     * segment's permissions; mappings outside that range are kept.
+     * The old code rejected any overlap with -ENOEXEC; letting
+     * uvmalloc mappages() a mapped va again would panic("remap") --
+     * a user-triggerable kernel panic. */
+    uint64 lo = PGROUNDDOWN(ph.vaddr);
+    uint64 segend = ph.vaddr + ph.memsz;
+    if(segend > lo) {
+      uint64 hi = PGROUNDUP(segend);
+      uint64 top = PGROUNDUP(sz);
+      uint64 from = sz;
+      if(lo < top) {
+        /* overlap: free only this segment's own pages (and only the
+         * ones actually mapped) -- they get re-loaded from the file
+         * below. For standard ELFs vaddr == off mod PGSIZE, so a
+         * page's leading bytes come from the previous segment's tail
+         * in the file, exactly like page-granular mmap. Unmapping up
+         * to the image top instead would leave holes below sz that
+         * uvmunmap(0..sz) panics on at exit. */
+        uvmunmap(pagetable, lo, ((hi < top ? hi : top) - lo) / PGSIZE, 1);
+        from = lo;
+      }
+      if((sz1 = uvmalloc(pagetable, from, segend, flags2perm(ph.flags))) == 0)
+        goto bad;
+      if(sz1 > sz)
+        sz = sz1;
+    }
 #ifdef __DEBUG_EXECVE
     printf_green("ph.off = %p, PGROUNDDOWN(ph.off) = %p, ph.vaddr = %p, PGROUNDDOWN(ph.vaddr) = %p, ph.filesz = %d\n", 
             ph.off, PGROUNDDOWN(ph.off), ph.vaddr, PGROUNDDOWN(ph.vaddr), ph.filesz);
@@ -335,10 +355,24 @@ int execve(char *path, char **argv, char **envp)
       last = s+1;
   safestrcpy(p->name, last, sizeof(p->name));
     
+  /* Tear down the OLD address space's mmap VMA ranges before
+   * switching page tables: fork/clone copy faulted-in VMA pages into
+   * the child (proc_copy_vma_pages), and VMA ranges live above p->sz
+   * where neither this exec's uvmunmap(0..sz) nor proc_freepagetable
+   * ever reaches -- leaving their leaf PTEs in the old page table
+   * panicked freewalk() ("freewalk: leaf") on the next exec of a
+   * fork child. freeprocvm() unmaps (and writes back file VMAs) using
+   * the still-current p->mm.pagetable, releases the VMA descriptors
+   * and empties the list. */
+  freeprocvm(p);
+
   // Commit to the user image.
   oldpagetable = p->mm.pagetable;
   p->mm.pagetable = pagetable;
   p->sz = sz;
+  /* fresh mmap area for the new image: max_vma still pointed below
+   * the old program's last mapping */
+  p->mm.max_vma = MMAP_MAX_ADDR_START;
   // Log("exec: %s, sz = %p", p->name, sz);
   t->trapframe->epc = prog_entry;
   t->trapframe->sp = sp; // initial stack pointer

@@ -381,13 +381,13 @@ devintr()
     return 1;
   } else if (scause == 0x8000000000000005L) {
       // timer interrupt
-      
-      // how to support mutiple harts?
+      /* only the boot hart advances the global tick and runs the
+       * timeout wakeups; every hart still re-arms its own timer
+       * below, and threads sleeping on any hart are woken from the
+       * global sleep list by the boot hart's clockintr */
       if (cpuid() == boot_hart)
       {
           clockintr();
-      } else {
-        Warn("cpuid %d not boot_hart, clockintr skipped", cpuid());
       }
 
       // acknowledge the software interrupt by clearing

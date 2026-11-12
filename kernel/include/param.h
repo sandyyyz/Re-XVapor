@@ -1,7 +1,9 @@
 #ifndef __PARAM_H
 #define __PARAM_H
 
-#define NPROC        16  // maximum number of processes
+#define NPROC        64  // maximum number of processes (fits the
+                         // KSTACK() slots reserved below TRAMPOLINE,
+                         // which are sized by NTHREADS + 1)
 #define NCPU          8  // maximum number of CPUs
 #define NOFILE       256  // open files per process
 #define NFILE       1024  // open files per system
@@ -22,12 +24,17 @@
 #define MAXVFSSIZE   4  // size of file system in blocks
 #define MAXBDEV       4  // maximum numbers of block devices
 
-#define NPROCID     1 << 16 // maximum number of process IDs
+#define NPROCID     (1 << 16) // maximum number of process IDs
 #define NPROC_GROUP  64 // maximum number of process groups
 
 #define ROOTFSTYPE  "ext4"
 #define NTHREADS_PER_PROC 4
-#define NTHREADS (NPROC * NTHREADS_PER_PROC)
+/* NTHREADS is deliberately decoupled from NPROC: it sizes both the
+ * tcb pool and the KSTACK() slot reservation below TRAMPOLINE
+ * (BRKTOP = KSTACK(NTHREADS + 1)), so raising it costs ~65 pages of
+ * kernel-stack VA per slot. 64 slots support 64 concurrent processes
+ * with one kernel thread each, or fewer processes with more threads. */
+#define NTHREADS 64
 
 #define INT_MAX 2147483647 // maximum value for int
 #define INT_MIN (-INT_MAX - 1) // minimum value for int

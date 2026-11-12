@@ -23,7 +23,48 @@ extern char trampoline[], uservec[], userret[], __user_rt_sigreturn[];
 
 atomic_t nextpid;
 
-static int inline allocpid(){ return atomic_fetch_inc(&nextpid);}
+/* PID bitmap allocator with delayed reuse. PIDs are handed out in
+ * increasing order; a freed pid only becomes reusable after the
+ * counter wraps past NPROCID (Linux-style wrap-around reuse), so a
+ * pid cannot be recycled while stale references (zombie waiters,
+ * /proc readers) may still exist. The old allocator was a bare
+ * atomic counter: pids were never reused and the pid space silently
+ * exhausted after NPROCID process creations. */
+static struct spinlock pid_bm_lock;
+static uint8_t pid_bitmap[NPROCID / 8];
+static pid_t pid_hint = 1; /* next candidate to try */
+
+static pid_t
+allocpid(void)
+{
+  acquire(&pid_bm_lock);
+  for (uint32_t tries = 0; tries < NPROCID; tries++) {
+    pid_t pid = pid_hint;
+    if (pid >= NPROCID)
+      pid = 1; /* wrap: only here do freed pids get reused */
+    if (!(pid_bitmap[pid / 8] & (1 << (pid % 8)))) {
+      pid_bitmap[pid / 8] |= 1 << (pid % 8);
+      pid_hint = pid + 1;
+      release(&pid_bm_lock);
+      return pid;
+    }
+    pid_hint = pid + 1;
+  }
+  release(&pid_bm_lock);
+  return -1; /* pid space exhausted */
+}
+
+/* Called when the process slot (and its pid) is finally reclaimed. */
+static void
+freepid(pid_t pid)
+{
+  if (pid <= 0 || pid >= NPROCID)
+    return;
+  acquire(&pid_bm_lock);
+  pid_bitmap[pid / 8] &= ~(1 << (pid % 8));
+  release(&pid_bm_lock);
+}
+
 
 // cpu table
 struct cpu cpus[NCPU];
@@ -61,7 +102,9 @@ procinit(void)
   struct proc *p;
   PCB_Q_ALL_INIT();
   atomic_set(&nextpid, 1);
-  // initlock(&pid_lock, "nextpid");
+  initlock(&pid_bm_lock, "pid_bm");
+  memset(pid_bitmap, 0, sizeof(pid_bitmap));
+  pid_hint = 1;
   initlock(&wait_lock, "wait_lock");
 
 
@@ -319,6 +362,10 @@ void freeproc(struct proc *p)
   p->tg.group_leader = NULL;
   p->mm.pagetable = 0;
   p->sz = 0;
+  /* release the pid only now, when the process slot is finally
+   * reclaimed (after the zombie was reaped): while a process is a
+   * zombie its pid must stay reserved for wait() */
+  freepid(p->pid);
   p->pid = 0;
   p->pgid = 0; // process group id, equals to pid
   
@@ -875,6 +922,9 @@ void proc_exit(int status)
   acquire(&pp->tg.group_leader->lock);
   thread_send_signal(pp->tg.group_leader, &info); // send SIGCHLD to the group leader thread
   release(&pp->tg.group_leader->lock);
+  /* wake the (likely waiting) leader -- outside its lock: waking from
+   * inside thread_send_signal re-acquired t->lock and panicked */
+  thread_try_wakeup(pp->tg.group_leader);
 
   release(&wait_lock);
 
@@ -1154,6 +1204,7 @@ void proc_sendsignal_all_thread(struct proc *p, sig_t signo, int opt) {
       acquire(&t_cur->lock);
       thread_send_signal(t_cur, &info);
       release(&t_cur->lock);
+      thread_try_wakeup(t_cur);
 
       // one thread may wait for the sig
       acquire(&t_cur->sig_pending.siglock);

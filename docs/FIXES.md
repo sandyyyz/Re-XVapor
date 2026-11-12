@@ -306,3 +306,84 @@ Suite check counts corrected (6 suites / 53 checks); this section.
 - **In-flight sb counters**: superblock free counts are synced at
   shutdown; a mid-run `sync()` flushes data blocks but not the
   on-disk superblock counters (lwext4 upstream behaviour).
+
+# Backlog batch 4 (`fix/backlog-4`)
+
+## A1 — slab allocator for small kernel objects (`0dca63e`)
+`kmalloc`/`kfree` had no small-object path: every fd struct, signal
+queue entry or VMA descriptor burned a full 4096-byte page, and
+`kfree` of an interior pointer silently corrupted the page freelist.
+`kernel/mm/kalloc.c` now keeps per-size-class slab caches
+(16/32/64/128/256/512 B). Objects carry a 16-byte header (magic,
+cache id, in-use bit) validated on free; double free panics.
+Reuse-cleared objects keep the old `kcalloc` zeroing guarantee;
+(SLAB_MAX, PGSIZE] stays whole-page; > PGSIZE fails loudly. Boot
+self-test prints `slab selftest: OK`. lwext4's ext4_malloc/free bind
+to the slab path, so bcache shake no longer burns whole pages.
+
+## A2 — real `sigtimedwait` + signal-semantics bugs it exposed (`032cd1e`)
+`do_sigtimedwait` never delivered anything. Rewritten: matches any
+member of the requested set, consumes the pending signal directly
+from the queue, honours {0,0} (poll) and NULL timeout (forever),
+returns -EAGAIN/-EINVAL/-EFAULT. `sys_sigtimedwait` returns -errno.
+Adjacent bugs fixed: **blocked ≠ ignored** (a blocked signal used to
+be discarded on delivery instead of staying pending), SIG_IGN
+discards now clear the pending bit, signal wakeups moved out of
+target-lock context (`thread_try_wakeup`), tid is an unbounded
+counter so `tid >= NTHREADS` rejections were wrong, sigqueue
+allocations use the slab. New `sigwait_test` (4 checks) in the suite.
+
+## A3 — pid bitmap + NPROC 64, and two latent bugs it uncovered (`9d55960`)
+`allocpid` was a bare atomic counter: pids were never reused and the
+space silently exhausted after 65536 creations. Replaced with a
+bitmap allocator under `pid_bm_lock`: increasing handout, freed pids
+reused only after wraparound (Linux-style delayed recycle, safe
+against stale zombie references). `freepid` runs when the slot is
+reclaimed.
+
+- `NPROC` 16 → 64. `NTHREADS` decoupled (fixed at 64): it sizes the
+  tcb pool AND the `KSTACK()` VA reservation below TRAMPOLINE
+  (`BRKTOP = KSTACK(NTHREADS + 1)` = 65 slots), so
+  `NPROC * NTHREADS_PER_PROC` would have tripled kernel-stack VA.
+- **`#define NPROCID 1 << 16` lacked parentheses**: `NPROCID / 8`
+  expanded to `1 << (16/8)` = 4, so `pid_bitmap` was 4 bytes and
+  every pid ≥ 32 wrote out of bounds into adjacent statics — the
+  lifecycle_test hang (fork wedged around the 60th process creation).
+- **exec never tore down the old image's mmap VMAs**: fork copies
+  faulted-in VMA pages into the child, and VMA ranges live above
+  `p->sz` where neither `uvmunmap(0..sz)` nor `proc_freepagetable`
+  reaches — a fork child that exec'd panicked `freewalk` ("leaf").
+  exec now calls `freeprocvm()` before committing the new page table
+  and resets `mm.max_vma`.
+
+## A4 — exec OR semantics for overlapping LOAD segments (`e55310e`)
+A LOAD segment sharing a page with the already-mapped image was
+rejected with -ENOEXEC (before backlog: `panic("remap")`). Now the
+segment's own page range (intersected with the mapped range) is
+unmapped and remapped with the segment's permissions; pages outside
+that range keep the earlier mappings, and `sz` keeps the maximum, so
+a fully-inside segment neither shrinks the image nor leaves holes
+below `sz` (which `uvmunmap(0..sz)` would panic on at exit).
+Regression: `exec_overlap_test` with two generated fixtures
+(`gen_overlap_elfs.py`) — a boundary-page overlap where the program
+verifies the shared page got the new segment's data and write
+permission, and a fully-inside overlap where the entry page must
+survive (a kernel that unmaps up to the image top faults the child).
+
+## A5 — SMP minimal closed loop (`98d6895`)
+- Secondary harts start via SBI HSM after boot-hart init
+  (`make SMP=1 CPUS=2` + `QEMU_SMP=2`): secondaries enable paging,
+  install trap vector + PLIC context and join the scheduler. Global
+  runqueue + xv6-style spinlock discipline everywhere audited
+  (bcache, ftable, pid bitmap, slab, ticks, uart push_off; ext4
+  stays globally serialized by `ext4_blockdev_slock`).
+- Timer policy: only the boot hart advances the global tick and runs
+  timeout wakeups; every hart re-arms its own timer.
+- `stress_test` (8 concurrent children × 30 iterations of mmap
+  churn, file create/write/read/unlink, arithmetic burn, timed
+  sleeps) exercises cross-CPU contention.
+
+## Suite (backlog-4 final state)
+9 suites / 59 checks: futex 5, lifecycle 10, panic 15, iovec 4,
+dirent 8, backlog2 12, sigwait 4, exec_overlap 2, stress 1.
+Green on smp=1 and on 3 consecutive smp=2 full-suite runs.

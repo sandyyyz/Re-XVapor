@@ -136,25 +136,22 @@ uint64 sys_sigtimedwait(void) {
     Log("[sys_sigtimedwait] set_addr: %p, info_addr: %p, timeout_addr: %p", set_addr, info_addr, timeout_addr);
 #endif
 
-    if(set_addr) {
-        if(copyin(myproc()->mm.pagetable, (char*) &set, set_addr, sizeof(set)) < 0) {
-            return -1;
-        }
-    }
+    if(!set_addr)
+        return -EINVAL;
+    if(copyin(myproc()->mm.pagetable, (char*) &set, set_addr, sizeof(set)) < 0)
+        return -EFAULT;
     if(timeout_addr) {
-        if(copyin(myproc()->mm.pagetable, (char*) &timeout, timeout_addr, sizeof(timeout)) < 0) {
-            return -1;
-        }
+        if(copyin(myproc()->mm.pagetable, (char*) &timeout, timeout_addr, sizeof(timeout)) < 0)
+            return -EFAULT;
     }
 
-    ret = do_sigtimedwait(set_addr ? &set : NULL, info_addr ? &info : NULL, timeout_addr ? &timeout : NULL);
+    ret = do_sigtimedwait(&set, info_addr ? &info : NULL, timeout_addr ? &timeout : NULL);
     if(ret < 0) {
         return ret;
     }
     if(info_addr) {
-        if(copyout(myproc()->mm.pagetable, info_addr, (char*) &info, sizeof(info)) < 0) {
-            return -1;
-        }
+        if(copyout(myproc()->mm.pagetable, info_addr, (char*) &info, sizeof(info)) < 0)
+            return -EFAULT;
     }
     return ret;
 }
