@@ -36,3 +36,4 @@ kernel-la
 *.xz
 scripts/sdcard-rv.img.pristine
 user/test/regression/build/
+.tmp
