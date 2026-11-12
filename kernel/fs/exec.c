@@ -8,6 +8,7 @@
 #include "../include/elf.h"
 #include "thread.h"
 #include "debug.h"
+#include "mmap.h"
 #include "vm.h"
 #include "ext4fs.h"
 #include "fcntl.h"
@@ -335,10 +336,24 @@ int execve(char *path, char **argv, char **envp)
       last = s+1;
   safestrcpy(p->name, last, sizeof(p->name));
     
+  /* Tear down the OLD address space's mmap VMA ranges before
+   * switching page tables: fork/clone copy faulted-in VMA pages into
+   * the child (proc_copy_vma_pages), and VMA ranges live above p->sz
+   * where neither this exec's uvmunmap(0..sz) nor proc_freepagetable
+   * ever reaches -- leaving their leaf PTEs in the old page table
+   * panicked freewalk() ("freewalk: leaf") on the next exec of a
+   * fork child. freeprocvm() unmaps (and writes back file VMAs) using
+   * the still-current p->mm.pagetable, releases the VMA descriptors
+   * and empties the list. */
+  freeprocvm(p);
+
   // Commit to the user image.
   oldpagetable = p->mm.pagetable;
   p->mm.pagetable = pagetable;
   p->sz = sz;
+  /* fresh mmap area for the new image: max_vma still pointed below
+   * the old program's last mapping */
+  p->mm.max_vma = MMAP_MAX_ADDR_START;
   // Log("exec: %s, sz = %p", p->name, sz);
   t->trapframe->epc = prog_entry;
   t->trapframe->sp = sp; // initial stack pointer
