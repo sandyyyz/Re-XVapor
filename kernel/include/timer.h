@@ -5,11 +5,8 @@
 
 #define QEMU 1
 
-#if defined QEMU
-#define FREQUENCY 12500000L // qemu时钟频率12500000
-#elif defined VISIONFIVE
-#define FREQUENCY 4000000L
-#endif
+/* qemu's CLINT timebase frequency */
+#define FREQUENCY 12500000L
 
 #define CLK_FREQ FREQUENCY
 #define TICKS_PER_SECOND 10  
@@ -23,25 +20,11 @@
   } while(0)
   
 #define TIME2SEC(time) (time / FREQUENCY)
-#define TIME2MS(time) (time * 1000 / FREQUENCY)
-#define TIME2US(time) (time * 1000 * 1000 / FREQUENCY)
 #define TIME2NS(time) (time * 1000 * 1000 * 1000 / FREQUENCY)
-#define NS2SEC(ns) (ns / (1000 * 1000 * 1000))
 #define S2NS(sec) (sec * 1000 * 1000 * 1000)
 #define TIME2TIMESPEC(time)                                                                                            \
     (struct timespec) { .tv_sec = TIME2SEC(time), .tv_nsec = TIME2NS(time) % (1000 * 1000 * 1000) }
 
-#define CLOCK_REALTIME			0
-#define CLOCK_MONOTONIC			1
-#define CLOCK_PROCESS_CPUTIME_ID	2
-#define CLOCK_THREAD_CPUTIME_ID		3
-#define CLOCK_MONOTONIC_RAW		4
-#define CLOCK_REALTIME_COARSE		5
-#define CLOCK_MONOTONIC_COARSE		6
-#define CLOCK_BOOTTIME			7
-#define CLOCK_REALTIME_ALARM		8
-#define CLOCK_BOOTTIME_ALARM		9
-#define CLOCK_TAI                      11
 struct tms {
     _clock_t  tms_utime;  // user CPU time
     _clock_t  tms_stime;  // system CPU time

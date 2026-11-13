@@ -199,7 +199,6 @@ uint64 generic_open(char *path, int flags, int omode);
 
 // number of elements in fixed-size array
 #define NELEM(x) (sizeof(x)/sizeof((x)[0]))
-#define N2ADDR(x) ((void*)(x))
 #define ADDR2N(x) ((uint64)(x))
 
 #endif // __DEFS_H__

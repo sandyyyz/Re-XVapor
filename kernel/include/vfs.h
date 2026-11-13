@@ -15,14 +15,10 @@
 #define VFS_MAXFS 4
 #endif
 
-#define VFS_INODE_MAX 60
 #define MAX_MOUNTS 4
 
-#define I_BUSY 0x1
-#define I_VALID 0x2
 
 #define SB_LOADED 1
-#define SB_UNLOADED 0
 
 struct cwdinfo {
     char path[MAXPATH]; // current working directory
