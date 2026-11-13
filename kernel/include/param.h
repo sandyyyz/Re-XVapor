@@ -7,7 +7,6 @@
 #define NCPU          8  // maximum number of CPUs
 #define NOFILE       256  // open files per process
 #define NFILE       1024  // open files per system
-#define NINODE       128 // maximum number of active i-nodes
 #define NDEV         10  // maximum major device number
 #define ROOTDEV       1  // device number of file system root disk
 #define BLOCKMAJOR   1  // major number of block device

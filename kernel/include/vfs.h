@@ -88,7 +88,6 @@ struct vfs_filesystem * vfs_resolve_fs(const char* path);
 
 void fsinit(int dev);
 void install_rootfs(void);
-void init_vfssw(void);
 
 int get_absolute_path(const char *path, const char *cwd, char *absolute_path, size_t dstsz);
 void init_vfs_mtable();
