@@ -127,20 +127,6 @@ no_unused:
 /// @param t thread
 /// @param name name of thread
 /// @param callback callback of thread
-void create_thread(struct proc *p, struct tcb *t, char *name, thread_callback callback) {
-    ASSERT(p != NULL);
-
-    if ((t = alloc_thread(callback)) == NULL) {
-        panic("no free thread\n");
-    }
-
-    proc_join_thread(p, t, name);
-
-    tcb_q_change_state(t, TCB_RUNNABLE);
-    release(&t->lock);
-
-}
-
 /**
  * @brief free a thread， and move it to the unused queue
  * 
@@ -312,7 +298,6 @@ void tginit(struct thread_group *tg) {
     initlock(&tg->lock, "thread group lock");
     tg->group_leader = NULL;
     atomic_set(&tg->thread_cnt, 0);
-    tg->thread_idx = 0;
     INIT_LIST_HEAD(&tg->threads);
 }
 
@@ -431,22 +416,6 @@ thread_wakeup_chan(void *chan)
 /// @brief we acquire the lock first, and release it at the end
 /// 
 /// @param t given thread
-void thread_wakeup_specific_atomic(struct tcb *t) {
-
-    acquire(&t->lock);
-
-    // ASSERT(t->wait_chan_entry != NULL);
-    // queue_remove_atomic(t->wait_chan_entry, (void *)t);
-    ASSERT(t->state == TCB_SLEEPING);
-    // t->wait_chan_entry = NULL;
-    ASSERT(t->chan != NULL || t->wait_chan_entry != NULL);
-    t->chan = NULL; // clear the chan, so that we can wake it up
-    tcb_q_change_state(t, TCB_RUNNABLE);
-
-    release(&t->lock);
-}
-
-
 /* Lock-safe conditional wakeup: wake t only if it is sleeping.
  * Unlike thread_wakeup_specific (caller holds t->lock, target must be
  * sleeping), this takes the lock itself and is a no-op for
@@ -473,20 +442,6 @@ void thread_wakeup_specific(struct tcb *t) {
     tcb_q_change_state(t, TCB_RUNNABLE);
 }
 
-
-void print_trapframe(struct trapframe *tf) {
-    printf("trapframe at %p\n", tf);
-    printf("  kernel_satp %p\n", tf->kernel_satp);
-    printf("  kernel_sp %p\n", tf->kernel_sp);
-    printf("  kernel_trap %p\n", tf->kernel_trap);
-    printf("  kernel_hartid %p\n", tf->kernel_hartid);
-    printf("  epc %p\n", tf->epc);
-    printf("  ra %p\n", tf->ra);
-    printf("  sp %p\n", tf->sp);
-    printf("  gp %p\n", tf->gp);
-    printf("  tp %p\n", tf->tp);
-    printf("  t0 %p\n", tf->t0);
-}
 
 /// @brief transfer thread's trapframe to a newpgtble
 /// @param t thread

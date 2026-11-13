@@ -56,7 +56,6 @@
 struct file_info {
   char path[MAXPATH]; // full path of the file
   struct vfs_filesystem *fs; // file system
-  void *data; // file-specific data
 };
 
 struct file {
@@ -65,10 +64,8 @@ struct file {
   // char readable;
   // char writable;
   int flags;
-  int omode;
   struct pipe *pipe; // FD_PIPE
   struct inode *ip;  // FD_INODE and FD_DEVICE
-  uint off;          // FD_INODE
   short major;       // FD_DEVICE
 
   // support vfs
@@ -77,7 +74,6 @@ struct file {
   struct file_info info;
   uint64 fpos; // file position
   ext4_dir dir; // directory entry. just used for ext4, and don't use a pointer because of lacking a small memory allocator in kernel right now
-  int removed; // if the file is removed, this will be set to 1, and the file will be removed when the reference count reaches 0
   int istmp; 
   
 };
@@ -105,7 +101,6 @@ struct inode {
   struct inode_ops *iops; // Inode operations
   void *i_private; // private data for the inode
 
-  int i_ino; // inode number of ext4 inode 
 };
 
 
@@ -114,7 +109,6 @@ struct superblock {
   int minor;        // Driver major number from it superblocks is stored in.
   uint blocksize;  // Block size of this superblock
   void *fs_info;    // Filesystem-specific info
-  unsigned char s_blocksize_bits;
 
   int flags;       // Superblock Falgs to map its usage
 };

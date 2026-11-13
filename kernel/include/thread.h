@@ -51,8 +51,6 @@ struct thread_group {
     spinlock_t lock;
     // thread group id, equals to pid
     tgid_t tgid;
-    // thread index within the group, start from 0
-    int thread_idx;
     // count of threads, start from 1
     atomic_t thread_cnt;
     // for list
@@ -83,7 +81,6 @@ struct tcb {
 
     // kernel stack, trapframe and context
     uint64 kstack;               // kernel stack , needn't to be freed, fixed allocation
-    uint64 ustack;               // user stack
 
     struct trapframe *trapframe; // data page for trampoline.S
     struct context context;      // swtch() here to run thread
@@ -101,9 +98,6 @@ struct tcb {
     void  *chan; // if not zero sleeping on chan,temporary used before using the condition variable 
 
     uint64 timeout; // timeout for futex, used in futex_wait. ticks
-
-    // exit state
-    int xstate;
 
     /* CLONE_CHILD_SETTID: */
     uint64 set_child_tid;
@@ -123,18 +117,15 @@ int proc_join_thread(struct proc *p, struct tcb *t, char *name);
 void thread_setkilled(struct tcb *t);
 void tginit(struct thread_group *tg);
 void free_thread(struct tcb *t); 
-void create_thread(struct proc *p, struct tcb *t, char *name, thread_callback callback);
 struct tcb *alloc_thread(thread_callback callback);
 tcb_t* mythread(void);
 void tcb_init(void);
 void thread_sleep(void *chan, struct spinlock *lk, __nullable const struct timespec *timeout);
 int thread_killed(struct tcb *t);
 void thread_wakeup_chan(void *chan);
-void thread_wakeup_specific_atomic(struct tcb *t);
 void thread_wakeup_specific(struct tcb *t);
 void thread_try_wakeup(struct tcb *t);
 void thread_forkret();
-void print_trapframe(struct trapframe *tf);
 void thread_exit(int status);
 void transfer_trapframe(struct tcb* t, pagetable_t newpgtble, int unmmap_old);
 int free_allother_threads_group(struct tcb *t);

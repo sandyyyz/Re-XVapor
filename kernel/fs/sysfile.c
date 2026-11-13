@@ -838,7 +838,6 @@ sys_dev(void)
     }
 
     f->type = FD_DEVICE;
-    f->off = 0;
     f->major = major;
     set_omode(f, omode);
     myproc()->ofile[fd] = f;

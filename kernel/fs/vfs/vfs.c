@@ -73,7 +73,6 @@ void init_vfs_mtable() {
   initlock(&vfs_mount_table.lock, "vfs_mount_table");
   for (int i = 0; i < MAX_MOUNTS; i++) {
     vfs_mount_table.mount_points[i].mp = NULL;
-    vfs_mount_table.mount_points[i].dev = -1;
     vfs_mount_table.mount_points[i].type = VFS_TYPE_UNKNOWN;
   }
 }
@@ -135,25 +134,6 @@ get_vfs_entry(int major, int minor)
   return 0;
 }
 
-int put_vfs_on_list(int major, int minor, struct vfs_filesystem *fs_t)
-{
-  struct vfs* nvfs;
-
-  if ((nvfs = allocvfs()) == 0) {
-    return -1;
-  }
-
-  nvfs->major = major;
-  nvfs->minor = minor;
-  nvfs->fs_t  = fs_t;
-
-  acquire(&vfsmlist.lock);
-  list_add_tail(&(nvfs->fs_next), &(vfsmlist.fs_list));
-  release(&vfsmlist.lock);
-
-  return 0;
-}
-
 void
 init_vfssw(void)
 {
@@ -194,23 +174,6 @@ struct vfs_filesystem *vfs_getfs_bytype(vfs_type_t type) {
   }
     for (int i = 0; i < VFS_MAXFS; i++) {
         if (vfs_fs[i] && vfs_fs[i]->type == type) {
-            return vfs_fs[i];
-        }
-    }
-    return NULL;
-}
-
-struct vfs_filesystem *vfs_getfs_bydev(int dev) {
-    for (int i = 0; i < VFS_MAXFS; i++) {
-        if (vfs_fs[i] && vfs_fs[i]->dev == dev) {
-            return vfs_fs[i];
-        }
-    }
-    return NULL;
-}
-struct vfs_filesystem *vfs_getfs_byname(const char *name) {
-    for (int i = 0; i < VFS_MAXFS; i++) {
-        if (vfs_fs[i] && strcmp(vfs_fs[i]->name, name) == 0) {
             return vfs_fs[i];
         }
     }
@@ -355,15 +318,6 @@ int get_absolute_path(const char *path, const char *cwd, char *absolute_path, si
         absolute_path[1] = '\0';
     }
     return 0;
-}
-
-int sb_set_blocksize(struct superblock *sb, int size)
-{
-  /* If we get here, we know size is power of two
-   * and it's value is between 512 and PAGE_SIZE */
-  sb->blocksize = size;
-  sb->s_blocksize_bits = blksize_bits(size);
-  return sb->blocksize;
 }
 
 // Common idiom: unlock, then put.

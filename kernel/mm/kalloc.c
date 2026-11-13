@@ -171,12 +171,6 @@ kmalloc_slab(uint size)
   return 0;
 }
 
-int
-kmalloc_is_slab_size(uint size)
-{
-  return size > 0 && size <= SLAB_MAX;
-}
-
 /* Boot-time self test for the slab caches: allocate / pattern /
  * free / re-allocate across every size class and verify the
  * zeroing contract. Runs on every boot; silent unless it fails.
@@ -337,10 +331,6 @@ void  *kcalloc(int n, uint size) {
 }
 
 
-
-uint64 freemem_pages() {
-  return atomic_read(&g_freecnt);
-}
 
 uint64 freemem_bytes() {
   return atomic_read(&g_freecnt) * PGSIZE;

@@ -22,7 +22,6 @@ struct inode *ext4_namei(char *rel_path);
 void ext4_ilock(struct inode *ip);
 int ext4_vfopen(struct file *fp, const char *path, int flags);
 int ext4_vfclose(struct file *fp);
-int ext4_vfstat(struct file *f, struct kstat *st);
 int ext4_vstat(char *path, struct kstat *st);
 int ext4_vcleansf(struct file *fp);
 int ext4_vwritev(struct file *fp, int user_src, __kernel_space uint64 iovec, int iovcnt, size_t *wcnt);

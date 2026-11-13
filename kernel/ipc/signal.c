@@ -302,33 +302,6 @@ void sigpending_init(struct sigpending *sig) {
 }
 
 /**
- * @brief delete the signal with the given mask from the pending signal queue
- * 
- * @param mask mask of signals to be deleted
- * @param pending pending signal queue
- * @return 0 if success, -1 if error
- */
-int signal_queue_delete(uint64 mask, struct sigpending *pending) {
-    ASSERT(pending != NULL);
-    struct sigqueue *sig_cur;
-    struct sigqueue *sig_tmp;
-
-    if (!sig_test_mask(pending->signal, mask)) {
-        Warn("this signal is invalid\n");
-        return -1;
-    }
-
-    sig_del_set_mask(pending->signal, mask);
-    list_for_each_entry_safe(sig_cur, sig_tmp, &pending->list, list) {
-        if (valid_signal(sig_cur->info.si_signo) && (mask & sig_gen_mask(sig_cur->info.si_signo))) {
-            list_del_reinit(&sig_cur->list);
-            kfree(sig_cur);
-        }
-    }
-    return 0;
-}
-
-/**
  * @brief delete all pending signals in the given pending signal queue
  * 
  * @param pending pending signal queue

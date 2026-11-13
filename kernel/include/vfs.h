@@ -27,7 +27,6 @@
 struct cwdinfo {
     char path[MAXPATH]; // current working directory
     struct vfs_filesystem *fs;
-    void *pdata; // private data for the filesystem
 };
 
 struct icache_t {
@@ -61,7 +60,6 @@ struct vfs {
   
 struct mount_point {
     char *mp; // Mount point 
-    int dev; // Device number
     vfs_type_t type; // Filesystem type
 };
 
@@ -74,7 +72,6 @@ struct  vfs_filesystem {
     struct file_ops *fops; // File operations
     struct fs_ops *fsops; // Filesystem operations
 
-    void *fs_data; // Filesystem-specific data, e.g. xv6fs_superblock
     struct list_head fs_list; // List of mounted filesystems
     char path[MAXPATH]; // Mount point path
 };
@@ -136,8 +133,6 @@ struct fs_ops {
 };
 
 struct vfs_filesystem *vfs_getfs_bytype(vfs_type_t type);
-struct vfs_filesystem *vfs_getfs_bydev(int dev);
-struct vfs_filesystem *vfs_getfs_byname(const char *name);
 struct vfs_filesystem * vfs_resolve_fs(const char* path);
 
 void generic_iunlock(struct inode *ip);
@@ -146,8 +141,6 @@ int generic_readi(struct inode *ip, char *dst, uint off, uint n);
 struct vfs_filesystem* getfs(const char *fs_name);
 int register_fs(struct vfs_filesystem *fs);
 struct inode* iget(uint dev, uint inum, int (*fill_inode)(struct inode *));
-int put_vfs_on_list(int major, int minor, struct vfs_filesystem *fs_t);
-int sb_set_blocksize(struct superblock *sb, int size);
 void fsinit(int dev);
 void iput(struct inode *ip);
 void iunlockput(struct inode *ip);

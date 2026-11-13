@@ -347,7 +347,6 @@ int do_sigaction(int signum, __nullable struct sigaction *act, __nullable struct
 int do_sigprocmask(int how, __nullable const sigset_t *set, __nullable sigset_t *oldset);
 int signal_frame_restore(struct tcb *t, struct rt_sigframe *rtf);
 void signal_info_init(sig_t sig, siginfo_t *info, int opt);
-int signal_queue_delete(uint64 mask, struct sigpending *pending);
 int signal_queue_flush(struct sigpending *pending);
 void sigpending_init(struct sigpending *sig);
 int signal_handle(struct tcb *t, int sig, __nullable siginfo_t *retinfo);
