@@ -46,25 +46,57 @@ trapinithart(void)
   w_stvec((uint64)kernelvec);
 }
 
+/* Kill the whole thread group on an unrecoverable user fault: a bad
+ * address (NULL/wild deref, stack overflow into the guard page), a
+ * permission violation, or OOM while servicing the fault. Used to be
+ * panic("usertrap: page fault") -- i.e. ANY userspace segfault took
+ * down the kernel. Call WITHOUT p->mm.lock held. */
+static void
+pgfault_kill(struct proc *p, const char *why)
+{
+  struct tcb *t;
+  printf("user fault: pid %d killed (%s at %p)\n", p->pid, why, r_stval());
+  list_for_each_entry(t, &p->tg.threads, threads) {
+    thread_setkilled(t);
+  }
+  proc_setkilled(p);
+  thread_exit(-1);
+}
+
 static void pgfault_handler() {
   uint64 va = PGROUNDDOWN(r_stval());
+  uint64 cause = r_scause();
   struct vma_struct *vma;
   struct proc *p = myproc();
-  struct tcb *t = mythread();
 
   acquire(&p->mm.lock);
   if(!(vma = find_vma(p, va))) {
-    printf("thread %d usertrap: page fault at %p\n", t->tid, va);
-    printf("sepc=%p stval=%p\n", r_sepc(), r_stval());
-    printf("scause=%p\n", r_scause());
-    printf("sstatus=%p\n", r_sstatus());
-    printf("satp=%p\n", r_satp());
-    panic("usertrap: page fault");
+    release(&p->mm.lock);
+    pgfault_kill(p, "invalid address");
+  }
+  /* access-type check against the VMA's permissions: a permission
+   * violation (write to a read-only mapping, any access to
+   * PROT_NONE) must kill the process, not loop forever re-faulting
+   * (mappages would panic "remap" on the already-mapped page) */
+  if((cause == 15 && !(vma->prot & PROT_WRITE)) ||
+     (cause == 13 && !(vma->prot & PROT_READ))) {
+    release(&p->mm.lock);
+    pgfault_kill(p, "permission denied");
+  }
+  /* page already present + access allowed by the VMA: a permission
+   * fault on a mapped page (PTE disagrees with the VMA, e.g. after
+   * mprotect) -- only a kill is a safe answer */
+  {
+    pte_t *pte = walk(p->mm.pagetable, va, 0);
+    if(pte != 0 && (*pte & PTE_V)) {
+      release(&p->mm.lock);
+      pgfault_kill(p, "protected page");
+    }
   }
   char* mem;
   if(!(mem = kzalloc())) {
     release(&p->mm.lock);
-    panic("usertrap: kalloc");
+    pgfault_kill(p, "out of memory");
   }
   /* map with the VMA's protection only: the old code OR-ed PTE_X into
    * every page (W^X violation: PROT_READ|PROT_WRITE mappings became
@@ -83,7 +115,7 @@ static void pgfault_handler() {
   if(mappages(p->mm.pagetable, va, PGSIZE, (uint64)mem, perm) != 0) {
     release(&p->mm.lock);
     kfree(mem);
-    panic("usertrap: mappages");
+    pgfault_kill(p, "mappages failed");
   }
   release(&p->mm.lock);
   if(!is_file) {
@@ -92,13 +124,8 @@ static void pgfault_handler() {
   }
   size_t rcnt = 0;
   if(fp->fops->read(fp, 1, va, fileoff, PGSIZE, &rcnt) != 0) {
-    printf("thread %d usertrap: read file %s failed\n", t->tid, fp->info.path);
-    printf("sepc=%p stval=%p\n", r_sepc(), r_stval());
-    printf("scause=%p\n", r_scause());
-    printf("sstatus=%p\n", r_sstatus());
-    printf("satp=%p\n", r_satp());
     fileclose(fp, 0);
-    panic("usertrap: read file failed");
+    pgfault_kill(p, "file read failed");
   }
   fileclose(fp, 0);
   // release(&p->mm.lock);

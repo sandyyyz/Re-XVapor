@@ -137,8 +137,11 @@ uint64 sys_getrandom(void)
         return -1;
     for (uint64 i = 0; i < buflen; i++)
         buf[i] = randkernel();
-    if (copyout(myproc()->mm.pagetable, addr, buf, buflen) < 0)
-        return -1;
+    if (copyout(myproc()->mm.pagetable, addr, buf, buflen) < 0) {
+        kfree(buf); /* was leaked: a repeatable bad user pointer
+                       exhausted the kernel heap */
+        return -EFAULT;
+    }
     kfree(buf);
     return buflen;
 }
@@ -209,6 +212,9 @@ uint64 sys_syslog(void) {
     if (copyin(myproc()->mm.pagetable, buf, addr, sizeof(buf)) < 0) {
         return -1;
     }
+    /* user bytes carry no NUL guarantee: 128 non-zero bytes would run
+     * printf("%s") off the end of the stack buffer */
+    buf[sizeof(buf) - 1] = '\0';
 
     Log("%s", buf);
     return 0;

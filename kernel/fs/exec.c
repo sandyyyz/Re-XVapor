@@ -109,6 +109,12 @@ int execve(char *path, char **argv, char **envp)
       goto bad;
     if(ph.vaddr + ph.memsz < ph.vaddr)
       goto bad;
+    /* the image must stay below the mmap window: a PT_LOAD reaching
+     * up into [MMAP_MAX_ADDR_START, MAXVA) (trapframe / kernel-stack /
+     * trampoline regions) would panic walk() ("walk") or mappages()
+     * ("remap") -- a user-triggerable panic via a crafted ELF */
+    if(ph.vaddr + ph.memsz > MMAP_MAX_ADDR_START)
+      goto bad;
     uint64 sz1;
 #ifdef __DEBUG_EXECVE
     Log("ph.vaddr = %p, ph.memsz = 0x%x, ph.filesz = 0x%x, ph.off = %p, ph.flags = 0x%x", 
@@ -130,6 +136,13 @@ int execve(char *path, char **argv, char **envp)
     if(segend > lo) {
       uint64 hi = PGROUNDUP(segend);
       uint64 top = PGROUNDUP(sz);
+      /* page 0 stays mapped (the [0,sz) fully-mapped invariant:
+       * uvmcopy/uvmunmap walk it) but supervisor-only, when the image
+       * itself does not cover it: a user-accessible NULL page makes
+       * every NULL-deref read silently return zero (and copyout to
+       * "bad" pointer 1 succeed) instead of faulting. ELFs that
+       * really load at page 0 (initcode) keep it user-accessible. */
+      int nullpage_guard = (sz == 0 && lo >= 2 * PGSIZE);
       uint64 from = sz;
       if(lo < top) {
         /* overlap: free only this segment's own pages (and only the
@@ -144,6 +157,11 @@ int execve(char *path, char **argv, char **envp)
       }
       if((sz1 = uvmalloc(pagetable, from, segend, flags2perm(ph.flags))) == 0)
         goto bad;
+      if(nullpage_guard) {
+        pte_t *pte0 = walk(pagetable, 0, 0);
+        if(pte0 != 0 && (*pte0 & PTE_V))
+          *pte0 &= ~PTE_U;
+      }
       if(sz1 > sz)
         sz = sz1;
     }
@@ -227,6 +245,11 @@ int execve(char *path, char **argv, char **envp)
 #endif
   // fix size, and allocate ustack and stack guard page
   p = myproc();
+  /* the user stack is placed on top of the image: it must also fit
+   * below the mmap window (64 stack pages + 1 guard, mirrored below)
+   * or the stack uvmalloc would remap the trapframe window */
+  if(PGROUNDUP(sz) + (64 + 1) * PGSIZE > MMAP_MAX_ADDR_START)
+    goto bad;
   uint64 oldsz = p->sz;
 
   // Allocate two pages at the next page boundary.

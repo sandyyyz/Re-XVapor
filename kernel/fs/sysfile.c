@@ -333,8 +333,10 @@ uint64 sys_link(void)
   char oldpath[MAXPATH], newpath[MAXPATH];
   char oldpath_abs[MAXPATH], newpath_abs[MAXPATH];
 
-  argstr(0, oldpath, MAXPATH);
-  argstr(1, newpath, MAXPATH);
+  if(argstr(0, oldpath, MAXPATH) < 0)
+    return -EFAULT;
+  if(argstr(1, newpath, MAXPATH) < 0)
+    return -EFAULT;
 
   if (get_abpath_from_dirfd(oldpath, AT_FDCWD, oldpath_abs) < 0)
     return -1;
@@ -351,9 +353,11 @@ uint64 sys_linkat(void) {
   int flags;
 
   argint(0, &olddirfd);
-  argstr(1, oldpath, MAXPATH);
+  if(argstr(1, oldpath, MAXPATH) < 0)
+    return -EFAULT;
   argint(2, &newdirfd);
-  argstr(3, newpath, MAXPATH);
+  if(argstr(3, newpath, MAXPATH) < 0)
+    return -EFAULT;
   argint(4, &flags);
 
   if (get_abpath_from_dirfd(oldpath, olddirfd, abs_oldpath) < 0)
@@ -490,7 +494,6 @@ uint64 sys_mkdirat(void) {
   arguint32(2, &mode);
   if (get_abpath_from_dirfd(path, dirfd, abs_path) < 0)
     return -1;
-  // printf("sys_mkdirat: abs_path = %s\n", abs_path);
   return generic_mkdir(abs_path, mode);
 }
 

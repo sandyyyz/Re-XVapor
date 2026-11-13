@@ -1058,8 +1058,12 @@ pid_t wait4(pid_t pid, uint64 pstatus, int options) {
  * @return child process's pid
  */
 pid_t waitpid(pid_t pid, uint64 wstatus, int options) {
+  /* process groups are not supported (every proc is its own group):
+   * pid == 0 (wait for this process group) and pid < -1 (wait for
+   * process group -pid) have nothing to wait for; -EINVAL instead of
+   * the old panic. */
   if(pid < -1 || pid == 0) {
-    panic("waitpid: not support pid < -1 || pid == 0 right now!, for no process group!");
+    return -EINVAL;
   }
   if(pid == -1 && options == 0) {
     return wait_one(wstatus);

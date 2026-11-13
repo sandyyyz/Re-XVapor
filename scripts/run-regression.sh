@@ -11,7 +11,7 @@ TIMEOUT="${2:-300}"
 # 2 CPUs (regression on the multi-core scheduling path)
 SMPN="${SMP:-1}"
 ROOT="$(git rev-parse --show-toplevel)"
-TESTS=(futex_test lifecycle_test panic_test iovec_test dirent_test backlog2_test sigwait_test exec_overlap_test stress_test)
+TESTS=(futex_test lifecycle_test panic_test iovec_test dirent_test backlog2_test sigwait_test exec_overlap_test stress_test fault_test)
 BUILD_DIR="$ROOT/user/test/regression/build"
 BACKUP="$ROOT/scripts/sdcard-rv.img.pristine"
 CMD="$(mktemp /tmp/opencode/cmd-reg.XXXXXX)"
@@ -72,6 +72,7 @@ declare -A MARKERS=(
     [sigwait_test]="ALL SIGWAIT TESTS PASSED"
     [exec_overlap_test]="ALL OVERLAP TESTS PASSED"
     [stress_test]="ALL STRESS TESTS PASSED"
+    [fault_test]="ALL FAULT TESTS PASSED"
 )
 rc=0
 for t in "${TESTS[@]}"; do

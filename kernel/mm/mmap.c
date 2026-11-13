@@ -322,6 +322,17 @@ int do_munmap(uint64 addr, int len) {
     return 0;
 }
 
+/* perm == PERM_DROP (-1): remove the mapping and free the page.
+ * Used for PROT_NONE inside a VMA, where munmap/freeprocvm skip
+ * absent PTEs anyway. PROT_NONE on non-VMA memory (heap/stack)
+ * must NOT drop the mapping: exit runs uvmunmap(0..sz) over it and
+ * panics on holes -- there the page is mapped supervisor-only
+ * (PTE_U cleared) instead: user access still faults (and is killed
+ * by pgfault_handler) but the leaf stays valid. A PTE with neither
+ * R nor W nor X is a reserved encoding on RISC-V (hardware faults,
+ * uvmunmap panics "not a leaf") and is never written. */
+#define PERM_DROP ((uint64)-1) /* sentinel: drop the mapping */
+
 static int setperm(pagetable_t pagetable, uint64 va, uint64 perm)
 {
     pte_t *pte;
@@ -334,22 +345,35 @@ static int setperm(pagetable_t pagetable, uint64 va, uint64 perm)
         return 0;
     if ((*pte & PTE_U) == 0)
         return -1;
+    if (perm == PERM_DROP) {
+        kfree((void *)PTE2PA(*pte));
+        *pte = 0;
+        return 0;
+    }
     /* replace the R/W/X bits instead of only OR-ing the new ones in:
      * mprotect(..., PROT_NONE) must be able to REMOVE permissions */
-    *pte = (*pte & ~(PTE_R | PTE_W | PTE_X)) | perm;
+    if (perm & PTE_U) {
+        *pte = (*pte & ~(PTE_R | PTE_W | PTE_X)) | perm;
+    } else {
+        /* supervisor-only leaf: user access still faults, the PTE
+         * stays a valid leaf for uvmunmap */
+        *pte = (*pte | PTE_R) & ~(PTE_U | PTE_W | PTE_X);
+    }
     return 0;
 }
 
 int do_mprotect(uint64 addr, int size, int prot) {
     struct proc *p = myproc();
     struct vma_struct *vma;
-    int perm;
+    uint64 perm;
     int pgnum;
     uint64 va = addr;
 
     acquire(&p->mm.lock);
     vma = find_vma(p, addr);
-    if(vma == 0 || vma->vm_start > addr || vma->vm_end < addr + size) {
+    int inside_vma = (vma != 0 && vma->vm_start <= addr
+                      && vma->vm_end >= addr + size);
+    if(!inside_vma) {
         release(&p->mm.lock);
         // return -1; // not found or not in the range
         goto notbymmap; // not by mmap, just set the permission
@@ -362,7 +386,12 @@ notbymmap:
      * partial page unprotected */
     pgnum = (PGROUNDUP(addr + size) - PGROUNDDOWN(addr)) / PGSIZE;
     perm = PROT2PTE_FLAGS(prot);
-    perm |= PTE_U;
+    if (perm & (PTE_R | PTE_W | PTE_X))
+        perm |= PTE_U;
+    else if (inside_vma)
+        perm = PERM_DROP;   /* PROT_NONE inside a VMA: drop the PTE */
+    else
+        perm = PTE_R;       /* heap/stack: supervisor-only leaf */
 
 #ifdef __DEBUG_DO_MPROTECT
     Log("do_mprotect: addr %p, size %d, prot %p, perm %p, pgnum %d", addr, size, prot, perm, pgnum);
