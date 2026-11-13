@@ -16,6 +16,9 @@ OBJS := $(ENTRY_OBJ) $(OBJS)
 
 
 CFLAGS += -D__SHOW_UNEXPECTED_UTRAP
+# lwext4 vendor headers (contents kept pristine; resolved via -I),
+# and the ext4 glue layer header
+CFLAGS += -Ifs/lwext4/include -Ifs/ext4
 .PHONY: all clean
 
 LDFLAGS = -z max-page-size=4096
