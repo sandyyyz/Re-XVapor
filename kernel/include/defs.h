@@ -9,7 +9,6 @@ struct proc;
 struct spinlock;
 struct sleeplock;
 struct stat;
-struct xv6fs_superblock;
 struct tcb;
 struct file;
 struct timespec;
@@ -60,10 +59,6 @@ uint64          freemem_pages(void);
 uint64          freemem_bytes(void);
 uint64          totalram_bytes(void);
 // log.c
-void            initlog(int, struct xv6fs_superblock*);
-void            log_write(struct buf*);
-void            begin_op(void);
-void            end_op(void);
 
 // pipe.c
 int             pipealloc(struct file**, struct file**);

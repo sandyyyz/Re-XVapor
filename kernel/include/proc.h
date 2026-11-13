@@ -53,7 +53,6 @@ struct proc {
   // struct context context;      // swtch() here to run process
   int ofile_cnt;            // Number of open files
   struct file *ofile[NOFILE];  // Open files
-  struct inode *cwd;           // Current directory
 
   struct cwdinfo cinfo;
 

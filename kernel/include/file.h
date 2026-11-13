@@ -3,7 +3,6 @@
 
 #include "types.h"
 #include "sleeplock.h"
-#include "xv6fs.h"
 #include "param.h"
 #include "ext4.h"
 #include "fcntl.h"
