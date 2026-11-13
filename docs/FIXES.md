@@ -475,3 +475,72 @@ committed on `fix/backlog-5`.
 11 suites / 73 checks: futex 5, lifecycle 10, panic 15, iovec 4,
 dirent 8, backlog2 12, sigwait 4, exec_overlap 2, stress 1,
 fault 11, pthread 3. Green on smp=1 and smp=2.
+
+# Backlog batch 6 (`fix/backlog-6`)
+Redundancy removal pass: dead files, dead functions, dead fields,
+dead macros. Five batches, all deletion (the mount-table/fs-registry
+consolidation is deliberately deferred). The lwext4 vendor files
+were left pristine throughout.
+
+## b6-1 — repository hygiene (`c212f4e`)
+- scripts/: syscall_tbl.bk, update_image.sh, crun.sh, run.sh,
+  mount.sh, inject-test.sh (all unreferenced one-offs)
+- user/test/: empty test_mount, unused pipe/test_echo/test_sleep,
+  xargstest.sh
+- busybox_unstripped (root, 8.5MB — byte-identical to the busybox
+  already inside the sdcard image); init.c argv[0] that pointed at
+  the nonexistent in-image path fixed
+- conf/lab.mk (xv6 lab mechanism, included by nothing)
+
+## b6-2 — the xv6fs backend cluster (`9982d43`, -1755 lines)
+The root fs is ext4; the xv6fs write path could not even run
+(log_write panics outside a transaction nothing opens).
+- deleted: kernel/fs/xv6fs.c, fs/vfs/vfs_xv6fs.c, fs/vfs/vfs_ext4.c
+  (pure stubs), fs/log.c, fs/vfs/vfs_mount.c, mkfs/, headers
+  xv6fs.h, vfs_xv6fs.h, vfs_ext4.h, vfs_mount.h
+- vfs.c: vfs_fops[] dispatch array (written, never read), guarded
+  namex/skipelem, the T_MOUNT redirect in iget, xv6fs fsinit branch
+- generic_dirlink/generic_readi die with their only caller;
+  generic_stati stays (ext4fs wires it, file.c calls it)
+- 10 dead `#include "xv6fs.h"` removed — no replacement header
+  needed: nothing living used a symbol from it (BSIZE lives in
+  buf.h; DIRSIZ/dirent died with the cluster)
+- proc.cwd (never assigned, read only by dead namex), mntinit
+  (mount-table twin of the live vfs_mount_table)
+
+## b6-3 — dead subsystems, functions, fields (`baa057a`, -589 lines)
+- semaphore.c + cond.c + headers: only entry was proc.tlock, never
+  locked; include/dev.h; root include/wait.h; syscall.h (36 lines of
+  commented SYS_* macros; callers include sysnum.h directly, usys.pl
+  template regenerated via sysgen.sh)
+- 20 dead functions: delete_child, init_ext4_fpool,
+  init_ext4_ipool + ext4_ipool_init (byte-identical pair),
+  ext4_vfstat, kmalloc_is_slab_size, freemem_pages, create_thread,
+  print_trapframe, thread_wakeup_specific_atomic, walk_va, uvmadd,
+  vmprint (+_vmprint), strcat, sb_set_blocksize, put_vfs_on_list,
+  vfs_getfs_bydev/byname, signal_queue_delete, hash.h name-hash
+  helpers
+- 16 dead/write-only fields: proc.{ctid,tlock,kstack,dir,cwd},
+  thread_group.thread_idx, tcb.{ustack,xstate}, file.{omode,off,
+  removed}, file_info.data, inode.i_ino, cwdinfo.pdata,
+  mount_point.dev, vfs_filesystem.fs_data,
+  superblock.s_blocksize_bits
+
+## b6-4 — dead macros, ABI surface kept (`54c835f`)
+- debug.h rewritten down to ASSERT/Log/Warn/Info
+- unused list/queue traversal variants, 13 legacy virtio MMIO
+  offsets, timer.h platform scaffolding + CLOCK_* block
+  (sys_clock_gettime ignores clkid), M-mode riscv/memlayout bits,
+  assorted single dead macros (INT_MIN, mkdev, I_BUSY, sig_fill_set
+  family, st_atime accessors, ...)
+- Linux ABI constants (errno/signal/termios/fcntl/clone/elf/sbi)
+  deliberately kept: userland compiles against kernel/include
+
+## b6-5 — orphaned superblock machinery (`18c8c58`)
+sb[NDEV], struct superblock and the readsb ops slot — all readers
+died with the xv6fs cluster and b6-4.
+
+## Suite (backlog-6 final state)
+11 suites / 73 checks, green on smp=1 and smp=2 after every batch.
+Total delta: ~2600 deleted lines, 40 files, no behavior change
+expected beyond the init argv[0] cosmetic fix.
