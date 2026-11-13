@@ -387,3 +387,91 @@ survive (a kernel that unmaps up to the image top faults the child).
 9 suites / 59 checks: futex 5, lifecycle 10, panic 15, iovec 4,
 dirent 8, backlog2 12, sigwait 4, exec_overlap 2, stress 1.
 Green on smp=1 and on 3 consecutive smp=2 full-suite runs.
+
+# Backlog batch 5 (`fix/backlog-5`)
+Full health-check pass: P0 (user-triggerable panics), P1 (capacity /
+errno / semantics), P2 (dead code + hygiene). All three batches
+committed on `fix/backlog-5`.
+
+## P0 — user faults kill the process, not the kernel (`5676a5e`)
+- `pgfault_kill` (trap.c): a user page fault on an unmapped address,
+  a permission violation, or kernel OOM now kills the thread group with
+  a diagnostic instead of panicking. The access type (read/write/exec)
+  is checked against the VMA protections, and a present-PTE fault
+  (e.g. `PTE_U` cleared on purpose) is handled the same way.
+- `PROT_NONE` mprotect inside a file/anon VMA: the pages are dropped
+  and freed (PERM_DROP). For heap/stack (outside any VMA) the mapping
+  is kept but made supervisor-only — `uvmunmap` requires a leaf at
+  every address below `sz`, so a hole would panic at exit.
+- exec hardening: page 0 is mapped supervisor-only so a NULL deref
+  faults instead of silently reading zeros (glibc binaries start at
+  0x10000, but exec fills the [0, first segment) hole); segments
+  above `MMAP_MAX_ADDR_START` are rejected; the main-thread stack is
+  capped at 65 pages.
+- syscall.tbl fixes: `sync` moved 34→81 and `syncfs` 81→267 — both
+  used to collide with `mkdirat` (34), and designated-initializer
+  overwrite made `mkdirat` actually run `sync`, so busybox `mkdir`
+  silently did nothing. `wait4` with `upid==0` or `<-1` returns
+  `-EINVAL`; `link/linkat` validate path pointers (`-EFAULT`);
+  `getrandom` frees its buffer on copyout failure; `syslog` NUL-
+  terminates its buffer.
+- New suite `fault_test` (11 checks): NULL read, write to read-only
+  segment, jump to non-exec, PROT_NONE VMA access, mprotect on heap
+  addresses, stack overflow limit, exec of huge-`sz` ELF, junk ELF,
+  truncated ELF, unmapped-syscall-arg fault, `readlinkat` on a pipe.
+
+## P1 — capacity, errno discipline, pthreads (`73a3aec`)
+- Buffer cache: `bget` returns NULL on exhaustion instead of panicking
+  ("no buffers"), `bread`/`blockdev` batch paths unwind gracefully.
+  NBUF 30→64, NINODE 50→128.
+- Thread slots: trapframe slot allocation scans for a free slot in
+  [0, MAX_THREAD) (the old monotonically increasing `tidx` walked the
+  5th thread straight into the mmap window); exhaustion returns
+  `-EAGAIN`; `free_thread` only unmaps slots that were actually
+  mapped.
+- errno discipline: fork/clone pool exhaustion `-EAGAIN`, file-table
+  full `-ENFILE`, exec argv/env overflow `-E2BIG`; unknown syscall
+  numbers return `-ENOSYS` instead of 0 (this alone is what makes
+  glibc `pthread_create` work: it probes `clone3` first and only
+  falls back to `clone` on `ENOSYS` — on `EPERM` it gives up).
+- futex: value mismatch returns `-EAGAIN` (not 0);
+  `FUTEX_PRIVATE_FLAG`/`FUTEX_CLOCK_REALTIME` are stripped and
+  `FUTEX_WAIT_BITSET` is handled as WAIT (glibc `pthread_join` uses
+  `WAIT_BITSET|CLOCK_REALTIME|PRIVATE`).
+- sigreturn frame validation failure kills the thread group instead
+  of returning garbage; `ppoll` returns `-ENOSYS` (previously it
+  faked "ready").
+- Regression infrastructure: stale test binaries in the pristine
+  sdcard image were silently shadowing freshly built ones (debugfs
+  `write` fails silently when the target exists); the image was
+  cleaned and `run-regression.sh` now removes targets before writing.
+- New suite `pthread_test` (3 checks): create/join with return value,
+  4-thread parallel counter with mutex, detached-thread cleanup.
+
+## P2 — dead code and hygiene (`f5cc461`)
+- All never-compiled `__DEBUG_*` blocks stripped (96 flags across the
+  kernel); `kernel/Makefile` lost its 89 commented `__DEBUG_*`
+  CFLAGS lines. The lwext4 vendor file `fs/ext4.c` was left pristine.
+- `virtio_disk.c`: the file opened with `#ifdef __LEGACY` around an
+  old driver and an `#else` branch that was entirely commented out —
+  the live virtio 1.0 driver only started after the `#endif`. The
+  whole dead sandwich (lines 1-532) is gone; 918→390 lines.
+- `vfs.c`: commented-out old `namex` removed; the live `namex`/
+  `skipelem` pair turned out to be xv6fs-only code and is now
+  guarded by `__USE_XV6FS` (dead with the ext4 root — `namei`
+  resolves through `ext4_namei`).
+- `sysfile.c`: `sys_mount`'s dead per-inode mount body replaced by a
+  stub comment; commented `file_exist` helper and utimensat
+  auto-create block dropped; always-false `f->info.path == NULL`
+  check dropped (`path` is an inline array).
+- `ext4fs.c`: always-false `abs_path == NULL` check dropped after
+  `get_absolute_path` (stack array).
+- Commented-out old code removed from `vfs.h` (old struct defs),
+  `start.c` (`timerinit`), `futex.c`, `thread.c`, `proc.c`, `trap.c`,
+  `vm.c`. Slab self-test keeps running at boot but only prints on
+  failure.
+
+## Suite (backlog-5 final state)
+11 suites / 73 checks: futex 5, lifecycle 10, panic 15, iovec 4,
+dirent 8, backlog2 12, sigwait 4, exec_overlap 2, stress 1,
+fault 11, pthread 3. Green on smp=1 and smp=2.
