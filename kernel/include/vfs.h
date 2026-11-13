@@ -15,19 +15,14 @@
 #define VFS_MAXFS 4
 #endif
 
-#define VFS_INODE_MAX 60
 #define MAX_MOUNTS 4
 
-#define I_BUSY 0x1
-#define I_VALID 0x2
 
 #define SB_LOADED 1
-#define SB_UNLOADED 0
 
 struct cwdinfo {
     char path[MAXPATH]; // current working directory
     struct vfs_filesystem *fs;
-    void *pdata; // private data for the filesystem
 };
 
 struct icache_t {
@@ -40,7 +35,6 @@ struct icache_t {
 typedef enum vfs_type {
     VFS_TYPE_UNKNOWN = 0,
     VFS_TYPE_EXT4,
-    VFS_TYPE_XV6FS,
 } vfs_type_t;
 
 /*
@@ -62,7 +56,6 @@ struct vfs {
   
 struct mount_point {
     char *mp; // Mount point 
-    int dev; // Device number
     vfs_type_t type; // Filesystem type
 };
 
@@ -75,15 +68,10 @@ struct  vfs_filesystem {
     struct file_ops *fops; // File operations
     struct fs_ops *fsops; // Filesystem operations
 
-    void *fs_data; // Filesystem-specific data, e.g. xv6fs_superblock
     struct list_head fs_list; // List of mounted filesystems
     char path[MAXPATH]; // Mount point path
 };
 
-struct dirent {
-    ushort inum;
-    char name[DIRSIZ];
-};
   
 struct inode_ops {
     struct inode*       (*dirlookup)(struct inode *dp, char *name, uint *off);
@@ -96,7 +84,6 @@ struct inode_ops {
     void                (*stati)(struct inode *ip, struct stat *st);
     int                 (*readi)(struct inode *ip, int user_dst, uint64 dst, uint off, uint n);
     int                 (*writei)(struct inode *ip,int user_src, uint64 src, uint off, uint n);
-    int                 (*dirlink)(struct inode *dp, char *name, uint inum);
     int                 (*unlink)(struct inode *dp, uint off);
     int                 (*isdirempty)(struct inode *dp);
 };
@@ -119,7 +106,6 @@ struct fs_ops {
     int             (*mount) (struct inode *devi, struct inode *ip);
     int             (*unmount) (struct inode *devi);
     struct inode*   (*getroot)(int major, int minor);
-    void            (*readsb)(int dev, struct superblock *sb);
     struct inode*   (*ialloc)(uint dev, short type);
     uint            (*balloc)(uint dev);
     void            (*bzero)(int dev, int bno);
@@ -142,19 +128,14 @@ struct fs_ops {
 };
 
 struct vfs_filesystem *vfs_getfs_bytype(vfs_type_t type);
-struct vfs_filesystem *vfs_getfs_bydev(int dev);
-struct vfs_filesystem *vfs_getfs_byname(const char *name);
 struct vfs_filesystem * vfs_resolve_fs(const char* path);
 
 void generic_iunlock(struct inode *ip);
 void generic_stati(struct inode *ip, struct stat *st);
-int generic_dirlink(struct inode *dp, char *name, uint inum);
 int generic_readi(struct inode *ip, char *dst, uint off, uint n);
 struct vfs_filesystem* getfs(const char *fs_name);
 int register_fs(struct vfs_filesystem *fs);
 struct inode* iget(uint dev, uint inum, int (*fill_inode)(struct inode *));
-int put_vfs_on_list(int major, int minor, struct vfs_filesystem *fs_t);
-int sb_set_blocksize(struct superblock *sb, int size);
 void fsinit(int dev);
 void iput(struct inode *ip);
 void iunlockput(struct inode *ip);

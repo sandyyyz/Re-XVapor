@@ -4,7 +4,7 @@
 #include "riscv.h"
 #include "spinlock.h"
 #include "proc.h"
-#include "syscall.h"
+#include "sysnum.h"
 #include "defs.h"
 #include "thread.h"
 #include "mmap.h"

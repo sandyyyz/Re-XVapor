@@ -61,32 +61,4 @@ static inline void hash_table_entry_init(struct hash_table *table) {
     }
 }
 
-
-
-
-// -----------utilities for hashing----------
-
-/* Name hashing routines. Initial hash value */
-/* Hash courtesy of the R5 hash in reiserfs modulo sign bits */
-#define init_name_hash() 0
-
-/* partial hash update function. Assume roughly 4 bits per character */
-static inline uint64 partial_name_hash(unsigned long c, unsigned long prevhash) {
-    return (prevhash + (c << 4) + (c >> 4)) * 11;
-}
-
-/*
- * Finally: cut down the number of bits to a int value (and try to avoid
- * losing bits)
- */
-static inline uint64 end_name_hash(unsigned long hash) { return (unsigned int) hash; }
-
-/* Compute the hash for a name string. */
-static inline uint64 full_name_hash(const unsigned char *name, unsigned int len) {
-    unsigned long hash = init_name_hash();
-    while (len--)
-        hash = partial_name_hash(*name++, hash);
-    return end_name_hash(hash);
-}
-
-#endif
+#endif // __HASH_H

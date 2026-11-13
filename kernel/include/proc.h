@@ -4,7 +4,6 @@
 #include "spinlock.h"
 #include "list.h"
 #include "param.h"
-#include "semaphore.h" 
 #include "mm.h"
 #include "thread.h"
 #include "vfs.h"
@@ -27,7 +26,6 @@ struct cpu {
 extern struct cpu cpus[NCPU];
 
 
-// enum procstate { UNUSED, USED, SLEEPING, RUNNABLE, RUNNING, ZOMBIE, PROC_STATEMAX };
 // --> UNUSED, USED, ZOMBIE
 enum procstate {UNUSED, USED, ZOMBIE, PROC_STATEMAX };
 
@@ -45,15 +43,11 @@ struct proc {
   int pgid;                   // Process group ID
 
   // these are private to the process, so p->lock need not be held.
-  uint64 kstack;               // Virtual address of kernel stack
   uint64 sz;                   // Size of process memory (bytes)
   // pagetable_t pagetable;       // User page table(put in mm_struct now)
 
-  // struct trapframe *trapframe; // data page for trampoline.S
-  // struct context context;      // swtch() here to run process
   int ofile_cnt;            // Number of open files
   struct file *ofile[NOFILE];  // Open files
-  struct inode *cwd;           // Current directory
 
   struct cwdinfo cinfo;
 
@@ -73,15 +67,7 @@ struct proc {
   struct list_head sibling_list; // its sibling  
 // thread group
   struct thread_group tg;
-  // for clone
-  pid_t ctid;
-
-  // thread lock
-  struct semaphore tlock;
-
   struct mm_struct mm;
-  
-  struct ext4_dir dir; // for ext4
 
   struct rlimit rlim[RLIM_NLIMITS];
 

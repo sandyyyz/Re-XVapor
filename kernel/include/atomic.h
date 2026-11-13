@@ -8,14 +8,10 @@ typedef struct {
 } atomic_t;
 
 // 初始化
-#define ATOMIC_INITIALIZER \
-    { 0 }
 #define ATOMIC_INIT(i) \
     { (i) }
 
-// 原子读取
-/* #define WRITE_ONCE(var, val) \
-     (*((volatile typeof(val) *)(&(var))) = (val)) */
+// single-copy read/write (used by atomic_read/atomic_set)
 #define WRITE_ONCE(var, val)          \
     do {                              \
         union {                       \

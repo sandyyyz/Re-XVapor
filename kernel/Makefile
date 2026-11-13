@@ -15,7 +15,6 @@ OBJS := $(filter-out $(ENTRY_OBJ), $(OBJS))
 OBJS := $(ENTRY_OBJ) $(OBJS) 
 
 
-# CFLAGS += -D__USE_XV6FS
 CFLAGS += -D__SHOW_UNEXPECTED_UTRAP
 .PHONY: all clean
 

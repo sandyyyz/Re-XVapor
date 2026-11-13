@@ -79,9 +79,6 @@ typedef unsigned char	cc_t;
 typedef unsigned int	speed_t;
 typedef unsigned int	tcflag_t;
 
-#ifndef __user_space
-#define __user_space
-#endif
 
 #ifndef __kernel_space
 #define __kernel_space
@@ -91,8 +88,5 @@ typedef unsigned int	tcflag_t;
 #define __nullable
 #endif
 
-#ifndef __nonnull
-#define __nonnull
-#endif
 
 // typedef uint32 dev_t;

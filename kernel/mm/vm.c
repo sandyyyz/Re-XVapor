@@ -5,7 +5,6 @@
 #include "elf.h"
 #include "riscv.h"
 #include "defs.h"
-#include "xv6fs.h"
 #include "proc.h"
 #include "kalloc.h"
 
@@ -119,28 +118,6 @@ walk(pagetable_t pagetable, uint64 va, int alloc)
 /// @brief check if va is mapped in pagetable
 /// @param pagetable given pagetable 
 /// @param va  given va
-void walk_va(pagetable_t pagetable, uint64 va) {
-  pte_t *pte;
-  pte = walk(pagetable, va, 0);
-  printf("check va: %p\n", va);
-  if(pte == 0)
-    printf("walk returns 0\n");
-  else if((*pte & PTE_V) == 0)
-    printf("pte not valid\n");
-  // else if((*pte & PTE_U) == 0)
-  //   printf("pte not user\n");
-  else
-    {
-      printf("pte %p\n", *pte);
-      printf("pa %p\n", PTE2PA(*pte));
-      printf("flags %p\n", PTE_FLAGS(*pte));
-      printf("walk va success\n");
-      printf("\n");
-    }
-}
-
-
-
 // 封装的针对有效用户页的walk
 // 但是返回物理地址，而不是叶pte
 // Look up a virtual address, return the physical address,
@@ -433,18 +410,6 @@ uvmclear(pagetable_t pagetable, uint64 va)
 }
 
 
-void uvmadd(pagetable_t pagetable, uint64 va, int perm) {
-  pte_t *pte;
-
-  pte = walk(pagetable, va, 0);
-  if(pte == 0)
-    panic("uvmset: pte should exist");
-  if((*pte & PTE_V) == 0)
-    panic("uvmset: page not present");
-  if(PTE_FLAGS(*pte) == PTE_V)
-    panic("uvmset: not a leaf");;
-  *pte |= perm; // 设置权限
-}
 // 在pagetable中找dstva对应pa,将src开始len长字节copy到pa
 // Copy from kernel to user.
 // Copy len bytes from src to virtual address dstva in a given page table.
@@ -555,30 +520,6 @@ struct trapframe *uvm_thread_trapframe(pagetable_t pagetable, int thread_idx) {
     }
     
     return (struct trapframe *)pa;
-}
-
-void
-_vmprint(pte_t *pte, int level)
-{
-  if (level == 3) {
-    return;
-  }
-
-  for (int i = 0; i < 512; i++) {
-    if (pte[i]) {
-      for (int j = 0; j <= level; j++)
-        printf(" ..");
-      printf("%d: pte %p pa %p\n", i, pte[i], PTE2PA(pte[i]));
-      _vmprint((pte_t *)PTE2PA(pte[i]), level + 1);
-    }
-  }
-}
-
-void
-vmprint(pagetable_t pgtbl)
-{
-  printf("page table %p\n", pgtbl);
-  _vmprint(pgtbl, 0);
 }
 
 /**

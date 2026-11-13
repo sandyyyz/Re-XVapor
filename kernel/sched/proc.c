@@ -10,6 +10,7 @@
 #include "debug.h"
 #include "thread.h"
 #include "list.h"
+#include "queue.h"
 #include "wait.h"
 #include "mmap.h"
 #include "vfs.h"
@@ -114,7 +115,6 @@ procinit(void)
       p->ktime = 0;
       p->utime = 0;
       p->state = UNUSED;
-      p->kstack = KSTACK((int) (p - proc));
       INIT_LIST_HEAD(&p->state_list);
       INIT_LIST_HEAD(&p->sibling_list);
       
@@ -131,23 +131,8 @@ procinit(void)
   return;
 }
 
-/// @brief delete all child process from its list
-/// @param parent parent process
-/// @param child child process
-void delete_child(struct proc *parent, struct proc *child) {
-    if (nosibling(child)) {
-        parent->first_child = NULL;
-    } else {
-        struct proc *firstchild = firstchild(parent);
-        if (child == firstchild) {
-            parent->first_child = nextsibling(firstchild);
-        }
-        list_del_reinit(&child->sibling_list);
-    }
-}
-
 /// @brief add child process to parent's child list
-/// @param parent parent process 
+/// @param parent parent process
 /// @param child child process
 /// @attention remember to hold the parent's lock
 void append_child(struct proc *parent, struct proc *child) {

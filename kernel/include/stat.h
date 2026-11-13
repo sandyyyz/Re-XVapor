@@ -102,9 +102,6 @@ struct stat {
   struct timespec st_ctim; /* Time of last status change */
   // unsigned __unused u[2];
 
-#define st_atime st_atim.tv_sec /* Backward compatibility */
-#define st_mtime st_mtim.tv_sec
-#define st_ctime st_ctim.tv_sec
 };
 
 typedef struct {

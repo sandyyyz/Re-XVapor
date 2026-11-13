@@ -243,7 +243,6 @@ struct rt_sigframe {
  * @brief fill all bits of a sigset with 1
  * 
  */
-#define sig_fill_set(set) (memset(set, -1, sizeof(sigset_t)))
 
 /**
  * @brief add signal to sigset
@@ -261,7 +260,6 @@ struct rt_sigframe {
  * @brief add mask to given sigset
  * 
  */
-#define sig_add_set_mask(set, mask) (set.sig |= (mask))
 
 /**
  * @brief delete mask from given sigset
@@ -285,13 +283,11 @@ struct rt_sigframe {
  * @brief return x | y
  * 
  */
-#define sig_or(x, y) ((x) | (y))
 
 /**
  * @brief return x & y
  * 
  */
-#define sig_and(x, y) ((x) & (y))
 
 /**
  * @brief is mask in sigset?
@@ -308,7 +304,6 @@ struct rt_sigframe {
  * @brief is signal ignored by the thread?
  * 
  */
-#define sig_ignored(t, sig) (sig_is_member(t->blocked, sig))
 
 /**
  * @brief is signal will be applied by the thread?
@@ -326,15 +321,6 @@ struct rt_sigframe {
  * @brief get the first member of a sigset
  * 
  */
-#define sig_first_member(set) ({ \
-    int i; \
-    for (i = 0; i < _NSIG; i++) { \
-        if (sig_is_member((set), i + 1)) { \
-            break; \
-        } \
-    } \
-    i + 1; \
-})
 
 /**
  * @brief check if the sigset is empty
@@ -347,7 +333,6 @@ int do_sigaction(int signum, __nullable struct sigaction *act, __nullable struct
 int do_sigprocmask(int how, __nullable const sigset_t *set, __nullable sigset_t *oldset);
 int signal_frame_restore(struct tcb *t, struct rt_sigframe *rtf);
 void signal_info_init(sig_t sig, siginfo_t *info, int opt);
-int signal_queue_delete(uint64 mask, struct sigpending *pending);
 int signal_queue_flush(struct sigpending *pending);
 void sigpending_init(struct sigpending *sig);
 int signal_handle(struct tcb *t, int sig, __nullable siginfo_t *retinfo);

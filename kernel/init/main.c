@@ -5,8 +5,6 @@
 #include "defs.h"
 #include "thread.h"
 #include "sched.h"
-#include "xv6fs.h"
-#include "vfs_mount.h"
 #include "vfs.h"
 #include "device.h"
 #include "ext4fs.h"
@@ -24,19 +22,12 @@ extern void _entry();
 static void initfss() {
   init_vfssw();   // init vfs switch list
   init_vfsmlist();  // init mount list
-  mntinit();      //  init mount table , maybe duplicate with vfs_mount_table
   bdev_table_init();  // init block device table
   init_vfs_mtable(); // init vfs mount table
   
-#ifdef __USE_XV6FS
-  if(init_xv6fs() < 0) {
-    panic("xv6fs_init failed");
-  }
-  #else 
   if(init_ext4fs() < 0) {
     panic("ext4fs_init failed");
   }
-#endif
   install_rootfs(); 
 }
 void clear_bss_section(void)

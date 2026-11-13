@@ -37,6 +37,5 @@
 #define NTHREADS 64
 
 #define INT_MAX 2147483647 // maximum value for int
-#define INT_MIN (-INT_MAX - 1) // minimum value for int
 
 #endif

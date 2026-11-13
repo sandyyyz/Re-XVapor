@@ -45,8 +45,6 @@ static inline void INIT_LIST_HEAD(struct list_head *list) {
 
 // 链表头
 
-#define LIST_HEAD_INIT(name) \
-    { &(name), &(name) }
 
 // #define LIST_HEAD(name) 
 //     struct list_head name = LIST_HEAD_INIT(name)
@@ -245,8 +243,6 @@ static inline void list_join_given_first(struct list_head *first_new, struct lis
  * @pos:	the &struct list_head to use as a loop cursor.
  * @head:	the head for your list.
  */
-#define list_for_each(pos, head) \
-    for (pos = (head)->next; pos != (head); pos = pos->next)
 
 /**
  * list_entry - get the struct for this entry
@@ -268,10 +264,6 @@ static inline void list_join_given_first(struct list_head *first_new, struct lis
          pos = list_next_entry(pos, member))
 
 // given first
-#define list_for_each_entry_given_first(pos, head_f, member, flag) \
-    for (pos = head_f;                                             \
-         flag || &pos->member != (&head_f->member);                \
-         pos = list_next_entry(pos, member), flag = 0)
 
 // 反向遍历链表
 /**
@@ -280,10 +272,6 @@ static inline void list_join_given_first(struct list_head *first_new, struct lis
  * @head:	the head for your list.
  * @member:	the name of the list_head within the struct.
  */
-#define list_for_each_entry_reverse(pos, head, member)      \
-    for (pos = list_last_entry(head, typeof(*pos), member); \
-         &pos->member != (head);                            \
-         pos = list_prev_entry(pos, member))
 
 // 正向安全遍历链表,预存pos下一个节点，保证遍历删除当前节点时也可以正常遍历
 /**
@@ -300,30 +288,11 @@ static inline void list_join_given_first(struct list_head *first_new, struct lis
          pos = n, n = list_next_entry(n, member))
 
 // mycode : given additonal condition of loop (not safe)
-#define list_for_each_entry_condition(pos, head, member, condition) \
-    for (pos = list_first_entry(head, typeof(*pos), member);        \
-         &pos->member != (head) && (condition);                     \
-         pos = list_next_entry(pos, member))
 
 // mycode : given additional condition of loop (safe)
-#define list_for_each_entry_safe_condition(pos, n, head, member, condition) \
-    for (pos = list_first_entry(head, typeof(*pos), member),                \
-        n = list_next_entry(pos, member);                                   \
-         &pos->member != (head) && (condition);                             \
-         pos = n, n = list_next_entry(n, member))
 
 // given first head
-#define list_for_each_entry_safe_given_first(pos, n, head_f, member, flag) \
-    for (pos = head_f,                                                     \
-        n = list_next_entry(pos, member);                                  \
-         flag || &pos->member != (&head_f->member);                        \
-         pos = n, n = list_next_entry(n, member), flag = 0)
 
 // 反向安全遍历链表（反向遍历的同时删除节点）
-#define list_for_each_entry_safe_reverse(pos, n, head, member) \
-    for (pos = list_last_entry(head, typeof(*pos), member),    \
-        n = list_prev_entry(pos, member);                      \
-         &pos->member != (head);                               \
-         pos = n, n = list_prev_entry(n, member))
 
 #endif // __LIST_H

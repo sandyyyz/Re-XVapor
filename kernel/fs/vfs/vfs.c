@@ -3,26 +3,19 @@
 #include "debug.h"
 #include "defs.h"
 #include "spinlock.h"
-#include "vfs_xv6fs.h"
-#include "vfs_ext4.h"
 #include "param.h"
 #include "proc.h"
 #include "stat.h"
 #include "list.h"
 #include "device.h"
-#include "vfs_mount.h"
 #include "ext4_errno.h"
 #include "blockdev.h"
 #include "ext4fs.h"
 
 #define min(a, b) ((a) < (b) ? (a) : (b))
 
-extern struct file_ops ext4_fops;
-extern struct file_ops xv6fs_fops;
 
 
-
-struct superblock sb[NDEV];
 
 /*
  * This is te representation of mounted lists.
@@ -44,12 +37,6 @@ struct {
   
 
 struct vfs_filesystem *vfs_fs[VFS_MAXFS];
-
-struct file_ops *vfs_fops[VFS_MAXFS] = {
-    [VFS_TYPE_UNKNOWN] = NULL,
-    [VFS_TYPE_EXT4] = &ext4_fops,
-    [VFS_TYPE_XV6FS] = &xv6fs_fops,
-};
 
 struct {
     struct spinlock lock;
@@ -85,7 +72,6 @@ void init_vfs_mtable() {
   initlock(&vfs_mount_table.lock, "vfs_mount_table");
   for (int i = 0; i < MAX_MOUNTS; i++) {
     vfs_mount_table.mount_points[i].mp = NULL;
-    vfs_mount_table.mount_points[i].dev = -1;
     vfs_mount_table.mount_points[i].type = VFS_TYPE_UNKNOWN;
   }
 }
@@ -147,25 +133,6 @@ get_vfs_entry(int major, int minor)
   return 0;
 }
 
-int put_vfs_on_list(int major, int minor, struct vfs_filesystem *fs_t)
-{
-  struct vfs* nvfs;
-
-  if ((nvfs = allocvfs()) == 0) {
-    return -1;
-  }
-
-  nvfs->major = major;
-  nvfs->minor = minor;
-  nvfs->fs_t  = fs_t;
-
-  acquire(&vfsmlist.lock);
-  list_add_tail(&(nvfs->fs_next), &(vfsmlist.fs_list));
-  release(&vfsmlist.lock);
-
-  return 0;
-}
-
 void
 init_vfssw(void)
 {
@@ -206,23 +173,6 @@ struct vfs_filesystem *vfs_getfs_bytype(vfs_type_t type) {
   }
     for (int i = 0; i < VFS_MAXFS; i++) {
         if (vfs_fs[i] && vfs_fs[i]->type == type) {
-            return vfs_fs[i];
-        }
-    }
-    return NULL;
-}
-
-struct vfs_filesystem *vfs_getfs_bydev(int dev) {
-    for (int i = 0; i < VFS_MAXFS; i++) {
-        if (vfs_fs[i] && vfs_fs[i]->dev == dev) {
-            return vfs_fs[i];
-        }
-    }
-    return NULL;
-}
-struct vfs_filesystem *vfs_getfs_byname(const char *name) {
-    for (int i = 0; i < VFS_MAXFS; i++) {
-        if (vfs_fs[i] && strcmp(vfs_fs[i]->name, name) == 0) {
             return vfs_fs[i];
         }
     }
@@ -277,11 +227,6 @@ struct vfs_filesystem * vfs_resolve_fs(const char* path) {
  * @param absolute_path pointer to the buffer to store the absolute path
  * @attention If path is NULL, it will return the current working directory.
  */
-#ifdef __USE_XV6FS
-static struct inode* namex(char *path, int nameiparent, char *name);
-static char *skipelem(char *path, char *name);
-#endif
-
 int get_absolute_path(const char *path, const char *cwd, char *absolute_path, size_t dstsz) {
     size_t n = 0;
 
@@ -374,15 +319,6 @@ int get_absolute_path(const char *path, const char *cwd, char *absolute_path, si
     return 0;
 }
 
-int sb_set_blocksize(struct superblock *sb, int size)
-{
-  /* If we get here, we know size is power of two
-   * and it's value is between 512 and PAGE_SIZE */
-  sb->blocksize = size;
-  sb->s_blocksize_bits = blksize_bits(size);
-  return sb->blocksize;
-}
-
 // Common idiom: unlock, then put.
 void iunlockput(struct inode *ip)
 {
@@ -398,64 +334,11 @@ void generic_iunlock(struct inode *ip)
   releasesleep(&ip->lock);
 }
 
-void generic_stati(struct inode *ip, struct stat *st)
-{
-  return;
-}
 
-int generic_dirlink(struct inode *dp, char *name, uint inum)
-{
-  int off;
-  struct dirent de;
-  struct inode *ip;
 
-  // Check that name is not present.
-  if((ip = dp->iops->dirlookup(dp, name, 0)) != 0){
-    iput(ip);
-    return -1;
-  }
 
-  // Look for an empty dirent.
-  for(off = 0; off < dp->size; off += sizeof(de)){
-    if(dp->iops->readi(dp, 0, (uint64)&de, off, sizeof(de)) != sizeof(de))
-      panic("dirlink read");
-    if(de.inum == 0)
-      break;
-  }
 
-  strncpy(de.name, name, DIRSIZ);
-  de.inum = inum;
-  if(dp->iops->writei(dp, 0, (uint64)&de, off, sizeof(de)) != sizeof(de))
-    panic("dirlink");
 
-  return 0;
-}
-
-int generic_readi(struct inode *ip, char *dst, uint off, uint n)
-{
-  uint tot, m;
-  struct buf *bp;
-
-  if(ip->type == T_DEVICE){
-    if(ip->major < 0 || ip->major >= NDEV || !devsw[ip->major].read)
-      return -1;
-    return devsw[ip->major].read(0, (uint64)dst, n);
-  }
-
-  if(off > ip->size || off + n < off)
-    return -1;
-  if(off + n > ip->size)
-    n = ip->size - off;
-
-  for(tot=0; tot<n; tot+=m, off+=m, dst+=m){
-    bp = ip->fs->fsops->bread(ip->dev, ip->iops->bmap(ip, off/sb[ip->dev].blocksize));
-    m = min(n - tot, sb[ip->dev].blocksize - off % sb[ip->dev].blocksize);
-    memmove(dst, bp->data + off % sb[ip->dev].blocksize, m);
-    ip->fs->fsops->brelse(bp);
-  }
-
-  return n;
-}
   
 void iinit() {
   int i = 0;
@@ -469,25 +352,15 @@ void iinit() {
 
 int ext4_init();
 
-// static void print_xsb(struct xv6fs_superblock *xsp) {
-//   printf("xv6fs: magic %x, size %d, nblocks %d, ninodes %d, nlog %d, logstart %d, inodestart %d, bmapstart %d\n",
-//           xsp->magic, xsp->size, xsp->nblocks, xsp->ninodes, xsp->nlog, xsp->logstart, xsp->inodestart, xsp->bmapstart);
-// }
 void fsinit(int dev) {
-  
-  #ifdef __USE_XV6FS
-  rootfs->fs_t->fsops->readsb(dev, &sb[dev]);
-  // TODO: how about other kind of fs?
-  if(rootfs->fs_t->type == VFS_TYPE_XV6FS) {
-    struct xv6fs_superblock *xsp = (struct xv6fs_superblock*)sb[dev].fs_info;
-    if(xsp->magic != FSMAGIC) {
-      panic("xv6fs: bad super block");
-    }
-    initlog(dev,xsp);
-  }
-  #else
   ext4_init();
-  #endif
+}
+
+/* ext4 keeps stat state inside its own inode glue; the generic
+ * implementation is a no-op so the iops table stays complete. */
+void generic_stati(struct inode *ip, struct stat *st)
+{
+  return;
 }
 
 /**
@@ -543,17 +416,6 @@ struct inode* iget(uint dev, uint inum, int (*fill_inode)(struct inode *))
   empty = 0;
   for(ip = &icache.inode[0]; ip < &icache.inode[NINODE]; ip++){
     if(ip->ref > 0 && ip->dev == dev && ip->inum == inum){
-
-      // If the current inode is an mount point
-      if (ip->type == T_MOUNT) {
-        struct inode *rinode = mnt_rtinode(ip);
-        if (rinode == 0) {
-          panic("Invalid Inode on Mount Table");
-        }
-        rinode->ref++;
-        release(&icache.lock);
-        return rinode;
-      }
 
       ip->ref++;
       release(&icache.lock);
@@ -630,85 +492,11 @@ void iput(struct inode *ip) {
 }
 
 
-  struct inode *namei(char *path) {
-    #ifdef __USE_XV6FS
-    char name[DIRSIZ];
-    return namex(path, 0, name);
-    #else
-    return ext4_namei(path);
-    #endif
-  }
+struct inode *namei(char *path) { return ext4_namei(path); }
   
 
   
   
-/* path walking is only used by the xv6fs backend (__USE_XV6FS):
- * the ext4 root resolves names through ext4_namei */
-#ifdef __USE_XV6FS
-  // Copy the next path element from path into name.
-  // Return a pointer to the element following the copied one.
-  // If no name to remove, return 0.
-  static char *skipelem(char *path, char *name) {
-    char *s;
-    int len;
-
-    while (*path == '/')
-      path++;
-    if (*path == 0)
-      return 0;
-    s = path;
-    while (*path != '/' && *path != 0)
-      path++;
-    len = path - s;
-    if (len >= DIRSIZ)
-      memmove(name, s, DIRSIZ);
-    else {
-      memmove(name, s, len);
-      name[len] = 0;
-    }
-    while (*path == '/')
-      path++;
-    return path;
-  }
-
-// Look up and return the inode for a path name.
-// If parent != 0, return the inode for the parent and copy the final
-// path element into name, which must have room for DIRSIZ bytes.
-// Must be called inside a transaction since it calls iput().
-
-static struct inode *namex(char *path, int nameiparent, char *name) {
-  struct inode *ip, *next;
-
-  if (*path == '/')
-    ip = rootfs->fs_t->fsops->getroot(BLOCKMAJOR, ROOTDEV);
-  else
-    ip = idup(myproc()->cwd);
-
-  while ((path = skipelem(path, name)) != 0) {
-    ip->iops->ilock(ip);
-    if (ip->type != T_DIR) {
-      iunlockput(ip);
-      return 0;
-    }
-    if (nameiparent && *path == '\0') {
-      // Stop one level early.
-      ip->iops->iunlock(ip);
-      return ip;
-    }
-    if ((next = ip->iops->dirlookup(ip, name, 0)) == 0) {
-      iunlockput(ip);
-      return 0;
-    }
-    iunlockput(ip);
-    ip = next;
-  }
-  if (nameiparent) {
-    iput(ip); 
-    return 0;
-  }
-  return ip;
-}
-#endif
 
 
 int vfs_mount(struct vfs_filesystem *fs, char *path) {

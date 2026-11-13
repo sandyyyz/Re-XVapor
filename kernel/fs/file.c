@@ -6,7 +6,6 @@
 #include "riscv.h"
 #include "defs.h"
 #include "param.h"
-#include "xv6fs.h"
 #include "spinlock.h"
 #include "sleeplock.h"
 #include "file.h"
@@ -53,7 +52,6 @@ struct file* filealloc(void)
       f->fops = fs->fops;
       f->private_data = 0;
       f->flags = 0;
-      f->omode = 0;
       f->info.fs = fs;
       f->fpos = 0;
       f->istmp = 0;
@@ -73,7 +71,7 @@ filedup(struct file *f)
   if(f->ref < 1){
     printf("filedup: ref count < 1\n");
     printf("filedup: file info: type=%d, flags=%d, omode=%d, fpos= %d ref = %d\n", 
-           f->type, f->flags, f->omode, f->fpos, f->ref);
+           f->type, f->flags, f->fpos, f->ref);
     printf("path %s\n", f->info.path);
     panic("filedup");
   }
@@ -113,7 +111,6 @@ void fileclose(struct file *f, int drop_ofile_cnt)
   ff = *f;
   f->ref = 0;
   f->flags = 0;
-  f->omode = 0;
   f->type = FD_NONE;
   f->fops = 0;
   f->fpos = 0;

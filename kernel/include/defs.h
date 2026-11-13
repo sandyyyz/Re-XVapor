@@ -9,7 +9,6 @@ struct proc;
 struct spinlock;
 struct sleeplock;
 struct stat;
-struct xv6fs_superblock;
 struct tcb;
 struct file;
 struct timespec;
@@ -56,14 +55,9 @@ void            kinit(void);
 void*           kzalloc(void);
 void*           kmalloc(uint size);
 void*           kcalloc(int n, uint size);
-uint64          freemem_pages(void);
 uint64          freemem_bytes(void);
 uint64          totalram_bytes(void);
 // log.c
-void            initlog(int, struct xv6fs_superblock*);
-void            log_write(struct buf*);
-void            begin_op(void);
-void            end_op(void);
 
 // pipe.c
 int             pipealloc(struct file**, struct file**);
@@ -143,7 +137,6 @@ char*           strncpy(char*, const char*, int);
 int strcmp(const char *p, const char *q);
 char * strcpy(char *s, const char *t);
 int substr_cmp(const char *p, const char *q);
-char *strcat(char *dest, const char *src);
 
 // syscall.c
 void            arglong(int, long*);
@@ -185,13 +178,11 @@ int             uvmcopy(pagetable_t, pagetable_t, uint64);
 void            uvmfree(pagetable_t, uint64);
 void            uvmunmap(pagetable_t, uint64, uint64, int);
 void            uvmclear(pagetable_t, uint64);
-void uvmadd(pagetable_t pagetable, uint64 va, int perm);
 pte_t *         walk(pagetable_t, uint64, int);
 uint64          walkaddr(pagetable_t, uint64);
 int             copyout(pagetable_t, uint64, char *, uint64);
 int             copyin(pagetable_t pagetable, char *dst, uint64 srcva, uint64 len);
 int             copyinstr(pagetable_t, char *, uint64, uint64);
-void            vmprint(pagetable_t pgtbl);
 // plic.c
 void            plicinit(void);
 void            plicinithart(void);
@@ -208,7 +199,6 @@ uint64 generic_open(char *path, int flags, int omode);
 
 // number of elements in fixed-size array
 #define NELEM(x) (sizeof(x)/sizeof((x)[0]))
-#define N2ADDR(x) ((void*)(x))
 #define ADDR2N(x) ((uint64)(x))
 
 #endif // __DEFS_H__

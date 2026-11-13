@@ -4,7 +4,6 @@
 #include "stat.h"
 #include "spinlock.h"
 #include "sleeplock.h"
-#include "xv6fs.h"
 #include "file.h"
 #include "user.h"
 #include "fcntl.h"
@@ -25,7 +24,7 @@ char *musl_basic_start_echo_argv[] = {"/musl/busybox", "echo", musl_basic_start_
 char *glibc_basic_start_echo_argv[] = {"/glibc/busybox"," echo", glibc_basic_start_str, NULL};
 char *musl_basic_end_echo_argv[] = {"/musl/busybox", "echo", musl_basic_end_str, NULL};
 char *glibc_basic_end_echo_argv[] = {"/glibc/busybox", "echo", glibc_basic_end_str, NULL};
-char *glibc_basic_test_argv[] = {"/glibc/busybox_unstripped", "sh", "/glibc/basic/run-all.sh", NULL};
+char *glibc_basic_test_argv[] = {"/glibc/busybox", "sh", "/glibc/basic/run-all.sh", NULL};
 char *glibc_busybox_test_argv[] = {"/glibc/busybox", "sh", "/glibc/busybox_testcode.sh", NULL };
 char *musl_basic_test_argv[] = {"/glibc/busybox", "sh", "/musl/basic/run-all.sh", NULL };
 char *musl_busybox_test_argv[] = {"/glibc/busybox", "sh", "/musl/busybox_testcode.sh", NULL };

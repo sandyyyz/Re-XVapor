@@ -98,11 +98,6 @@ struct vfs_filesystem ext4_fs = {
 };
 
 
-void init_ext4_fpool() {
-    memset(&ext4_fpool, 0, sizeof(ext4_fpool));
-    initlock(&ext4_fpool.lock, "ext4_fpool");
-}
-
 /* Read a symlink's target. lwext4's ext4_readlink() feeds the inode
  * through ext4_fread(), which walks the extent tree - but FAST
  * symlinks (target <= 60 bytes) store the target string inline in
@@ -160,11 +155,6 @@ void ext4_shutdown_flush(void) {
     ext4_sb_mark_clean("/");
     ext4_cache_write_back("/", false);
     ext4_journal_stop("/");
-}
-
-void init_ext4_ipool() {
-    memset(&ext4_ipool, 0, sizeof(ext4_ipool));
-    initlock(&ext4_ipool.lock, "ext4_ipool");
 }
 
 int ext4_init()
@@ -225,11 +215,6 @@ int ext4_init()
 
 int init_ext4fs() {
     return register_fs(&ext4_fs);
-}
-
-void ext4_ipool_init() {
-    memset(&ext4_ipool, 0, sizeof(ext4_ipool));
-    initlock(&ext4_ipool.lock, "ext4_ipool");
 }
 
 struct ext4_file *ext4_falloc() {
@@ -331,7 +316,6 @@ struct inode *ext4_namei(char *rel_path) {
         return NULL;
     }
     inode = ifind_fempty(ext4_i);
-    inode->i_ino = ino;
 
     return inode;
 
@@ -653,47 +637,6 @@ int ext4_vstat(char *path, struct kstat *st) {
     }
 
     return r;
-}
-
-int ext4_vfstat(struct file *f, struct kstat *st) {
-    struct ext4_file *file = (struct ext4_file *) f->private_data;
-    if (file == NULL) {
-        panic("can't get file");
-    }
-    struct ext4_inode_ref ref;
-
-    int r = ext4_fs_get_inode_ref(&file->mp->fs, file->inode, &ref);
-    if (r != EOK) {
-        return r;
-    }
-
-    st->st_dev = 0;
-    st->st_ino = ref.index;
-    st->st_mode = ref.inode->mode;
-    st->st_nlink = ref.inode->links_count; /* was size_lo (file size!) */
-    st->st_uid = 0;
-    st->st_gid = 0;
-    /* rdev only carries a device id for char/block special files;
-     * see the vstat comment about the glibc makedev encoding */
-    st->st_rdev = ((st->st_mode & S_IFMT) == S_IFCHR ||
-                   (st->st_mode & S_IFMT) == S_IFBLK)
-                      ? linux_encode_rdev(ext4_inode_get_dev(ref.inode))
-                      : 0;
-    st->st_size = ref.inode->size_lo;
-    /* empty file: blocks_count_lo == 0 must not divide by zero */
-    st->st_blksize = ref.inode->blocks_count_lo
-                         ? (ref.inode->size_lo / ref.inode->blocks_count_lo) : 512;
-    st->st_blocks = (uint64) ref.inode->blocks_count_lo;
-
-    st->st_atime_sec = ext4_inode_get_access_time(ref.inode);
-    st->st_ctime_sec = ext4_inode_get_change_inode_time(ref.inode);
-    st->st_mtime_sec = ext4_inode_get_modif_time(ref.inode);
-
-    /* release the inode reference taken above (it was never returned,
-     * pinning lwext4 inode refs forever) */
-    ext4_fs_put_inode_ref(&ref);
-
-    return EOK;
 }
 
 /**

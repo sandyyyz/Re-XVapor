@@ -67,8 +67,6 @@ void *queue_pop_atomic(queue_t *q, int remove);
  * @attention thinking about one case that: we are traversing the queue and reach the last node when we try to wakeup a thread
  * @attention but just after we reach the end, the sleeping thread is pushed to the end of the queue... 
  */
-#define queue_for_each_entry_safe(pos, tmp, q, member) \
-    list_for_each_entry_safe(pos, tmp, &(q->list), member)// buggy
     
 int get_queue_count(queue_t *q);
 

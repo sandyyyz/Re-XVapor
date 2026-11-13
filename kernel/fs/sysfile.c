@@ -11,7 +11,6 @@
 #include "stat.h"
 #include "spinlock.h"
 #include "proc.h"
-#include "xv6fs.h"
 #include "sleeplock.h"
 #include "file.h"
 #include "fcntl.h"
@@ -839,7 +838,6 @@ sys_dev(void)
     }
 
     f->type = FD_DEVICE;
-    f->off = 0;
     f->major = major;
     set_omode(f, omode);
     myproc()->ofile[fd] = f;
