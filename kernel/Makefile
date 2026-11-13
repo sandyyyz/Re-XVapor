@@ -10,12 +10,15 @@ ASM_SRC := $(shell find $(KERNEL_DIR) -type f -name "*.S")
 
 OBJS := $(patsubst $(KERNEL_DIR)/%.c, $(BUILD_DIR)/%.o, $(SRC))
 OBJS += $(patsubst $(KERNEL_DIR)/%.S, $(BUILD_DIR)/%.o, $(ASM_SRC))
-ENTRY_OBJ := $(BUILD_DIR)/asm/entry.o
+ENTRY_OBJ := $(BUILD_DIR)/arch/riscv/entry.o
 OBJS := $(filter-out $(ENTRY_OBJ), $(OBJS))
 OBJS := $(ENTRY_OBJ) $(OBJS) 
 
 
 CFLAGS += -D__SHOW_UNEXPECTED_UTRAP
+# lwext4 vendor headers (contents kept pristine; resolved via -I),
+# and the ext4 glue layer header
+CFLAGS += -Ifs/lwext4/include -Ifs/ext4
 .PHONY: all clean
 
 LDFLAGS = -z max-page-size=4096

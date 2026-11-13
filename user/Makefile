@@ -3,7 +3,7 @@ INITDIR=$(BUILD_DIR)/init
 INCLUDE_DIR=include
 KERNEL_DIR=../kernel
 U=.
-SUBDIRS=init shell src 
+SUBDIRS=init src
 SUBDIR_PATHS := $(patsubst %, $(BUILD_DIR)/%, $(SUBDIRS))
 UPROGS_BUILD_DIR=$(BUILD_DIR)/uprogs
 ULIB_DIR=lib
@@ -14,7 +14,7 @@ UPROGS = $(patsubst $(BUILD_DIR)/%.o, $(BUILD_DIR)/%.prog,$(OBJ))
 ULIBSRC = $(wildcard *.c) $(foreach dir, $(ULIB_DIR), $(wildcard $(dir)/*.c))
 ULIB = $(patsubst %.c, $(BUILD_DIR)/%.o, $(ULIBSRC))
 ULIB += $(BUILD_DIR)/$(ULIB_DIR)/usys.o
-CFLAGS += -I$(KERNEL_DIR)/include 
+CFLAGS += -I$(KERNEL_DIR)/include -I$(KERNEL_DIR)/fs/lwext4/include 
 OBJCOPY = $(TOOLPREFIX)objcopy
 OBJDUMP = $(TOOLPREFIX)objdump
 # $(info src : $(SRC))
@@ -60,7 +60,7 @@ $(BUILD_DIR)%.o: $(U)%.c
 	$(CC) $(CFLAGS) -I$(KERNEL_DIR)/include -c $< -o $@
 
 $(BUILD_DIR)/initcode.o: $(U)/asm/initcode.S | $(BUILD_DIR)
-	$(CC) $(CFLAGS) -march=rv64g -nostdinc -I./include -I../kernel/include -c $< -o $@
+	$(CC) $(CFLAGS) -march=rv64g -nostdinc -I./include -I../kernel/include -I../kernel/fs/lwext4/include -c $< -o $@
 
 # $(BUILD_DIR)/initcode.out: $(INITDIR)/init.o $(ULIB)
 # 	$(LD) $(LDFLAGS) -N -e main -Ttext 0 -o $@ $< $(ULIB)
