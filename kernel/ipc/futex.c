@@ -163,31 +163,10 @@ int do_futex(uint64 uaddr, int futex_op, uint32 val, __nullable __kernel_space c
         case FUTEX_WAKE:
             ret = futex_wake(uaddr, val);
             break;
-        // case FUTEX_REQUEUE:
-        //     ret = futex_requeue(uaddr, val, uaddr2, val2);
-        //     break;
-        // case FUTEX_CMP_REQUEUE:
-        //     ret = futex_cmp_requeue(uaddr, val, uaddr2, val2, val3);
-        //     break;
-        // case FUTEX_WAKE_OP:
-        //     ret = futex_wake_op(uaddr, val, uaddr2, val2, val3);
-        //     break;
-        // case FUTEX_LOCK_PI:
-        //     ret = futex_lock_pi(uaddr);
-        //     break;
-        // case FUTEX_UNLOCK_PI:
-        //     ret = futex_unlock_pi(uaddr);
-        //     break;
-        // case FUTEX_TRYLOCK_PI:
-        //     ret = futex_trylock_pi(uaddr);
-        //     break;
         default:
             Warn("sys_futex: unknown futex operation %d\n", futex_op);
     }
     if (ret < 0) {
-#ifdef __DEBUG_DO_FUTEX
-        Warn("sys_futex: futex operation %d failed on address %p with value %d\n", futex_op, (void *)uaddr, val);
-#endif
     }
     return ret;
 }
@@ -281,14 +260,8 @@ static int futex_wait(uint64 uaddr, uint32 val, __nullable __kernel_space const 
     if (tmo)
         t->timeout = tmo;
     tcb_q_change_state(t, TCB_SLEEPING);
-#ifdef __DEBUG_FUTEX_WAIT
-    Log("futex_wait: thread %d waiting on futex at address %p with value %d, timeout %d ticks\n", t->tid, (void *) uaddr, val, t->timeout);
-#endif
     release(&futex_hashtable.lock);
     thread_sched();
-#ifdef __DEBUG_FUTEX_WAIT
-    Log("futex_wait: thread %d woke up from futex wait on address %p\n", t->tid, (void *) uaddr);
-#endif
 
     /* Woken: either by futex_wake (already popped from the queue) or by
      * the timeout machinery (still linked in the queue). Remove ourselves
@@ -320,9 +293,6 @@ int futex_wake(uint64 uaddr, int nr_wake) {
     struct tcb *t = NULL;
     struct futex *fp = NULL;
     int ret = 0;
-#ifdef __DEBUG_FUTEX_WAKE
-    Log("futex_wake: waking up at most %d waiters on futex at address %p\n", nr_wake, (void *) uaddr);
-#endif
     while (ret < nr_wake) {
         acquire(&futex_hashtable.lock);
         struct futex_hash_node *fhn = __futex_hash_lookup(&futex_hashtable, (void *) uaddr);

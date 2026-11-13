@@ -99,9 +99,6 @@ void fileclose(struct file *f, int drop_ofile_cnt)
   }
   if(p->ofile_cnt < 0)
     panic("fileclose: ofile_cnt < 0");
-#ifdef __DEBUG_FILE_CLOSE
-  Log("fileclose : f %p ref %d", f, f->ref);
-#endif
   acquire(&ftable.lock);
   if(f->ref < 1)
     panic("fileclose");

@@ -56,9 +56,6 @@ int fdalloc_lteq(struct file *f, int dmd) {
 
 int do_fcntl(struct file *f, int cmd, uint64 arg) {
     int ret = 0;
-#ifdef __DEBUG_DO_FCNTL
-    Log("do_fcntl: f=%p, cmd=%d, arg=%p", f, cmd, arg);
-#endif
     switch (cmd) {
         case F_DUPFD:
             if((ret = fdalloc_lteq(f, arg)) < 0)

@@ -47,9 +47,6 @@ void tcb_init(void) {
         initlock(&t->lock, "tcb_lock"); // init its spinlock
         t->state = TCB_UNUSED;
         t->kstack = KSTACK((int)(t - tcb_pool));
-#ifdef __DEBUG_TCB_INIT
-        Log("thread %d alloc with kstack %p", i + 1, t->kstack);
-#endif
         queue_push_back_atomic(g_tcb_queues[TCB_UNUSED], t);
     }
     // Info("thread table init [ok]\n");
@@ -67,11 +64,6 @@ tcb_t* mythread(void) {
 
 void thread_forkret(void)
 {
-#ifdef __DEBUG_FORKRET
-    // printf_blue("into forkret!\n");
-    Log("thread %d come in forkret!\n", mythread()->tid); 
-
-#endif
 
   static int thread_first = 1;
 
@@ -111,9 +103,6 @@ struct tcb *alloc_thread(thread_callback callback) {
     memset(&t->context, 0, sizeof(t->context));
     t->context.ra = (uint64)callback;
     t->context.sp = t->kstack + KSTACK_PAGE * PGSIZE;
-#ifdef __DEBUG_ALLOCATE_THREAD
-    Warn("thread %d alloc with kstack base %p, kstack top %p", t->tid, t->context.sp, t->kstack);
-#endif
     sig_empty_set(&t->blocked);
     // sig_fill_set(&t->blocked);
     sigpending_init(&t->sig_pending);
@@ -127,9 +116,6 @@ struct tcb *alloc_thread(thread_callback callback) {
     t->timeout = 0; // for futex
     t->wait_chan_entry = NULL;
     
-#ifdef __DEBUG_ALLOCATE_THREAD
-    Log("allocate thread %d\n", t->tid);
-#endif
 no_unused:
     return t;
 }
@@ -150,9 +136,6 @@ void create_thread(struct proc *p, struct tcb *t, char *name, thread_callback ca
 
     proc_join_thread(p, t, name);
 
-#ifdef __DEBUG_CREATE_THREAD
-    Log("create thread %d\n", t->tid);
-#endif
     tcb_q_change_state(t, TCB_RUNNABLE);
     release(&t->lock);
 
@@ -167,9 +150,6 @@ void create_thread(struct proc *p, struct tcb *t, char *name, thread_callback ca
  */
 void free_thread(struct tcb *t) {
 
-#ifdef __DEBUG_FREE_THREAD
-    Log("thread %d free thread %d\n", mythread()->tid, t->tid);
-#endif
     // free & unmap trapframe
     acquire(&t->p->mm.lock);
     /* only unmap a slot this thread actually mapped: a thread whose
@@ -358,9 +338,6 @@ thread_sleep(void *chan, struct spinlock *lk, __nullable const struct timespec *
   // guaranteed that we won't miss any wakeup
   // (wakeup locks p->lock),
   // so it's okay to release lk.
-#ifdef __DEBUG_TSLEEP
-    // Info("noff when enter tsleep: %d\n", mycpu()->noff);
-#endif
   // acquire(&p->lock);  //DOC: sleeplock1
   acquire(&t->lock);
   release(lk);
@@ -372,15 +349,7 @@ thread_sleep(void *chan, struct spinlock *lk, __nullable const struct timespec *
   // p->state = SLEEPING;
   tcb_q_change_state(t, TCB_SLEEPING);
   // sched();
-#ifdef __DEBUG_TSLEEP
-    if(t->timeout)
-        Log("thread %d sleep on chan %p, timeout %d", t->tid, chan, t->timeout);
-#endif
   thread_sched();
-#ifdef __DEBUG_TSLEEP
-    if(t->timeout)
-        Log("thread %d wakeup on chan %p, timeout %d", t->tid, chan, t->timeout);
-#endif
   // Tidy up.
   // p->chan = 0;
   t->chan = 0;
@@ -402,9 +371,6 @@ void thread_wakeup_timeout(uint ticks_now)
              * out on the same tick (the old code broke out of the scan
              * after the first match) or when a tick was skipped. */
             if(t->state == TCB_SLEEPING && t->timeout != 0 && t->timeout <= ticks_now) {
-#ifdef __DEBUG_WAKEUP_TIMEOUT
-                Log("thread_wakeup_timeout: thread %d wakeup on timeout %d", t->tid, t->timeout);
-#endif
                 tcb_q_change_state(t, TCB_RUNNABLE);
                 release(&t->lock);
             } else {
@@ -423,9 +389,6 @@ void thread_wakeup_chan_timeout(void *chan, uint ticks_now)
         if(t != cur_thread) {
             acquire(&t->lock);
             if(t->state == TCB_SLEEPING && t->chan == chan && t->timeout == ticks_now) {
-#ifdef __DEBUG_WAKEUP_CHAN_TIMEOUT
-                Log("thread_wakeup_chan_timeout: thread %d wakeup on chan %p, timeout %d", t->tid, chan, t->timeout);
-#endif
                 tcb_q_change_state(t, TCB_RUNNABLE);
                 t->timeout = 0; // reset timeout
                 release(&t->lock);
@@ -448,43 +411,10 @@ thread_wakeup_chan(void *chan)
 
     struct tcb *t;
     struct tcb *cur_threads = mythread();
-//     acquire(&g_tcb_queues[TCB_SLEEPING]->lock);
-//     queue_for_each_entry_safe(t, tt, g_tcb_queues[TCB_SLEEPING], state_list) {
-// #ifdef __DEBUG_WAKEUP_CHAN
-//         // if(!t) Log("wakeup tid: %d, with state %d", t->tid, t->state);
-// #endif
-//         if(t != cur_threads) {
-// #ifdef __DEBUG_WAKEUP_CHAN
-//             Log("thread_wakeup_chan get thread %d with state = %d", t->tid, t->state);
-// #endif
-//             acquire(&t->lock);
-//             if(t->chan == chan) {
-//                 // tcb_q_change_state(t, TCB_RUNNABLE);
-//                 queue_t *tcb_q_new = g_tcb_queues[TCB_RUNNABLE];
-//                 // queue_t *tcb_q_old = g_tcb_queues[TCB_SLEEPING];
-//                 queue_remove(t, TCB_STATE_QUEUE);
-//                 queue_push_back_atomic(tcb_q_new, t);
-//                 t->chan = 0;
-//                 t->state = TCB_RUNNABLE;
-
-// #ifdef __DEBUG_WAKEUP_CHAN
-//                 Log("thread_wakeup_chan %d at chan %p", t->tid, chan);
-// #endif
-//             }
-
-//             release(&t->lock);
-//         }
-//     }
-//     release(&g_tcb_queues[TCB_SLEEPING]->lock);
-
     for(t = tcb_pool; t < &tcb_pool[NTHREADS]; t++) {
         if(t!= cur_threads) {
             acquire(&t->lock);
             if(t->chan == chan && t->state == TCB_SLEEPING) {
-#ifdef __DEBUG_WAKEUP_CHAN
-                if(chan == &ticks)
-                    Log("thread_wakeup_chan %d at chan %p", t->tid, chan);
-#endif
                 tcb_q_change_state(t, TCB_RUNNABLE);
                 // queue_t *tcb_q_new = g_tcb_queues[TCB_RUNNABLE];
                 // queue_t *tcb_q_old = g_tcb_queues[TCB_SLEEPING];

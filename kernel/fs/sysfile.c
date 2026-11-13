@@ -84,9 +84,6 @@ static int fdalloc_spec(struct file *f, int spec_fd) {
   }
   p->ofile[spec_fd] = f;
   p->ofile_cnt++;
-#ifdef __DEBUG_FDALLOC_SPEC
-  Log("++ofile_cnt %d", p->ofile_cnt);
-#endif
   return spec_fd;
 }
 
@@ -108,7 +105,7 @@ static int get_abpath_from_dirfd(__nullable const char* path, int dirfd, char* a
     if (dirfd < 0 || dirfd >= NOFILE)
       return -1;
     f = p->ofile[dirfd];
-    if (f == NULL || f->info.path == NULL || f->info.path[0] == '\0')
+    if (f == NULL || f->info.path[0] == '\0')
       return -1;
     dirpath = f->info.path;
   }
@@ -145,9 +142,6 @@ uint64 sys_dup3(void) {
   argint(2, &flags);
   if(oldfd < 0 || oldfd >= NOFILE || newfd < 0 || newfd >= NOFILE)
     return -1;
-#ifdef __DEBUG_SYS_DUP3
-  Log("sys_dup3: oldfd=%d, newfd=%d, flags=%d", oldfd, newfd, flags);
-#endif
   if(newfd == oldfd) {
     return -EINVAL;
   }
@@ -190,9 +184,6 @@ uint64 sys_read(void)
   argint(2, &n);
   if(argfd(0, &fd, &f) < 0)
     return -1;
-#ifdef __DEBUG_SYS_READ
-  Log("sys_read: fd=%d, p=%p, n=%d, f->pos %d", fd, p, n, f->fpos);
-#endif
   return fileread(f, 1, p, n, f->fpos);
 }
 
@@ -221,9 +212,6 @@ int generic_readv(struct file *f, uint64 iov, int iovcnt) {
     rcnt += rc;
   }
 
-#ifdef __DEBUG_SYS_READV
-  Log("generic_readv: read %d bytes from fd=%d, f->pos=%d", rcnt, f->fd, f->fpos);
-#endif
 
   if(kvecs)
     kfree(kvecs);
@@ -250,16 +238,10 @@ uint64 sys_readv(void) {
   argint(2, &iovcnt);
   if(argfd(0, &fd, &f) < 0)
     return -1;
-#ifdef __DEBUG_SYS_READV
-  Log("sys_readv: fd=%d, iov=%p, iovcnt=%d, f->pos %d", fd, iov, iovcnt, f->fpos);
-#endif
   if((r = generic_readv(f, iov, iovcnt)) < 0) {
     printf("sys_readv: generic_readv failed\n");
     return -1;
   }
-#ifdef __DEBUG_SYS_READV
-  Log("sys_readv: read %d bytes", r);
-#endif
   return r;
 }
 
@@ -274,9 +256,6 @@ sys_write(void)
   argint(2, &n);
   if(argfd(0, &fd, &f) < 0)
     return -1;
-#ifdef __DEBUG_SYS_WRITE
-  Log("sys_write: fd=%d, p=%p, n=%d, f->pos %d", fd, p, n, f->fpos);
-#endif
   return filewrite(f, 1, p, n, f->fpos);
 }
 
@@ -290,9 +269,6 @@ sys_close(void)
     return -1;
   myproc()->ofile[fd] = 0;
   fileclose(f, 1);
-#ifdef __DEBUG_CLOSE
-  Log("sys_close: fd=%d, f=%p, ref after close %d, f->fpos %d, path %s, f->type %d", fd, f, f->ref, f->fpos, f->info.path, f->type);
-#endif
   return 0;
 }
 
@@ -446,9 +422,6 @@ static int generic_mkdir(char *path, mode_t mode) {
     printf("sys_mkdir: fsops->mkdir failed\n");
     return -1;
   }
-#ifdef __DEBUG_GENERIC_MKDIR
-  Log("sys_mkdir : path %s successfully created", path);
-#endif
   return 0;
 }
 /**
@@ -520,9 +493,6 @@ static uint64 generic_mknod(char *path, mode_t mode, dev_t dev) {
     printf("sys_mknod: fsops->mknod failed\n");
     return -1;
   }
-#ifdef __DEBUG_GENERIC_MKNOD
-  Log("sys_mknod : path %s successfully created, dev %d", path, dev);
-#endif
   return 0;
 }
 /**
@@ -642,9 +612,6 @@ uint64 sys_execve(void){
   }
   argaddr(2, &uenvp);
 
-#ifdef __DEBUG_SYS_EXECVE
-  Log("sys_execve: path = %s, uargv = %p, uenvp = %p", path, uargv, uenvp);
-#endif
   memset(envp, 0, sizeof(envp));
   for(i=0;; i++){
     if(i >= NELEM(envp)){
@@ -953,9 +920,6 @@ uint64 generic_open(char *path, int flags, int omode) {
     // printf("fsops->open failed, path %s\n", path);
     return r;
   }
-  #ifdef __DEBUG_GOPEN
-  Log("generic_open : path %s successfully opened, type = %d", path, f->type);
-  #endif
 
   return fd;
 }
@@ -974,20 +938,10 @@ uint64 sys_openat(void) {
   // printf("[sys_openat] dirfd = %d, path = %s, flags = %d, omode = %d\n", dirfd, path, flags, omode);
   if (get_abpath_from_dirfd(path, dirfd, abs_path) < 0)
     return -1;
-#ifdef __DEBUG_SYS_OPENAT
-  Log("[sys_openat] abs_path = %s, flags = 0x%x, omode = 0x%x", abs_path, flags, omode);
-#endif
   if((r = generic_open(abs_path, flags, omode)) < 0) {
-#ifdef __DEBUG_SYS_OPENAT
-    Warn("[sys_openat] generic_open failed, abs_path = %s, r = %d\n", abs_path, r);
-#endif
     return r;
   }
 
-#ifdef __DEBUG_SYS_OPENAT
-  struct file *f = myproc()->ofile[r];
-  Log("[sys_openat] generic_open success, fd = %d, path = %s, f %p, f->fpos %d, flags %x", r, abs_path, f, f->fpos, flags);
-#endif
   return r;
 }
 
@@ -1051,9 +1005,6 @@ uint64 sys_readlinkat() {
 uint64 generic_fstat(char *path, __kernel_space struct kstat *buf) {
   struct vfs_filesystem *fs = vfs_resolve_fs(path);
   int r = 0;
-  #ifdef __DEBUG_GENERIC_FSTAT
-  Log("[generic_fstat] pathname = %s", path);
-  #endif
   if (fs == NULL) {
       printf("FS type not found\n");
       return EINVAL;
@@ -1066,9 +1017,6 @@ uint64 generic_fstat(char *path, __kernel_space struct kstat *buf) {
       // printf("fsops->fstat failed, r = %d\n", r);
       return r;
   }
-  #ifdef __DEBUG_GENERIC_FSTAT
-  Log("sys_fstat : path %s successfully fstat", path);
-  #endif
   return r;
 }
 /**
@@ -1099,9 +1047,6 @@ uint64 sys_fstatat() {
 
   if (get_abpath_from_dirfd(pathname, dirfd, abs_path) < 0)
     return -1;
-#ifdef __DEBUG_SYS_FSTATAT
-  Log("[sys_fstatat] abs_path = %s", abs_path);
-#endif
   struct kstat kbuf;
   if((r = generic_fstat(abs_path, &kbuf)) != EOK) {
       // printf("[sys_fstatat] generic_fstat failed\n");
@@ -1161,9 +1106,6 @@ uint64 sys_getcwd() {
   int size;
   argaddr(0, &addr);
   argint(1, &size);
-#ifdef __DEBUG_SYS_GETCWD
-  Log("[sys_getcwd] addr : %p, size %d, cinfo.path = %s", addr, size, myproc()->cinfo.path);
-#endif
   if(size < 0 || size > MAXPATH || size < strlen(myproc()->cinfo.path)) {
     return 0;
   }
@@ -1223,9 +1165,6 @@ uint64 sys_fcntl(void) {
   }
   argint(1, &cmd);
   arguint64(2, &arg);
-#ifdef __DEBUG_SYS_FCNTL
-  printf("[sys_fcntl] fd = %d, cmd = %d, arg = %d\n", fd, cmd, arg);
-#endif
   return do_fcntl(f, cmd, arg);
 }
 
@@ -1310,9 +1249,6 @@ int generic_writev(struct file *f, uint64 iov, int iovcnt) {
     struct iovec *kvec = (struct iovec *)kvecs;
     int wc = 0;
     for(int i = 0; i < iovcnt; i++)  {
-#ifdef __DEBUG_GENERIC_WRITEV
-      Log("generic_writev: i = %d, kvec[i].iov_base = %p, kvec[i].iov_len = %d", i, kvec[i].iov_base, kvec[i].iov_len);
-#endif
       if(kvec[i].iov_len <= 0 || kvec[i].iov_base == 0) {
         continue;
       }
@@ -1370,16 +1306,10 @@ uint64 sys_writev(void) {
   argint(2, &iovcnt);
   if(argfd(0, &fd, &f) < 0)
     return -1;
-#ifdef __DEBUG_SYS_WRITEV
-  Log("sys_writev : fd %d, f %p, iov %p, iovcnt %d", fd, f, (void *)iov, iovcnt);
-#endif
   if((r = generic_writev(f, iov, iovcnt)) < 0) {
     printf("sys_writev: generic_writev failed\n");
     return -1;
   }
-#ifdef __DEBUG_SYS_WRITEV
-  Log("sys_writev : f %p successfully writev, r = %d", f, r);
-#endif
   return r;
 }
 
@@ -1406,9 +1336,6 @@ uint64 sys_faccessat(void) {
   argint(3, &flag);
   if (get_abpath_from_dirfd(path, dirfd, abs_path) < 0)
     return -1;
-#ifdef __DEBUG_SYS_FACCESSAT
-  printf("sys_faccessat: abs_path = %s, amode = %d, flag = %d\n", abs_path, amode, flag);
-#endif
   fs = vfs_resolve_fs(abs_path);
   if (fs == NULL) {
     printf("sys_faccessat: vfs_resolve_fs failed\n");
@@ -1422,9 +1349,6 @@ uint64 sys_faccessat(void) {
     // printf("sys_faccessat: fsops->faccessat failed\n");
     return -1;
   }
-#ifdef __DEBUG_SYS_FACCESSAT
-  Log("sys_faccessat: abs_path %s successfully accessed", abs_path);
-#endif
   return 0;
 }
 
@@ -1453,14 +1377,6 @@ int generic_utimensat(int dirfd, __nullable char *pathname, __nullable struct ti
   if (get_abpath_from_dirfd(pathname, dirfd, abs_path) < 0)
     return -1;
   
-#ifdef __DEBUG_GENERIC_UTIMENSAT
-  Log("[generic_utimensat] dirfd = %d, pathname = %s, abs_path = %s, flags = %d", dirfd, pathname ? pathname : "NULL", abs_path, flags);
-  if(file_exist(abs_path)) {
-    Log("[generic_utimensat] file %s exists", abs_path);
-  } else {
-    Log("[generic_utimensat] file %s does not exist", abs_path);
-  } 
-#endif
   // if(!file_exist(abs_path)) {
   //   // printf("generic_utimensat: file %s does not exist\n", abs_path);
   //   // return -1;
@@ -1493,9 +1409,6 @@ int generic_utimensat(int dirfd, __nullable char *pathname, __nullable struct ti
     printf("generic_utimensat: fsops->utimensat failed, r = %d\n", r);
     return r;
   }
-#ifdef __DEBUG_GENERIC_UTIMENSAT
-  Log("generic_utimensat: abs_path %s successfully utimensat", abs_path);
-#endif
   return 0;
 }
 /**
@@ -1630,9 +1543,6 @@ int do_sendfile(struct file *out_f, struct file *in_f, off_t *offset_addr, uint6
     Warn("do_sendfile: kalloc failed");
     goto bad;
   }
-#ifdef __DEBUG_DO_SENDFILE
-  Log("do_sendfile: kbuf = %p, kbuf size = %d, count %d, offset = %d", kbuf, PGSIZE, count, offset);
-#endif
 // in fact, the ext4_fread will check if the count larger than the file size, so the path is used for avoiding reading data larger than PGSIZE to kbuf
   if(count > PGSIZE) {
     nwritten = rw_sharp(out_f, in_f, kbuf, offset, count);
@@ -1659,9 +1569,6 @@ int do_sendfile(struct file *out_f, struct file *in_f, off_t *offset_addr, uint6
   }
 
 finished:
-#ifdef __DEBUG_DO_SENDFILE
-  Log("finished local offset addr %p, offset %d, in_f->fpos = %d", &offset, offset, in_f->fpos);
-#endif
   // offset = in_f->fpos; // update the file position of in_f
   if(offset_addr) {
     if(copyout(myproc()->mm.pagetable, (uint64) offset_addr, (char *)&offset, sizeof(off_t)) < 0) {
@@ -1732,9 +1639,6 @@ uint64 sys_sendfile(void) {
   }
   argaddr(2, (uint64 *)&offset_addr);
   arguint64(3, &count);
-#ifdef __DEBUG_SYS_SENDFILE
-  Log("[sys_sendfile] out_fd = %d, in_fd = %d, offset_addr = %p, count = %d", out_fd, in_fd, (void *)offset_addr, count);
-#endif
 
   if(out_f == NULL || in_f == NULL) {
     Warn("[sys_sendfile] out_f or in_f is NULL\n");
@@ -1779,9 +1683,6 @@ uint64 sys_lseek(void) {
   }
   arglong(1, &offset);
   argint(2, &whence);
-#ifdef __DEBUG_SYS_LSEEK
-  Log("[sys_lseek] fd = %d, offset = %d, whence = %d", fd, offset, whence);
-#endif  
   if(f == NULL) {
     printf("[sys_lseek] f is NULL\n");
     return -1;
@@ -1804,9 +1705,6 @@ uint64 sys_lseek(void) {
     // printf("[sys_lseek] f->fops->lseek failed, r = %d\n", r);
     return r;
   }
-#ifdef __DEBUG_SYS_LSEEK
-  Log("[sys_lseek] f->fops->lseek success, r = %d, f->fpos = %d", r, f->fpos);
-#endif
   return r; // return the new file position
 }
 
@@ -1827,9 +1725,6 @@ uint64 sys_statfs(void) {
     return -1;
   }
   argaddr(1, &ubuf_addr);
-#ifdef __DEBUG_SYS_STATFS
-  Log("[sys_statfs] path = %s, ubuf_addr = %p", path, (void *)ubuf_addr);
-#endif
   fs = vfs_resolve_fs(path);
   if (fs == NULL) {
     printf("[sys_statfs] vfs_resolve_fs failed\n");
@@ -1848,9 +1743,6 @@ uint64 sys_statfs(void) {
     printf("[sys_statfs] copyout failed\n");
     return -1;
   }
-#ifdef __DEBUG_SYS_STATFS
-  Log("[sys_statfs] fsops->statfs success, path = %s, ubuf_addr = %p", path, (void *)ubuf_addr);
-#endif
   return 0; // success
 }
 
@@ -1894,8 +1786,5 @@ uint64 sys_renameat2() {
   }
 
   int r = fs->fsops->rename(oldpath_abs, newpath_abs);
-#ifdef __DEBUG_SYS_RENAMEAT2
-  Log("[sys_renameat2] oldpath_abs = %s, newpath_abs = %s, flags = %p, r = %d", oldpath_abs, newpath_abs, flags, r);
-#endif
   return r;
 }

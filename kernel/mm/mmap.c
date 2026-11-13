@@ -156,9 +156,6 @@ uint64 sys_mmap(void) {
     }
     argint(5, &offset);
 
-#ifdef __DEBUG_SYS_MMAP
-    Log("sys_mmap: addr %p, length %d, prot %d, flags %d, fd %d, offset %d", addr, length, prot, flags, fd, offset);
-#endif
     return do_mmap(addr, length, prot, flags, fd, fp, offset);
 
 
@@ -174,9 +171,6 @@ uint64 sys_munmap(void) {
 
     argaddr(0, &addr);
     argint(1, &len);
-#ifdef __DEBUG_SYS_MUNMAP
-    Log("sys_munmap: addr %p, len %d", addr, len);
-#endif
     return do_munmap(addr, len);
     
 }
@@ -237,9 +231,6 @@ uint64 do_mmap(uint64 addr, uint64 length, uint64 prot, uint64 flags, uint64 fd,
     // recycled. Acceptable for now, but worth a proper allocator later.
     list_add_tail(&vma->vma_list, &p->mm.vma_list);
     release(&p->mm.lock);
-#ifdef __DEBUG_DO_MMAP
-    Log("process %d do mmap: vma_start %p, vma_end %p, fd %d, offset %d\n", p->pid, vma->vm_start, vma->vm_end, vma->fd, vma->offset);
-#endif
     return vma->vm_start;
 }
 /**
@@ -273,9 +264,6 @@ int mmap_writeback_unmapf(struct proc *p, pagetable_t pgtable, struct vma_struct
         // a non-zero base offset)
         filewrite(fp, 1, va, PGSIZE, vma->offset + (va - vma->vm_start));
         }
-#ifdef __DEBUG_MMAP_WRITEBACK
-        Log("mmap_writeback_unmapf: va %p, pte %p, pa %p\n", va, *pte, PTE2PA(*pte));
-#endif
         uvmunmap(pgtable, va, 1, 1);
     }
     acquire(&p->mm.lock);
@@ -393,9 +381,6 @@ notbymmap:
     else
         perm = PTE_R;       /* heap/stack: supervisor-only leaf */
 
-#ifdef __DEBUG_DO_MPROTECT
-    Log("do_mprotect: addr %p, size %d, prot %p, perm %p, pgnum %d", addr, size, prot, perm, pgnum);
-#endif
     for(int i = 0; i < pgnum; i++) {
         /* a bad address from user space must not take down the kernel
          * (this used to panic with "out of maxva or not user page") */
@@ -423,8 +408,5 @@ uint64 sys_mprotect(void) {
     argaddr(0, &addr);
     argint(1, &size);
     argint(2, &prot);
-#ifdef __DEBUG_SYS_MPROTECT
-    Log("sys_mprotect: addr %p, size %d, prot %d", addr, size, prot);
-#endif
     return do_mprotect(addr, size, prot);
 }

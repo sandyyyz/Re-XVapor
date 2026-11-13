@@ -85,27 +85,6 @@ struct dirent {
     char name[DIRSIZ];
 };
   
-// struct inode {
-//     struct inode_ops *iops; // Inode operations
-//     void *private_data; // Private data for the inode, may point to a filesystem-specific structure like inode
-//     int ref; // Reference count for the inode
-//     int mode; // Mode of the inode (e.g., file, directory)
-//     int flags; // Flags for the inode (e.g., dirty, locked)
-//     off_t size; // Size of the inode
-//     struct sleeplock lock; // Lock for the inode
-// };
-
-// struct file {
-//     enum { FD_NONE, FD_PIPE, FD_INODE, FD_DEVICE } type; // Type of file
-//     struct pipe *pipe; // Pointer to the pipe structure (if applicable)
-//     struct inode *ip; // Pointer to the inode structure
-//     struct file_ops *fops; // File operations
-//     int ref; // Reference count for the file
-//     int flags; // Flags for the file (e.g., read, write)
-//     off_t offset; // Current offset in the file
-//     short major; // Major device number
-// };
-
 struct inode_ops {
     struct inode*       (*dirlookup)(struct inode *dp, char *name, uint *off);
     void                (*iupdate)(struct inode *ip);

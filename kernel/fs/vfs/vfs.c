@@ -277,7 +277,10 @@ struct vfs_filesystem * vfs_resolve_fs(const char* path) {
  * @param absolute_path pointer to the buffer to store the absolute path
  * @attention If path is NULL, it will return the current working directory.
  */
+#ifdef __USE_XV6FS
 static struct inode* namex(char *path, int nameiparent, char *name);
+static char *skipelem(char *path, char *name);
+#endif
 
 int get_absolute_path(const char *path, const char *cwd, char *absolute_path, size_t dstsz) {
     size_t n = 0;
@@ -639,89 +642,16 @@ void iput(struct inode *ip) {
 
   
   
-// Look up and return the inode for a path name.
-// If parent != 0, return the inode for the parent and copy the final
-// path element into name, which must have room for DIRSIZ bytes.
-// Must be called inside a transaction since it calls iput().
-// static struct inode*
-// namex(char *path, int nameiparent, char *name)
-// {
-//   struct inode *ip, *next, *ir;
-
-//   if(*path == '/')
-//     ip = rootfs->fs_t->fsops->getroot(BLOCKMAJOR, ROOTDEV);
-//   else
-//     ip = idup(myproc()->cwd);
-
-//   while((path = skipelem(path, name)) != 0){
-//     ip->iops->ilock(ip);
-//     if(ip->type != T_DIR){
-//       iunlockput(ip);
-//       return 0;
-//     }
-//     if(nameiparent && *path == '\0'){
-//       // Stop one level early.
-//       ip->iops->iunlock(ip);
-//       return ip;
-//     }
-
-//     component_search:
-//     if((next = ip->iops->dirlookup(ip, name, 0)) == 0){
-//       iunlockput(ip);
-//       return 0;
-//     }
-
-//     ir = next->fs->fsops->getroot(BLOCKMAJOR, next->dev);
-
-//     if (next->inum == ir->inum  && is_rtinode(ip) && (strncmp(name, "..", 2) == 0)) {
-//       struct inode *mntinode = mnt_inode(ip);
-//       iunlockput(ip);
-//       ip = mntinode;
-//       ip->iops->ilock(ip);
-//       ip->ref++;
-//       goto component_search;
-//     }
-
-//     iunlockput(ip);
-//     ip = next;
-//   }
-//   if(nameiparent){
-//     iput(ip);
-//     return 0;
-//   }
-
-//   #ifdef __DEBUG_NAMEX
-//   struct xv6fs_inode *xip = ip->i_private;
-//   Log("ip->dev = %d", ip->dev);
-//   Log("ip->inum = %d", ip->inum);
-//   Log("xip->type = %d", xip->type);
-//   Log("xip->size = %d", xip->size);
-//   Log("xip->nlink = %d", xip->nlink);
-//   Log("xip->major = %d", xip->major);
-//   Log("xip->minor = %d", xip->minor);
-//   Log("xip->addrs[0] = %d", xip->addrs[0]);
-// #endif  
-//   return ip;
-// }
-
-  // Paths
-  
+/* path walking is only used by the xv6fs backend (__USE_XV6FS):
+ * the ext4 root resolves names through ext4_namei */
+#ifdef __USE_XV6FS
   // Copy the next path element from path into name.
   // Return a pointer to the element following the copied one.
-  // The returned path has no leading slashes,
-  // so the caller can check *path=='\0' to see if the name is the last one.
   // If no name to remove, return 0.
-  //
-  // Examples:
-  //   skipelem("a/bb/c", name) = "bb/c", setting name = "a"
-  //   skipelem("///a//bb", name) = "bb", setting name = "a"
-  //   skipelem("a", name) = "", setting name = "a"
-  //   skipelem("", name) = skipelem("////", name) = 0
-  //
   static char *skipelem(char *path, char *name) {
     char *s;
     int len;
-  
+
     while (*path == '/')
       path++;
     if (*path == 0)
@@ -740,9 +670,7 @@ void iput(struct inode *ip) {
       path++;
     return path;
   }
-  struct inode *nameiparent(char *path, char *name) {
-    return namex(path, 1, name);
-  }
+
 // Look up and return the inode for a path name.
 // If parent != 0, return the inode for the parent and copy the final
 // path element into name, which must have room for DIRSIZ bytes.
@@ -778,18 +706,9 @@ static struct inode *namex(char *path, int nameiparent, char *name) {
     iput(ip); 
     return 0;
   }
-  #ifdef __DEBUG_NAMEX
-  Log("ip->type = %d", ip->type);
-  Log("ip->inum = %d", ip->inum);
-  Log("ip->size = %d", ip->size);
-  Log("ip->dev = %d", ip->dev);
-  Log("ip->nlink = %d", ip->nlink);
-  Log("ip->major = %d", ip->major);
-  Log("ip->minor = %d", ip->minor);
-  Log("ip->addrs[0] = %d", ip->addrs[0]);
-#endif  
   return ip;
 }
+#endif
 
 
 int vfs_mount(struct vfs_filesystem *fs, char *path) {

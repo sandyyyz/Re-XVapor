@@ -179,8 +179,9 @@ kmalloc_is_slab_size(uint size)
 
 /* Boot-time self test for the slab caches: allocate / pattern /
  * free / re-allocate across every size class and verify the
- * zeroing contract. The double-free and bad-magic panics are
- * exercised only by code review (they are unrecoverable). */
+ * zeroing contract. Runs on every boot; silent unless it fails.
+ * The double-free and bad-magic panics are exercised only by
+ * code review (they are unrecoverable). */
 static void
 slab_selftest(void)
 {
@@ -213,7 +214,6 @@ slab_selftest(void)
       panic("slab selftest: page path broken");
     kfree(pg);
   }
-  printf("slab selftest: OK\n");
 }
 
 void kinit() {
