@@ -19,9 +19,8 @@ extern void _entry();
 // start() jumps here in supervisor mode on all CPUs.
 
 static void initfss() {
-  init_vfssw();   // init vfs switch list
   init_vfs_mtable(); // init vfs mount table
-  
+
   if(init_ext4fs() < 0) {
     panic("ext4fs_init failed");
   }

@@ -17,12 +17,6 @@
 
 
 
-struct {
-    struct spinlock lock;
-    struct list_head fs_list;
-  } vfssw;
-  
-
 struct vfs_filesystem *vfs_fs[VFS_MAXFS];
 
 struct {
@@ -43,7 +37,7 @@ void init_vfs_mtable() {
 void
 install_rootfs(void)
 {
-  struct vfs_filesystem *fst = getfs(ROOTFSTYPE);
+  struct vfs_filesystem *fst = vfs_getfs_bytype(VFS_TYPE_EXT4);
   if (fst == 0) {
     panic("The root fs type is not supported");
   }
@@ -58,34 +52,6 @@ install_rootfs(void)
 }
 
 
-void
-init_vfssw(void)
-{
-  initlock(&vfssw.lock, "vfssw");
-  INIT_LIST_HEAD(&(vfssw.fs_list));
-}
-
-int
-register_fs(struct vfs_filesystem *fs)
-{
-  acquire(&vfssw.lock);
-  list_add(&(fs->fs_list), &(vfssw.fs_list));
-  release(&vfssw.lock);
-
-  return 0;
-}
-
-struct vfs_filesystem* getfs(const char *fs_name)
-{
-  struct vfs_filesystem *fs;
-
-  list_for_each_entry(fs, &(vfssw.fs_list), fs_list) {
-    if (strcmp(fs_name, fs->name) == 0) {
-      return fs;
-    }
-  }
-  return 0;
-}
 /**
  * @brief get fs by type
  * 

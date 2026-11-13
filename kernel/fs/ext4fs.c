@@ -76,11 +76,9 @@ struct fs_ops ext4_fs_ops = {
 };
 
 struct vfs_filesystem ext4_fs = {
-    .name = "ext4",
     .type = VFS_TYPE_EXT4,
     .fops = &ext4_file_ops,
     .fsops = &ext4_fs_ops,
-    .path = "/",
 };
 
 
@@ -200,7 +198,7 @@ int ext4_init()
 }
 
 int init_ext4fs() {
-    return register_fs(&ext4_fs);
+    return addfs(&ext4_fs);
 }
 
 struct ext4_file *ext4_falloc() {
@@ -926,7 +924,9 @@ int ext4_vstatfs(struct vfs_filesystem *fs, struct statfs *buf) {
     struct ext4_sblock *sb = NULL;
     int err = EOK;
 
-    err = ext4_get_sblock(fs->path, &sb);
+    /* the root fs is mounted on "/" - vfs_mount_table is the mount
+     * point source of truth */
+    err = ext4_get_sblock("/", &sb);
     if (err != EOK) {
         return err;
     }

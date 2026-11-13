@@ -22,7 +22,6 @@
 
 struct cwdinfo {
     char path[MAXPATH]; // current working directory
-    struct vfs_filesystem *fs;
 };
 
 
@@ -43,16 +42,10 @@ struct mount_point {
     vfs_type_t type; // Filesystem type
 };
 
-struct  vfs_filesystem {
-    int dev; // Device number
-    char *name; // Filesystem name
+struct vfs_filesystem {
     vfs_type_t type; // Filesystem type
-
     struct file_ops *fops; // File operations
     struct fs_ops *fsops; // Filesystem operations
-
-    struct list_head fs_list; // List of mounted filesystems
-    char path[MAXPATH]; // Mount point path
 };
 
   
@@ -93,8 +86,6 @@ struct fs_ops {
 struct vfs_filesystem *vfs_getfs_bytype(vfs_type_t type);
 struct vfs_filesystem * vfs_resolve_fs(const char* path);
 
-struct vfs_filesystem* getfs(const char *fs_name);
-int register_fs(struct vfs_filesystem *fs);
 void fsinit(int dev);
 void install_rootfs(void);
 void init_vfssw(void);

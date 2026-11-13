@@ -25,7 +25,6 @@
 #define NPROCID     (1 << 16) // maximum number of process IDs
 #define NPROC_GROUP  64 // maximum number of process groups
 
-#define ROOTFSTYPE  "ext4"
 #define NTHREADS_PER_PROC 4
 /* NTHREADS is deliberately decoupled from NPROC: it sizes both the
  * tcb pool and the KSTACK() slot reservation below TRAMPOLINE

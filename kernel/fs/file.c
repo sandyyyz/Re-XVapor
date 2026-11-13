@@ -40,8 +40,7 @@ struct file* filealloc(void)
   for(f = ftable.file; f < ftable.file + NFILE; f++){
     if(f->ref == 0){
 
-      // TODO: maybe change to dynamicly get fs 
-      fs = getfs("ext4");
+      fs = vfs_getfs_bytype(VFS_TYPE_EXT4);
 
       if(!fs) {
         release(&ftable.lock);
