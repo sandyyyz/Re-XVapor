@@ -98,7 +98,21 @@ uint64 sys_sigreturn() {
     struct tcb *t = mythread();
     struct rt_sigframe *rtf = (struct rt_sigframe *)t->trapframe->sp;
 
-    signal_frame_restore(t, rtf);
+    if (signal_frame_restore(t, rtf) != 0) {
+        /* the sigframe lives at a user-controlled sp: if it does not
+         * validate the thread context is untrustworthy -- kill the
+         * thread group instead of returning through a garbage or
+         * half-restored trapframe (and without clearing the pending
+         * mask, which assumes a successful restore) */
+        struct proc *p = myproc();
+        struct tcb *it;
+        printf("sigreturn: pid %d bad sigframe at %p\n", p->pid, rtf);
+        list_for_each_entry(it, &p->tg.threads, threads) {
+            thread_setkilled(it);
+        }
+        proc_setkilled(p);
+        thread_exit(-1);
+    }
     sig_del_set_mask(t->sig_pending.signal, sig_gen_mask(t->sig_processing));
 
     return t->trapframe->a0; 

@@ -106,6 +106,12 @@ static int blockdev_bread(struct ext4_blockdev *bdev, void *buf, uint64_t blk_id
 
 		for (uint32_t i = 0; i < n; i++) {
 			bs[i] = bget(ROOTDEV, blk_id + i);
+			if (bs[i] == 0) {
+				/* buffer pool exhausted: unwind what we hold */
+				while (i > 0)
+					brelse(bs[--i]);
+				return EIO;
+			}
 			if (bs[i]->valid)
 				all_miss = false;
 		}
@@ -168,6 +174,11 @@ static int blockdev_bwrite(struct ext4_blockdev *bdev, const void *buf,
 
 		for (uint32_t i = 0; i < n; i++) {
 			bs[i] = bget(ROOTDEV, blk_id + i);
+			if (bs[i] == 0) {
+				while (i > 0)
+					brelse(bs[--i]);
+				return EIO;
+			}
 			memmove(bs[i]->data, (void*)(bp + i * BSIZE), BSIZE);
 		}
 

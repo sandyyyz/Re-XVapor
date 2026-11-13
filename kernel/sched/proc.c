@@ -658,8 +658,9 @@ int do_clone(int flags, uint64 stack, uint64 ptid, uint64 tls, uint64 ctid)
     printf("CLONE_THREAD\n");
 #endif
     if((t = alloc_thread(thread_forkret)) == 0)
-      return -1;
-    if(proc_join_thread(p, t, NULL) < 0) {
+      return -EAGAIN; /* tcb pool exhausted */
+    int jret = proc_join_thread(p, t, NULL);
+    if(jret < 0) {
       /* unlink from the group and drop the count proc_join_thread
        * took, then free (free_thread returns with t->lock held, and
        * the lock must be released afterwards) */
@@ -669,12 +670,12 @@ int do_clone(int flags, uint64 stack, uint64 ptid, uint64 tls, uint64 ctid)
       atomic_fetch_dec(&p->tg.thread_cnt);
       free_thread(t);
       release(&t->lock);
-      return -1;
+      return jret; /* -EAGAIN (thread limit) or -ENOMEM */
     }
   } else {
     // allocate a process
     if((np = create_proc()) == 0) {
-      return -1;
+      return -EAGAIN; /* proc table or pid space exhausted */
     }
     t = np->tg.group_leader;
     acquire(&t->lock);

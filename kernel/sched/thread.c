@@ -170,12 +170,13 @@ void free_thread(struct tcb *t) {
 #ifdef __DEBUG_FREE_THREAD
     Log("thread %d free thread %d\n", mythread()->tid, t->tid);
 #endif
-    // free & unmap tramframe
+    // free & unmap trapframe
     acquire(&t->p->mm.lock);
+    /* only unmap a slot this thread actually mapped: a thread whose
+     * join failed (thread-limit EAGAIN leaves tidx == MAX_THREAD and
+     * no trapframe) has nothing mapped, and uvmunmap would panic */
     if (t->trapframe)
         uvmunmap(t->p->mm.pagetable, THREAD_TRAPFRAME(t->tidx), 1, 1);
-    else
-        uvmunmap(t->p->mm.pagetable, THREAD_TRAPFRAME(t->tidx), 1, 0);
     release(&t->p->mm.lock);
 
 
@@ -223,12 +224,24 @@ int proc_join_thread(struct proc *p, struct tcb *t, char *name) {
     }
     list_add_tail(&t->threads, &p->tg.threads);
     tg->tgid = p->pid;
-    t->tidx = tg->thread_idx++;
     t->p = p;
     release(&tg->lock);
 
     acquire(&t->p->mm.lock);
-    // Log("thread idx is %d, within group %d", t->tidx, p->pid);
+    /* pick a free trapframe slot in [0, MAX_THREAD): thread exit
+     * unmaps its trapframe, so slots are reusable. tidx used to be a
+     * monotonic counter that ran past the window on the
+     * (NTHREADS_PER_PROC+1)-th thread EVER created (even after
+     * earlier ones exited), silently overlapping the mmap window. */
+    for (t->tidx = 0; t->tidx < MAX_THREAD; t->tidx++) {
+        pte_t *pte = walk(p->mm.pagetable, THREAD_TRAPFRAME(t->tidx), 0);
+        if (pte == 0 || (*pte & PTE_V) == 0)
+            break;
+    }
+    if (t->tidx == MAX_THREAD) {
+        release(&t->p->mm.lock);
+        return -EAGAIN; /* NTHREADS_PER_PROC threads already alive */
+    }
     if ((t->trapframe = uvm_thread_trapframe(p->mm.pagetable, t->tidx)) == 0) {   
         release(&t->p->mm.lock);
         return -1;

@@ -632,6 +632,7 @@ uint64 sys_execve(void){
 // where path is stored in a0, argv in a1 and envp in a2
   char path[MAXPATH], *argv[MAXARG], *envp[MAXENV];
   int i;
+  int retbad = -EFAULT; /* set to -E2BIG when argv/env overflows */
   uint64 uargv, uarg, uenvp, uenv = 0;
 
   // copy path and argv from user space to kernel space
@@ -647,6 +648,7 @@ uint64 sys_execve(void){
   memset(envp, 0, sizeof(envp));
   for(i=0;; i++){
     if(i >= NELEM(envp)){
+      retbad = -E2BIG;
       goto badenv;
     }
     if(uenvp) {
@@ -670,6 +672,7 @@ uint64 sys_execve(void){
 
   for(i=0;; i++){
     if(i >= NELEM(argv)){
+      retbad = -E2BIG;
       goto bad;
     }
     if(fetchaddr(uargv+sizeof(uint64)*i, (uint64*)&uarg) < 0){
@@ -703,11 +706,11 @@ return ret;
 bad:
 for(i = 0; i < NELEM(argv) && argv[i] != 0; i++)
   kfree(argv[i]);
-return -1;
+return retbad;
 badenv:
 for(i = 0; i < NELEM(envp) && envp[i] != 0; i++)
   kfree(envp[i]);
-return -1;
+return retbad;
 }
 
 uint64
@@ -860,11 +863,12 @@ sys_dev(void)
     if (major < 0 || major >= NDEV)
         return -1;
 
-    if ((f = filealloc()) == NULL || (fd = fdalloc(f)) < 0)
+    if ((f = filealloc()) == NULL)
+        return -ENFILE; /* system file table full */
+    if ((fd = fdalloc(f)) < 0)
     {
-        if (f)
-            fileclose(f, 0);
-        return -1;
+        fileclose(f, 0);
+        return fd;
     }
 
     f->type = FD_DEVICE;
@@ -913,7 +917,7 @@ uint64 generic_open(char *path, int flags, int omode) {
   int fd;
   int r = -1;
   if((f = filealloc()) == NULL) {
-    return -1;
+    return -ENFILE; /* system file table full */
   }
   if((fd = fdalloc(f)) < 0) {
     fileclose(f, 0);

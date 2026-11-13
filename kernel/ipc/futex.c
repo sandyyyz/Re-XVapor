@@ -138,23 +138,29 @@ static void futex_put(struct futex *fp, uint64 uaddr) {
  * @return if the futex operation is a wait operation, need a timeout
  */
 int futex_need_timeout(int futex_op) {
+    futex_op &= FUTEX_CMD_MASK;
     return (futex_op == FUTEX_WAIT || futex_op == FUTEX_WAIT_BITSET ||
             futex_op == FUTEX_WAIT_REQUEUE_PI || futex_op == FUTEX_LOCK_PI ||
-            futex_op == FUTEX_LOCK_PI2 || futex_op == FUTEX_WAIT_PRIVATE);
+            futex_op == FUTEX_LOCK_PI2);
 }
 
 int do_futex(uint64 uaddr, int futex_op, uint32 val, __nullable __kernel_space const struct timespec *timeout, uint32 val2, uint64 uaddr2, uint32 val3) {
     int ret = -1;
 
-    switch(futex_op) {
+    /* normalize the flag bits away (FUTEX_PRIVATE_FLAG selects the
+     * same code path here -- no shared-across-processes tables are
+     * kept apart; FUTEX_CLOCK_REALTIME only changes the clock the
+     * absolute timeout refers to, and untimed callers pass NULL) so
+     * glibc's FUTEX_WAIT_BITSET|FUTEX_CLOCK_REALTIME|PRIVATE join
+     * path (pthread_join) is handled instead of failing with an
+     * unknown-op error that makes glibc abort */
+    switch(futex_op & ~(FUTEX_PRIVATE_FLAG | FUTEX_CLOCK_REALTIME)) {
         case FUTEX_WAIT:
-        case FUTEX_WAIT_PRIVATE:
-        // case FUTEX_WAIT_BITSET:
         // case FUTEX_WAIT_REQUEUE_PI:
+        case FUTEX_WAIT_BITSET:
             ret = futex_wait(uaddr, val, timeout);
             break;
         case FUTEX_WAKE:
-        case FUTEX_WAKE_PRIVATE:
             ret = futex_wake(uaddr, val);
             break;
         // case FUTEX_REQUEUE:
@@ -226,10 +232,13 @@ static int futex_wait(uint64 uaddr, uint32 val, __nullable __kernel_space const 
         return -1;
     }
     if (uval != val) {
-        /* the value has changed, no need to wait */
+        /* the value has changed, no need to wait. Returning 0 here
+         * broke futex loops (they retry on EAGAIN/EWOULDBLOCK --
+         * same value on Linux -- but a bogus success makes them
+         * proceed as if the value matched) */
         release(&futex_hashtable.lock);
         release(&t->lock);
-        return 0;
+        return -EAGAIN; /* EWOULDBLOCK */
     }
 
     struct futex_hash_node *fhn = __futex_hash_lookup(&futex_hashtable, (void *) uaddr);

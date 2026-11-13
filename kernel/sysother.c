@@ -185,7 +185,10 @@ uint64 sys_ppoll() {
     argaddr(1, &nfds);
     argaddr(2, &timeout_ts_addr);
     argaddr(3, &sigmask_addr);
-    return nfds;
+    /* not implemented: reporting every fd "ready" (the old `return
+     * nfds`) made callers spin on unready descriptors. Fail honestly
+     * so libc can fall back (or the caller can bail) */
+    return -ENOSYS;
 }
 
 
