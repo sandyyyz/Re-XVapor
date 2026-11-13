@@ -1,6 +1,5 @@
 KERNEL_DIR=kernel
 USER_DIR := user
-MKFS_DIR=mkfs
 BUILD_DIR=build
 UPROGS_LIST = $(BUILD_DIR)/user/uprogs-list.mk
 UTEST_DIR = user/test
@@ -91,22 +90,13 @@ clean:
 	$(MAKE) -C $(KERNEL_DIR) clean
 	$(MAKE) -C $(USER_DIR) clean
 	@if [ -d $(BUILD_DIR) ]; then rm -r $(BUILD_DIR); fi
-	@if [ -f mkfs/mkfs ]; then rm mkfs/mkfs; fi
 
-mkfs/mkfs: mkfs/mkfs.c $(KERNEL_DIR)/include/xv6fs.h $(KERNEL_DIR)/include/param.h 
-	gcc -Werror -Wall -fno-freestanding -o mkfs/mkfs mkfs/mkfs.c
-
-# $(USER_BUILD_DIR)/uprogs-list.mk:
-# 	$(MAKE) -C $(USER_DIR) uprogs-list.mk
 
 fs.img: $(UPROGS_TEST) $(UEXTRA) $(UPROGS) README  
 	$(MAKE) -C $(USER_DIR) all
 	@mkdir -p build/fs
 
 -include $(BUILD_DIR)/user/uprogs-list.mk
-
-# mk_uplist: $(UPROGS) $(UPROGS_TEST)
-# 	$(MAKE) -C $(USER_DIR) uprogs-list.mk
 
 # try to generate a unique GDB port
 GDBPORT = $(shell expr `id -u` % 5000 + 25000)
