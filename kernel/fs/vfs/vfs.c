@@ -7,7 +7,6 @@
 #include "proc.h"
 #include "stat.h"
 #include "list.h"
-#include "device.h"
 #include "ext4_errno.h"
 #include "blockdev.h"
 #include "ext4fs.h"
@@ -29,7 +28,6 @@ struct {
   
 struct vfs *rootfs; // It is the golbal pointer to root fs entry
 
-struct icache_t icache;
 struct {
     struct spinlock lock;
     struct list_head fs_list;
@@ -319,180 +317,12 @@ int get_absolute_path(const char *path, const char *cwd, char *absolute_path, si
     return 0;
 }
 
-// Common idiom: unlock, then put.
-void iunlockput(struct inode *ip)
-{
-  ip->iops->iunlock(ip);
-  iput(ip);
-}
-
-void generic_iunlock(struct inode *ip)
-{
-  if(ip == 0 || !holdingsleep(&ip->lock) || ip->ref < 1)
-    panic("iunlock");
-
-  releasesleep(&ip->lock);
-}
-
-
-
-
-
-
-  
-void iinit() {
-  int i = 0;
-
-  initlock(&icache.lock, "icache");
-  for (i = 0; i < NINODE; i++) {
-    initsleeplock(&icache.inode[i].lock, "inode");
-  }
-}
-
-
 int ext4_init();
 
 void fsinit(int dev) {
   ext4_init();
 }
 
-/* ext4 keeps stat state inside its own inode glue; the generic
- * implementation is a no-op so the iops table stays complete. */
-void generic_stati(struct inode *ip, struct stat *st)
-{
-  return;
-}
-
-/**
- * @brief find the inode with the given private data, and fill a potential empty inode 
- * 
- * @param pdata i_private
- * @return struct inode* 
- */
-struct inode *ifind_fempty(void *pdata) {
-  struct inode *ip = NULL;
-  struct inode *empty = NULL;
-  struct vfs_filesystem *fs = NULL;
-  acquire(&icache.lock);
-  for(ip = &icache.inode[0]; ip < &icache.inode[NINODE]; ip++) {
-    if (ip->ref > 0 && ip->i_private == pdata) {
-      ip->ref++;
-      release(&icache.lock);
-      return ip;
-    }
-    if(empty == 0 && ip->ref == 0) { // Remember empty slot.
-      empty = ip;
-    }
-  }
-  if(empty == 0){
-    panic("ifind_wempty: no inodes");
-  }
-
-    fs = get_vfs_entry(BLOCKMAJOR, ROOTDEV)->fs_t;
-
-    ip = empty;
-    ip->dev = ROOTDEV;
-    ip->inum = 999999; // TODO
-    ip->ref = 1;
-    ip->valid = 0;
-    ip->fs = fs;
-    ip->iops = fs->iops;
-    ip->i_private = pdata;
-    release(&icache.lock);
-    return ip;
-
-}
-// Find the inode with number inum on device dev
-// and return the in-memory copy. Does not lock
-// the inode and does not read it from disk.
-struct inode* iget(uint dev, uint inum, int (*fill_inode)(struct inode *))
-{
-  struct inode *ip, *empty;
-  struct vfs_filesystem *fs;
-
-  acquire(&icache.lock);
-
-  // Is the inode already cached?
-  empty = 0;
-  for(ip = &icache.inode[0]; ip < &icache.inode[NINODE]; ip++){
-    if(ip->ref > 0 && ip->dev == dev && ip->inum == inum){
-
-      ip->ref++;
-      release(&icache.lock);
-      return ip;
-    }
-    if(empty == 0 && ip->ref == 0)    // Remember empty slot.
-      empty = ip;
-  }
-
-  // Recycle an inode cache entry.
-  if(empty == 0)
-    panic("iget: no inodes");
-
-  fs = get_vfs_entry(BLOCKMAJOR, dev)->fs_t;
-
-  ip = empty;
-  ip->dev = dev;
-  ip->inum = inum;
-  ip->ref = 1;
-  ip->valid = 0;
-  ip->fs = fs;
-  ip->iops = fs->iops;
-
-  release(&icache.lock);
-
-  if (!fill_inode(ip)) {
-    panic("Error on fill inode");
-  }
-
-  return ip;
-}
-  // Increment reference count for ip.
-  // Returns ip to enable ip = idup(ip1) idiom.
-  struct inode *idup(struct inode *ip) {
-    acquire(&icache.lock);
-    ip->ref++;
-    release(&icache.lock);
-    return ip;
-  }
-  
-  
-// Drop a reference to an in-memory inode.
-// If that was the last reference, the inode table entry can
-// be recycled.
-// If that was the last reference and the inode has no links
-// to it, free the inode (and its content) on disk.
-// All calls to iput() must be inside a transaction in
-// case it has to free the inode.
-void iput(struct inode *ip) {
-  acquire(&icache.lock);
-
-  if (ip->ref == 1 && ip->valid && ip->nlink == 0) {
-    // inode has no links and no other references: truncate and free.
-
-    // ip->ref == 1 means no other process can have ip locked,
-    // so this acquiresleep() won't block (or deadlock).
-    acquiresleep(&ip->lock);
-
-    release(&icache.lock);
-
-    ip->iops->itrunc(ip);
-    ip->type = 0;
-    ip->iops->iupdate(ip);
-    ip->valid = 0;
-    releasesleep(&ip->lock);
-    acquire(&icache.lock);
-  }
-
-  ip->ref--;
-  if (ip->ref == 0 ) {
-    ip->iops->cleanup(ip);
-  }
-  release(&icache.lock);
-}
-
-
-struct inode *namei(char *path) { return ext4_namei(path); }
   
 
   

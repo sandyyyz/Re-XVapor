@@ -19,7 +19,6 @@
 #include "riscv.h"
 #include "ext4_super.h"
 
-void ext4_ilock(struct inode *ip);
 int ext4_vfopen(struct file *fp, const char *path, int flags);
 int ext4_vmknod(const char *pathname, mode_t mode, dev_t dev);
 int ext4_vcleansf(struct file *fp);
@@ -52,17 +51,6 @@ struct {
     spinlock_t lock;
 } ext4_fpool;
 
-struct {
-    struct ext4_minode ipool[NINODE];
-    spinlock_t lock;
-} ext4_ipool;
-
-struct inode_ops ext4_inode_ops = {
-    .ilock = ext4_ilock,
-    .iunlock = generic_iunlock,
-    .stati = generic_stati,
-};
-
 struct file_ops ext4_file_ops = {
     .read = ext4_vfread,
     .write = ext4_vwrite,
@@ -83,7 +71,6 @@ struct fs_ops ext4_fs_ops = {
     .unlink = ext4_vunlink,
     .faccess = ext4_vfaccess,
     .utimens = ext4_vutimens,
-    .file_exist = ext4_vfile_exist,
     .statfs = ext4_vstatfs,
     .rename = ext4_vfrename,
 };
@@ -91,7 +78,6 @@ struct fs_ops ext4_fs_ops = {
 struct vfs_filesystem ext4_fs = {
     .name = "ext4",
     .type = VFS_TYPE_EXT4,
-    .iops = &ext4_inode_ops,
     .fops = &ext4_file_ops,
     .fsops = &ext4_fs_ops,
     .path = "/",
@@ -258,73 +244,9 @@ int recycle_efile(struct ext4_file *efp) {
     return 0;
 }
 
-struct ext4_inode *ext4_ialloc() {
-    struct ext4_inode *ip = NULL;
-    acquire(&ext4_ipool.lock);
-    for (int i = 0; i < NINODE; i++) {
-        if (ext4_ipool.ipool[i].ref == 0) {
-            ext4_ipool.ipool[i].ref++;
-            ip = &ext4_ipool.ipool[i].ext4_ientry;
-            break;
-        }
-    }
-    release(&ext4_ipool.lock);
-    return ip;
-}
-
-static inline struct ext4_minode *parent_minode(struct ext4_inode *eip) {
-    return container_of(eip, struct ext4_minode, ext4_ientry);
-}
-
-int recycle_einode(struct ext4_inode *eip) {
-    acquire(&ext4_ipool.lock);
-    struct ext4_minode *ip = parent_minode(eip);
-    if (ip->ref > 0) {
-        ip->ref--;
-    }
-    if (ip->ref == 0) {
-        memset(ip, 0, sizeof(struct ext4_minode));
-    }
-    release(&ext4_ipool.lock);
-    return 0;
-}
-
 int ext4_vcleansf(struct file *fp) {
     struct ext4_file *efp = (ext4_file*) fp->private_data;
     return recycle_efile(efp);
-}
-
-struct inode *ext4_namei(char *rel_path) {
-    struct inode *inode = NULL;
-    struct ext4_inode *ext4_i = NULL;
-    uint32_t ino;
-    char abs_path[MAXPATH];
-    char *cwd = myproc()->cinfo.path;
-    if (get_absolute_path(rel_path, cwd, abs_path, sizeof(abs_path)) < 0) {
-        return NULL;
-    }
-    if((ext4_i = ext4_ialloc()) == NULL) {
-        printf("[ext4] ext4_ialloc error!\n");
-        return NULL;
-    }
-    int r = ext4_raw_inode_fill(abs_path, &ino, ext4_i);
-    if (r != EOK) {
-        printf("[ext4] namei error! r=%d\n", r);
-        if(recycle_einode(ext4_i) != 0) {
-            printf("[ext4] recycle_einode error!\n");
-        }
-        return NULL;
-    }
-    inode = ifind_fempty(ext4_i);
-
-    return inode;
-
-}
-
-void ext4_ilock(struct inode *ip) {
-    if(ip == 0 || ip->ref < 1)
-        panic("ilock");
-    acquiresleep(&ip->lock);
 }
 
 /**
@@ -964,24 +886,6 @@ int ext4_vutimens(const char *path, __nullable const struct timespec *ts) {
         }
     }
     return EOK;
-}
-
-int ext4_vfile_exist(const char *path) {
-    struct ext4_inode inode;
-    uint32_t ino = 0;
-    int r = EOK;
-
-    if((r = ext4_raw_inode_fill(path, &ino, &inode)) != EOK) {
-        if(r != ENOENT) {
-            printf("[ext4] ext4_raw_inode_fill error! r=%d\n", r);
-            return -1;
-        }
-        // not found
-    }
-    if(ino == 0) {
-        return 0; // file not exist
-    }
-    return 1; // file exist
 }
 
 off_t ext4_vlseek(struct file *fp, off_t offset, int whence) {
