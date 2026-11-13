@@ -17,7 +17,6 @@
 #include "debug.h"
 #include "vm.h"
 #include "memlayout.h"
-#include "device.h"
 #include "ext4fs.h"
 #include "vfs.h"
 #include "ioctl.h"
@@ -714,97 +713,14 @@ sys_pipe(void)
 }
 
 
+/* mounting is not supported: return a real error instead of fake
+ * success, so callers (busybox mount et al.) fail loudly */
 uint64 sys_mount() {
-  /**
-   * * 功能：挂载文件系统；
-* 输入：
-    - special: 挂载设备；
-    - dir: 挂载点；
-    - fstype: 挂载的文件系统类型；
-    - flags: 挂载参数；
-    - data: 传递给文件系统的字符串参数，可为NULL；
-* 返回值：成功返回0，失败返回-1；
-```
-const char *special, const char *dir, const char *fstype, unsigned long flags, const void *data;
-int ret = syscall(SYS_mount, special, dir, fstype, flags, data);
-```
-   * 
-   */
-
-  //  char devf[MAXPATH];
-  //  char path[MAXPATH];
-  //  char fstype[MAXPATH];
-  //  struct inode *ip, *devi;
- 
-  //  if (argstr(0, devf, MAXPATH) < 0 || argstr(1, path, MAXPATH) < 0 || argstr(2, fstype, MAXPATH) < 0) {
-  //    return -1;
-  //  }
- 
-  //  if ((ip = namei(path)) == 0 || (devi = namei(devf)) == 0) {
-  //    return -1;
-  //  }
- 
-  //  struct vfs_filesystem *fs = getfs(fstype);
- 
-  //  if (fs == 0) {
-  //    printf("FS type not found\n");
-  //    return -1;
-  //  }
- 
-  //  ip->iops->ilock(ip);
-  //  devi->iops->ilock(devi);
-  //  // we only can mount points over directories nodes
-  //  if (ip->type != T_DIR && ip->ref > 1) {
-  //    ip->iops->iunlock(ip);
-  //    devi->iops->iunlock(devi);
-  //    return -1;
-  //  }
- 
-  //  // The device inode should be T_DEV
-  //  if (devi->type != T_DEVICE) {
-  //    ip->iops->iunlock(ip);
-  //    devi->iops->iunlock(devi);
-  //    return -1;
-  //  }
- 
-  //  if (bdev_open(devi) != 0) {
-  //    ip->iops->iunlock(ip);
-  //    devi->iops->iunlock(devi);
-  //    return -1;
-  //  }
- 
-  //  if (devi->minor == 0 || devi->minor == ROOTDEV) {
-  //    ip->iops->iunlock(ip);
-  //    devi->iops->iunlock(devi);
-  //    return -1;
-  //  }
- 
-  //  // Add this to a list to retrieve the Filesystem type to current device
-  //  if (put_vfs_on_list(devi->major, devi->minor, fs) == -1) {
-  //    ip->iops->iunlock(ip);
-  //    devi->iops->iunlock(devi);
-  //    return -1;
-  //  }
- 
-  //  int mounted = fs->fsops->mount(devi, ip);
- 
-  //  if (mounted != 0) {
-  //    ip->iops->iunlock(ip);
-  //    devi->iops->iunlock(devi);
-  //    return -1;
-  //  }
- 
-  //  ip->type = T_MOUNT;
- 
-  //  ip->iops->iunlock(ip);
-  //  devi->iops->iunlock(devi);
- 
-   return 0;
+  return -ENOSYS;
 }
 
-// TODO
 uint64 sys_umount2() {
-  return 0;
+  return -ENOSYS;
 }
 
 static void set_omode(struct file *f, int omode) {

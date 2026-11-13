@@ -6,7 +6,6 @@
 #include "thread.h"
 #include "sched.h"
 #include "vfs.h"
-#include "device.h"
 #include "ext4fs.h"
 #include "uname.h"
 #include "futex.h"
@@ -20,11 +19,8 @@ extern void _entry();
 // start() jumps here in supervisor mode on all CPUs.
 
 static void initfss() {
-  init_vfssw();   // init vfs switch list
-  init_vfsmlist();  // init mount list
-  bdev_table_init();  // init block device table
   init_vfs_mtable(); // init vfs mount table
-  
+
   if(init_ext4fs() < 0) {
     panic("ext4fs_init failed");
   }
@@ -78,9 +74,7 @@ main()
     trapinithart();  // install kernel trap vector
     plicinit();      // set up interrupt controller
     plicinithart();  // ask PLIC for device interrupts
-    binit();         // buffer cache
-    iinit();         // inode table
-    fileinit();      // file table
+    binit();         // buffer cache    fileinit();      // file table
     initfss();      // init all filesystems
     virtio_disk_init(); // emulated hard disk
     userinit();      // first user process

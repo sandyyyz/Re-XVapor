@@ -7,7 +7,6 @@
 #include "proc.h"
 #include "stat.h"
 #include "list.h"
-#include "device.h"
 #include "ext4_errno.h"
 #include "blockdev.h"
 #include "ext4fs.h"
@@ -17,24 +16,6 @@
 
 
 
-/*
- * This is te representation of mounted lists.
- * It is defferent from the vfssw, because it is mapping the mounted
- * on filesystem per (major, minor)
- */
-struct {
-    struct spinlock lock;
-    struct list_head fs_list;
-  } vfsmlist;
-  
-struct vfs *rootfs; // It is the golbal pointer to root fs entry
-
-struct icache_t icache;
-struct {
-    struct spinlock lock;
-    struct list_head fs_list;
-  } vfssw;
-  
 
 struct vfs_filesystem *vfs_fs[VFS_MAXFS];
 
@@ -42,30 +23,6 @@ struct {
     struct spinlock lock;
     struct mount_point mount_points[MAX_MOUNTS];
 } vfs_mount_table;
-
-static struct {
-  struct spinlock lock;
-  struct vfs vfsentry[MAXVFSSIZE];
-} vfspool;
-
-struct vfs*
-allocvfs()
-{
-  struct vfs *vfs;
-
-  acquire(&vfspool.lock);
-  for (vfs = &vfspool.vfsentry[0]; vfs < &vfspool.vfsentry[MAXVFSSIZE]; vfs++) {
-    if (vfs->flag == VFS_FREE) {
-      vfs->flag |= VFS_USED;
-      release(&vfspool.lock);
-
-      return vfs;
-    }
-  }
-  release(&vfspool.lock);
-
-  return 0;
-}
 
 void init_vfs_mtable() {
   memset(&vfs_mount_table, 0, sizeof(vfs_mount_table));
@@ -77,90 +34,24 @@ void init_vfs_mtable() {
 }
 
 
-// Add rootvfs on the list
 void
 install_rootfs(void)
 {
-  if ((rootfs = allocvfs()) == 0) {
-    panic("Failed on rootfs allocation");
-  }
-
-  rootfs->major = BLOCKMAJOR;
-  rootfs->minor = ROOTDEV;
-
-  struct vfs_filesystem *fst = getfs(ROOTFSTYPE);
-  // printf("fst = %s\n", fst->name);
-  // printf("fst = %d\n", fst->type);
+  struct vfs_filesystem *fst = vfs_getfs_bytype(VFS_TYPE_EXT4);
   if (fst == 0) {
     panic("The root fs type is not supported");
   }
 
-  rootfs->fs_t = fst;
-
-  acquire(&vfsmlist.lock);
-  list_add_tail(&(rootfs->fs_next), &(vfsmlist.fs_list));
-  release(&vfsmlist.lock);
-  
-  // mount the rootfs to the root directory
+  /* mount the root fs on "/" and register it in the type table */
   if(vfs_mount(fst, "/") < 0) {
     panic("Failed to mount rootfs");
   }
-  // add the rootfs to the vfs table
   if(addfs(fst) < 0) {
     panic("Failed to add rootfs to the vfs table");
   }
 }
 
-void
-init_vfsmlist(void)
-{
-  initlock(&vfsmlist.lock, "vfsmlist");
-  initlock(&vfspool.lock, "vfspol");
-  INIT_LIST_HEAD(&(vfsmlist.fs_list));
-}
 
-struct vfs*
-get_vfs_entry(int major, int minor)
-{
-  struct vfs *vfs;
-
-  list_for_each_entry(vfs, &(vfsmlist.fs_list), fs_next) {
-    if (vfs->major == major && vfs->minor == minor) {
-      return vfs;
-    }
-  }
-
-  return 0;
-}
-
-void
-init_vfssw(void)
-{
-  initlock(&vfssw.lock, "vfssw");
-  INIT_LIST_HEAD(&(vfssw.fs_list));
-}
-
-int
-register_fs(struct vfs_filesystem *fs)
-{
-  acquire(&vfssw.lock);
-  list_add(&(fs->fs_list), &(vfssw.fs_list));
-  release(&vfssw.lock);
-
-  return 0;
-}
-
-struct vfs_filesystem* getfs(const char *fs_name)
-{
-  struct vfs_filesystem *fs;
-
-  list_for_each_entry(fs, &(vfssw.fs_list), fs_list) {
-    if (strcmp(fs_name, fs->name) == 0) {
-      return fs;
-    }
-  }
-  return 0;
-}
 /**
  * @brief get fs by type
  * 
@@ -319,180 +210,12 @@ int get_absolute_path(const char *path, const char *cwd, char *absolute_path, si
     return 0;
 }
 
-// Common idiom: unlock, then put.
-void iunlockput(struct inode *ip)
-{
-  ip->iops->iunlock(ip);
-  iput(ip);
-}
-
-void generic_iunlock(struct inode *ip)
-{
-  if(ip == 0 || !holdingsleep(&ip->lock) || ip->ref < 1)
-    panic("iunlock");
-
-  releasesleep(&ip->lock);
-}
-
-
-
-
-
-
-  
-void iinit() {
-  int i = 0;
-
-  initlock(&icache.lock, "icache");
-  for (i = 0; i < NINODE; i++) {
-    initsleeplock(&icache.inode[i].lock, "inode");
-  }
-}
-
-
 int ext4_init();
 
 void fsinit(int dev) {
   ext4_init();
 }
 
-/* ext4 keeps stat state inside its own inode glue; the generic
- * implementation is a no-op so the iops table stays complete. */
-void generic_stati(struct inode *ip, struct stat *st)
-{
-  return;
-}
-
-/**
- * @brief find the inode with the given private data, and fill a potential empty inode 
- * 
- * @param pdata i_private
- * @return struct inode* 
- */
-struct inode *ifind_fempty(void *pdata) {
-  struct inode *ip = NULL;
-  struct inode *empty = NULL;
-  struct vfs_filesystem *fs = NULL;
-  acquire(&icache.lock);
-  for(ip = &icache.inode[0]; ip < &icache.inode[NINODE]; ip++) {
-    if (ip->ref > 0 && ip->i_private == pdata) {
-      ip->ref++;
-      release(&icache.lock);
-      return ip;
-    }
-    if(empty == 0 && ip->ref == 0) { // Remember empty slot.
-      empty = ip;
-    }
-  }
-  if(empty == 0){
-    panic("ifind_wempty: no inodes");
-  }
-
-    fs = get_vfs_entry(BLOCKMAJOR, ROOTDEV)->fs_t;
-
-    ip = empty;
-    ip->dev = ROOTDEV;
-    ip->inum = 999999; // TODO
-    ip->ref = 1;
-    ip->valid = 0;
-    ip->fs = fs;
-    ip->iops = fs->iops;
-    ip->i_private = pdata;
-    release(&icache.lock);
-    return ip;
-
-}
-// Find the inode with number inum on device dev
-// and return the in-memory copy. Does not lock
-// the inode and does not read it from disk.
-struct inode* iget(uint dev, uint inum, int (*fill_inode)(struct inode *))
-{
-  struct inode *ip, *empty;
-  struct vfs_filesystem *fs;
-
-  acquire(&icache.lock);
-
-  // Is the inode already cached?
-  empty = 0;
-  for(ip = &icache.inode[0]; ip < &icache.inode[NINODE]; ip++){
-    if(ip->ref > 0 && ip->dev == dev && ip->inum == inum){
-
-      ip->ref++;
-      release(&icache.lock);
-      return ip;
-    }
-    if(empty == 0 && ip->ref == 0)    // Remember empty slot.
-      empty = ip;
-  }
-
-  // Recycle an inode cache entry.
-  if(empty == 0)
-    panic("iget: no inodes");
-
-  fs = get_vfs_entry(BLOCKMAJOR, dev)->fs_t;
-
-  ip = empty;
-  ip->dev = dev;
-  ip->inum = inum;
-  ip->ref = 1;
-  ip->valid = 0;
-  ip->fs = fs;
-  ip->iops = fs->iops;
-
-  release(&icache.lock);
-
-  if (!fill_inode(ip)) {
-    panic("Error on fill inode");
-  }
-
-  return ip;
-}
-  // Increment reference count for ip.
-  // Returns ip to enable ip = idup(ip1) idiom.
-  struct inode *idup(struct inode *ip) {
-    acquire(&icache.lock);
-    ip->ref++;
-    release(&icache.lock);
-    return ip;
-  }
-  
-  
-// Drop a reference to an in-memory inode.
-// If that was the last reference, the inode table entry can
-// be recycled.
-// If that was the last reference and the inode has no links
-// to it, free the inode (and its content) on disk.
-// All calls to iput() must be inside a transaction in
-// case it has to free the inode.
-void iput(struct inode *ip) {
-  acquire(&icache.lock);
-
-  if (ip->ref == 1 && ip->valid && ip->nlink == 0) {
-    // inode has no links and no other references: truncate and free.
-
-    // ip->ref == 1 means no other process can have ip locked,
-    // so this acquiresleep() won't block (or deadlock).
-    acquiresleep(&ip->lock);
-
-    release(&icache.lock);
-
-    ip->iops->itrunc(ip);
-    ip->type = 0;
-    ip->iops->iupdate(ip);
-    ip->valid = 0;
-    releasesleep(&ip->lock);
-    acquire(&icache.lock);
-  }
-
-  ip->ref--;
-  if (ip->ref == 0 ) {
-    ip->iops->cleanup(ip);
-  }
-  release(&icache.lock);
-}
-
-
-struct inode *namei(char *path) { return ext4_namei(path); }
   
 
   

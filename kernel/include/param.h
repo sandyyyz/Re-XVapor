@@ -7,7 +7,6 @@
 #define NCPU          8  // maximum number of CPUs
 #define NOFILE       256  // open files per process
 #define NFILE       1024  // open files per system
-#define NINODE       128 // maximum number of active i-nodes
 #define NDEV         10  // maximum major device number
 #define ROOTDEV       1  // device number of file system root disk
 #define BLOCKMAJOR   1  // major number of block device
@@ -21,13 +20,10 @@
 #define NBUF         64  // size of disk block cache (batched blockdev pins up to 8/request)
 #define FSSIZE       2000  // size of file system in blocks
 #define MAXPATH      256   // maximum file path name
-#define MAXVFSSIZE   4  // size of file system in blocks
-#define MAXBDEV       4  // maximum numbers of block devices
 
 #define NPROCID     (1 << 16) // maximum number of process IDs
 #define NPROC_GROUP  64 // maximum number of process groups
 
-#define ROOTFSTYPE  "ext4"
 #define NTHREADS_PER_PROC 4
 /* NTHREADS is deliberately decoupled from NPROC: it sizes both the
  * tcb pool and the KSTACK() slot reservation below TRAMPOLINE

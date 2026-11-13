@@ -544,3 +544,48 @@ died with the xv6fs cluster and b6-4.
 11 suites / 73 checks, green on smp=1 and smp=2 after every batch.
 Total delta: ~2600 deleted lines, 40 files, no behavior change
 expected beyond the init argv[0] cosmetic fix.
+
+# Backlog batch 7 (`fix/backlog-7`)
+VFS redundancy consolidation: the unreachable inode abstraction and
+the redundant fs registries. Pure deletion again - the surviving
+design is the path-based one (fops/fsops tables + type table + mount
+table) that actually carries all syscall traffic.
+
+## b7-1 — the inode abstraction layer was unreachable (`4dd63e0`, -548 lines)
+Inodes were only ever produced by iget()/ifind_fempty(), whose entire
+call chain (namei/ext4_namei/...) had zero callers - real fs traffic
+flows through the path-based fops/fsops tables.
+- vfs.c: iget, idup, iput, iunlockput, namei, ifind_fempty, iinit,
+  icache, generic_iunlock/generic_stati
+- ext4fs.c: ext4_namei, ext4_ilock, ext4_ialloc, recycle_einode,
+  ext4_ipool, ext4_vfile_exist, ext4_inode_ops
+- file.c: filestat (latent NULL-deref - f->ip was never assigned),
+  struct file.ip/i_private, istmp + never-triggered unlink-on-close
+- vfs.h/file.h: struct inode, struct inode_ops, struct icache_t,
+  inode-typed and otherwise dead fs_ops/file_ops slots
+- device.c + device.h: bdev table was mount machinery, zero callers
+- sys_mount/sys_umount2: -ENOSYS instead of fake success (previously
+  returned 0), 80 lines of commented-out mount body removed
+
+## b7-2 — (major, minor) registry (`d074506`)
+vfsmlist/vfspool/allocvfs/get_vfs_entry mapped devices to filesystems
+by (major, minor); both readers died in b7-1. rootfs was write-only.
+install_rootfs now: resolve by type, mount on "/", addfs.
+
+## b7-3 — name-string registry (`003626e`)
+vfssw linked list (register_fs/getfs) was the third registry for the
+same single filesystem. filealloc: getfs("ext4") ->
+vfs_getfs_bytype(VFS_TYPE_EXT4). struct vfs_filesystem shrinks to
+{type, fops, fsops} (dev/name/fs_list/path were write-only or
+duplicate mount-point copies); cwdinfo.fs dropped (per-fs resolution
+is by path prefix via vfs_resolve_fs); ext4_vstatfs reads the root
+sblock via "/" (vfs_mount_table is the mount-point source of truth).
+
+## b7-4 — NINODE dies with the inode layer
+The only remaining consumer was the deleted ext4_ipool.
+
+## Suite (backlog-7 final state)
+11 suites / 73 checks, green on smp=1 and smp=2 after every batch.
+Surviving VFS design: fops/fsops path-based ops tables, vfs_fs[] type
+table + vfs_mount_table + vfs_resolve_fs (the syscall dispatch
+spine), get_absolute_path/substr_cmp utilities, cinfo.path cwd.

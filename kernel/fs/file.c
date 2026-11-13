@@ -40,8 +40,7 @@ struct file* filealloc(void)
   for(f = ftable.file; f < ftable.file + NFILE; f++){
     if(f->ref == 0){
 
-      // TODO: maybe change to dynamicly get fs 
-      fs = getfs("ext4");
+      fs = vfs_getfs_bytype(VFS_TYPE_EXT4);
 
       if(!fs) {
         release(&ftable.lock);
@@ -54,7 +53,6 @@ struct file* filealloc(void)
       f->flags = 0;
       f->info.fs = fs;
       f->fpos = 0;
-      f->istmp = 0;
       release(&ftable.lock);
       return f;
     }
@@ -121,35 +119,14 @@ void fileclose(struct file *f, int drop_ofile_cnt)
 
   if(ff.private_data) {
     ff.fops->close(&ff);
-    if(ff.istmp)
-      ff.info.fs->fsops->unlink(ff.info.path, 0);
     ff.fops->cleansf(&ff);
   }
 
   if(ff.type == FD_PIPE){
     pipeclose(ff.pipe, IS_WRITABLE(ff.flags));
-  } else if(ff.type == FD_INODE || ff.type == FD_DEVICE){
   }
 }
 
-// Get metadata about file f.
-// addr is a user virtual address, pointing to a struct stat.
-int
-filestat(struct file *f, uint64 addr)
-{
-  struct proc *p = myproc();
-  struct stat st;
-  
-  if(f->type == FD_INODE || f->type == FD_DEVICE){
-    f->ip->iops->ilock(f->ip);
-    f->ip->iops->stati(f->ip, &st);
-    f->ip->iops->iunlock(f->ip);
-    if(copyout(p->mm.pagetable, addr, (char *)&st, sizeof(st)) < 0)
-      return -1;
-    return 0;
-  }
-  return -1;
-}
 
 
 int fileread(struct file *f, int user_dst, uint64 addr, size_t n, int64_t off)

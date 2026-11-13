@@ -65,7 +65,6 @@ struct file {
   // char writable;
   int flags;
   struct pipe *pipe; // FD_PIPE
-  struct inode *ip;  // FD_INODE and FD_DEVICE
   short major;       // FD_DEVICE
 
   // support vfs
@@ -74,7 +73,6 @@ struct file {
   struct file_info info;
   uint64 fpos; // file position
   ext4_dir dir; // directory entry. just used for ext4, and don't use a pointer because of lacking a small memory allocator in kernel right now
-  int istmp; 
   
 };
 
@@ -82,25 +80,6 @@ struct file {
 #define minor(dev)  ((dev) & 0xFFFF)
 
 // in-memory copy of an inode
-struct inode {
-  uint dev;           // Device number
-  uint inum;          // Inode number
-  int ref;            // Reference count
-  struct sleeplock lock; // protects everything below here
-  int valid;          // inode has been read from disk?
-
-  short type;         // copy of disk inode
-  short major;
-  short minor;
-  short nlink;
-  uint size;
-
-  // support vfs
-  struct vfs_filesystem *fs; // Filesystem
-  struct inode_ops *iops; // Inode operations
-  void *i_private; // private data for the inode
-
-};
 
 
 
