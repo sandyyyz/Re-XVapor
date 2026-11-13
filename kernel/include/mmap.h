@@ -17,6 +17,7 @@
 #define MAP_PRIVATE	0x02		/* Changes are private */
 #define MAP_SHARED_VALIDATE 0x03	/* share + validate extension flags */
 #define MAP_ANONYMOUS 0x20 /* Don't use a file.  */
+#define MAP_FIXED 0x10		/* Interpret addr exactly.  */
 
 /* compatibility flags */
 #define MAP_FILE	0

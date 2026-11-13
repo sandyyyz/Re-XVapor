@@ -44,6 +44,8 @@ int execve(char *path, char **argv, char **envp)
   uint64 argc, envc, sz = 0, sp, ustack[MAXARG], estack[MAXENV + 1], stackbase;
   struct elfhdr elf;
   struct proghdr ph;
+  char interp_path[128];
+  interp_path[0] = '\0';
   pagetable_t pagetable = 0, oldpagetable;
   
   struct proc *p = myproc();
@@ -87,6 +89,14 @@ int execve(char *path, char **argv, char **envp)
       goto bad;
 
     if(ph.type == ELF_PROG_INTERP) {
+      /* the interpreter path is the string at [ph.off, ph.off+ph.filesz):
+       * honor it instead of assuming one global linker path */
+      if(ph.filesz == 0 || ph.filesz >= sizeof(interp_path))
+        goto bad;
+      if((r = ext4_vfread(f, 0, (uint64)interp_path, ph.off, ph.filesz, &rcnt)) != EOK
+          || rcnt != ph.filesz)
+        goto bad;
+      interp_path[ph.filesz] = '\0';
       need_dynamic = 1;
     }
     if(ph.type != ELF_PROG_LOAD) {
@@ -164,8 +174,6 @@ int execve(char *path, char **argv, char **envp)
   if (need_dynamic) {
       struct elfhdr interp_elf;
       struct proghdr interp_ph;
-      const char* interp_path = "/musl/lib/libc.so";
-
       interp_base = PGROUNDUP(sz);
       if((interp = filealloc()) == 0) {
           Warn("filealloc failed for dynamic linker");
@@ -275,16 +283,31 @@ int execve(char *path, char **argv, char **envp)
   ustack[argc] = 0;
 
   // Load AUX vectors
-  sp -= 16;
+  /* AT_EXECFN points at the executable path string, and AT_RANDOM at
+   * 16 real random bytes (glibc dereferences it for the stack canary;
+   * the old code left the 16 bytes as untouched zeros). Both strings
+   * live above the aux array so they stay valid for the whole process
+   * lifetime. Push order (high -> low): execfn string, alignment pad,
+   * 16 random bytes, aux array, envp[], argv[], argc. */
   uint64 aux[MAX_AT * 2];
-  // int fd = generic_open(abs_path, O_RDONLY, 0);
-  // if(fd < 0) {
-  //   Log("execve: generic_open failed for %s, fd = %d", abs_path, fd);
-  //   goto bad;
-  // } else {
-  //   Log("execve: generic_open success for %s, fd = %d", abs_path, fd);
-  // }
-  // ADD_AUXV(AT_HWCAP, 0);
+  sp -= strlen(path) + 1;
+  if(sp < stackbase)
+    goto bad;
+  if(copyout(pagetable, sp, path, strlen(path) + 1) < 0)
+    goto bad;
+  uint64 at_execfn_sp = sp;
+  sp -= sp % 16; /* re-align before the fixed-size records */
+  sp -= 16;
+  if(sp < stackbase)
+    goto bad;
+  uint64 at_random_sp = sp;
+  {
+    char rnd[16];
+    for (int ri = 0; ri < 16; ri++)
+      rnd[ri] = (char)randkernel();
+    if(copyout(pagetable, sp, rnd, 16) < 0)
+      goto bad;
+  }
   ADD_AUXV(AT_PAGESZ, PGSIZE);
   ADD_AUXV(AT_PHDR, elf.phoff + progh_base);
   ADD_AUXV(AT_PHENT, elf.phentsize);
@@ -296,8 +319,8 @@ int execve(char *path, char **argv, char **envp)
   ADD_AUXV(AT_GID, 0);
   ADD_AUXV(AT_EGID, 0);
   ADD_AUXV(AT_SECURE, 0);
-  ADD_AUXV(AT_RANDOM, sp);
-  // ADD_AUXV(AT_EXECFN, fd);
+  ADD_AUXV(AT_RANDOM, at_random_sp);
+  ADD_AUXV(AT_EXECFN, at_execfn_sp);
   ADD_AUXV(AT_NULL, 0);
 
   //三个向量的压栈顺序：AUX -> envp -> argv,argc

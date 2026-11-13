@@ -107,7 +107,7 @@ do_rand_kernel(unsigned long *ctx)
 
 unsigned long rand_next_kernel = 1;
 
-static int randkernel(void)
+int randkernel(void)
 {
     return (do_rand_kernel(&rand_next_kernel));
 }

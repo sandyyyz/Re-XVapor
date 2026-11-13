@@ -198,3 +198,4 @@ uint64 generic_open(char *path, int flags, int omode);
 #define ADDR2N(x) ((uint64)(x))
 
 #endif // __DEFS_H__
+int             randkernel(void);

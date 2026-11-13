@@ -186,9 +186,136 @@ uint64 sys_munmap(void) {
  * @param offset offset in the file
  * @return return the start address of the mapping, -1 if failed
  */
+/* Unmap the pages covering [from, to) of vma; write back dirty
+ * MAP_SHARED file pages at their file offsets. Pages may be absent
+ * (lazy VMA, never faulted in) - skip those. */
+static void vma_unmap_pages(pagetable_t pagetable, struct vma_struct *vma,
+                            uint64 from, uint64 to)
+{
+    struct file *fp = vma->file;
+    uint64 va;
+
+    for(va = PGROUNDDOWN(from); va < to && va < vma->vm_end; va += PGSIZE) {
+        pte_t *pte;
+        if(va < vma->vm_start)
+            continue; /* PGROUNDDOWN may dip below the vma */
+        pte = walk(pagetable, va, 0);
+        if(pte == 0 || !(*pte & PTE_V))
+            continue;
+        if((*pte & PTE_D) && (vma->flags & MAP_SHARED) &&
+           vma->type == VMA_FILE && fp)
+            filewrite(fp, 1, va, PGSIZE, vma->offset + (va - vma->vm_start));
+        uvmunmap(pagetable, va, 1, 1);
+    }
+}
+
+/* MAP_FIXED: place the mapping at exactly [addr, addr+len), replacing
+ * whatever is mapped there. The dynamic linker needs this to lay DSO
+ * segments at their link-time addresses inside a reserved span.
+ * Overlapping VMAs are shrunk/split (or removed) and their pages
+ * unmapped, like a munmap followed by an exact-place mmap. */
+static uint64 do_mmap_fixed(uint64 addr, uint64 length, uint64 prot,
+                            uint64 flags, uint64 fd,
+                            __nullable struct file *fp, uint64 offset)
+{
+    struct proc *p = myproc();
+    struct vma_struct *vma, *nvma, *tmp;
+    struct vma_struct *dead[32];
+    struct file *deadfile[32];
+    int ndead = 0;
+    uint64 end;
+
+    if(addr == 0 || addr % PGSIZE != 0 || length == 0)
+        return -EINVAL;
+    end = addr + PGROUNDUP(length);
+    if(end < addr) /* wraparound */
+        return -EINVAL;
+    /* stay inside the mmap window: below it live the image/stack,
+     * above it the trapframe/kernel-stack/trampoline regions */
+    if(addr < MMAP_END_ADDRESS || end > MMAP_MAX_ADDR_START)
+        return -ENOMEM;
+
+    acquire(&p->mm.lock);
+    list_for_each_entry_safe(vma, tmp, &p->mm.vma_list, vma_list) {
+        uint64 lo = vma->vm_start < addr ? addr : vma->vm_start;
+        uint64 hi = vma->vm_end > end ? end : vma->vm_end;
+        if(lo >= hi)
+            continue; /* no overlap */
+        if(vma->vm_start >= addr && vma->vm_end <= end) {
+            /* fully covered: unlink it, unmap its pages afterwards */
+            list_del(&vma->vma_list);
+            if(ndead < 32) {
+                dead[ndead] = vma;
+                deadfile[ndead] = (vma->type == VMA_FILE) ? vma->file : 0;
+                if(deadfile[ndead])
+                    deadfile[ndead]->ref++; /* pin past the lock */
+                ndead++;
+            } else {
+                /* pool overflow: unmap inline is unsafe (file I/O
+                 * sleeps); refuse rather than corrupt */
+                release(&p->mm.lock);
+                return -ENOMEM;
+            }
+        } else if(vma->vm_start < addr && vma->vm_end > end) {
+            /* the range splits the vma in three: keep both tails */
+            if((nvma = (struct vma_struct *)allocvma()) == 0) {
+                release(&p->mm.lock);
+                return -ENOMEM;
+            }
+            *nvma = *vma;
+            nvma->vm_start = end;
+            nvma->offset = vma->offset + (end - vma->vm_start);
+            if(nvma->type == VMA_FILE && nvma->file)
+                nvma->file->ref++;
+            list_add_tail(&nvma->vma_list, &p->mm.vma_list);
+            vma->vm_end = addr;
+        } else if(vma->vm_start < addr) {
+            /* keep the head */
+            vma->vm_end = addr;
+        } else {
+            /* keep the tail */
+            vma->offset = vma->offset + (end - vma->vm_start);
+            vma->vm_start = end;
+        }
+    }
+    release(&p->mm.lock);
+
+    /* page cleanup outside the lock: file I/O sleeps */
+    for(int i = 0; i < ndead; i++) {
+        vma_unmap_pages(p->mm.pagetable, dead[i], dead[i]->vm_start, dead[i]->vm_end);
+        if(deadfile[i])
+            fileclose(deadfile[i], 0);
+        kfree((void *)dead[i]);
+    }
+
+    if((vma = (struct vma_struct *)allocvma()) == 0)
+        return -ENOMEM;
+    acquire(&p->mm.lock);
+    vma->vm_start = addr;
+    vma->vm_end = end;
+    vma->valid = 1;
+    vma->prot = prot;
+    vma->flags = flags;
+    vma->fd = fd;
+    vma->file = fp;
+    vma->offset = offset;
+    if(flags & MAP_ANONYMOUS) {
+        vma->type = VMA_ANONYMOUS;
+    } else {
+        vma->type = VMA_FILE;
+        vma->file->ref++;
+    }
+    list_add_tail(&vma->vma_list, &p->mm.vma_list);
+    release(&p->mm.lock);
+    return vma->vm_start;
+}
+
 uint64 do_mmap(uint64 addr, uint64 length, uint64 prot, uint64 flags, uint64 fd, __nullable struct file *fp, uint64 offset) {
 
     struct proc *p = myproc();
+
+    if(flags & MAP_FIXED)
+        return do_mmap_fixed(addr, length, prot, flags, fd, fp, offset);
     struct vma_struct *vma;
     // printf("fp->writeable: %d\n", fp->writable);
     // printf("fp->flags: %d\n", fp->flags);
