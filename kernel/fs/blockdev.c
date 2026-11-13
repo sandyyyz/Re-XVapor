@@ -90,9 +90,6 @@ static int blockdev_open(struct ext4_blockdev *bdev)
 static int blockdev_bread(struct ext4_blockdev *bdev, void *buf, uint64_t blk_id,
 			 uint32_t blk_cnt)
 {
-#ifdef __DEBUG_DEV_BREAD
-	Log("blockdev_bread: bdev 0x%x, buf 0x%x, blockid 0x%x", bdev, buf, blk_id);
-#endif
 	uint64 bp = (uint64)buf;
 
 	/* Fast path: when every block in a run is missing from the xv6
@@ -106,6 +103,12 @@ static int blockdev_bread(struct ext4_blockdev *bdev, void *buf, uint64_t blk_id
 
 		for (uint32_t i = 0; i < n; i++) {
 			bs[i] = bget(ROOTDEV, blk_id + i);
+			if (bs[i] == 0) {
+				/* buffer pool exhausted: unwind what we hold */
+				while (i > 0)
+					brelse(bs[--i]);
+				return EIO;
+			}
 			if (bs[i]->valid)
 				all_miss = false;
 		}
@@ -143,9 +146,6 @@ static int blockdev_bread(struct ext4_blockdev *bdev, void *buf, uint64_t blk_id
 		bp += BSIZE;
 		brelse(b);
 	}
-#ifdef __DEBUG_DEV_BREAD
-	Log("blockdev_bread end!");
-#endif
 	return EOK;
 }
 
@@ -155,10 +155,6 @@ static int blockdev_bwrite(struct ext4_blockdev *bdev, const void *buf,
 			  uint64_t blk_id, uint32_t blk_cnt)
 {
 	uint64 bp = (uint64)buf;
-#ifdef __DEBUG_DEV_BWRITE
-	if(mythread()->tid == 21)
-		Log("blockdev_bwrite: bdev %p, buf %p, blockid %d, blk_cnt %d", bdev, buf, blk_id, blk_cnt);
-#endif
 	/* Batch runs of consecutive 512-byte blocks (one 4096-byte ext4
 	 * block = 8) into a single virtio request: one sleep/interrupt
 	 * round-trip instead of eight. */
@@ -168,6 +164,11 @@ static int blockdev_bwrite(struct ext4_blockdev *bdev, const void *buf,
 
 		for (uint32_t i = 0; i < n; i++) {
 			bs[i] = bget(ROOTDEV, blk_id + i);
+			if (bs[i] == 0) {
+				while (i > 0)
+					brelse(bs[--i]);
+				return EIO;
+			}
 			memmove(bs[i]->data, (void*)(bp + i * BSIZE), BSIZE);
 		}
 

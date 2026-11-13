@@ -11,7 +11,7 @@ TIMEOUT="${2:-300}"
 # 2 CPUs (regression on the multi-core scheduling path)
 SMPN="${SMP:-1}"
 ROOT="$(git rev-parse --show-toplevel)"
-TESTS=(futex_test lifecycle_test panic_test iovec_test dirent_test backlog2_test sigwait_test exec_overlap_test stress_test)
+TESTS=(futex_test lifecycle_test panic_test iovec_test dirent_test backlog2_test sigwait_test exec_overlap_test stress_test fault_test pthread_test)
 BUILD_DIR="$ROOT/user/test/regression/build"
 BACKUP="$ROOT/scripts/sdcard-rv.img.pristine"
 CMD="$(mktemp /tmp/opencode/cmd-reg.XXXXXX)"
@@ -28,7 +28,9 @@ fi
 mkdir -p "$BUILD_DIR"
 echo "==> building regression tests"
 for t in "${TESTS[@]}"; do
-    riscv64-linux-gnu-gcc -static -O2 -w \
+    extra=""
+    [ "$t" = "pthread_test" ] && extra="-lpthread"
+    riscv64-linux-gnu-gcc -static -O2 -w $extra \
         -o "$BUILD_DIR/$t" "user/test/regression/$t.c"
 done
 
@@ -48,6 +50,10 @@ python3 "$ROOT/user/test/regression/gen_overlap_elfs.py" "$BUILD_DIR" >/dev/null
 debugfs -w -R "write $BUILD_DIR/overlap_sane.elf overlap_sane.elf" "$IMAGE" >/dev/null
 debugfs -w -R "write $BUILD_DIR/overlap_inside.elf overlap_inside.elf" "$IMAGE" >/dev/null
 for t in "${TESTS[@]}"; do
+    # debugfs write FAILS silently if the target already exists: a
+    # stale binary in the pristine image would shadow the fresh build
+    # (this actually happened: an old futex_test ran for days)
+    debugfs -w -R "rm /$t" "$IMAGE" >/dev/null 2>&1
     debugfs -w -R "write $BUILD_DIR/$t $t" "$IMAGE" >/dev/null
 done
 
@@ -72,6 +78,8 @@ declare -A MARKERS=(
     [sigwait_test]="ALL SIGWAIT TESTS PASSED"
     [exec_overlap_test]="ALL OVERLAP TESTS PASSED"
     [stress_test]="ALL STRESS TESTS PASSED"
+    [fault_test]="ALL FAULT TESTS PASSED"
+    [pthread_test]="ALL PTHREAD TESTS PASSED"
 )
 rc=0
 for t in "${TESTS[@]}"; do

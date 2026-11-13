@@ -60,13 +60,7 @@ int execve(char *path, char **argv, char **envp)
     return -1;
   if (get_absolute_path(path, myproc()->cinfo.path, abs_path, sizeof(abs_path)) < 0)
     return -1;
-#ifdef __DEBUG_EXECVE
-  Log("execve abs_path: %s, path %s, cinfo.path %s", abs_path, path, myproc()->cinfo.path);
-#endif
   if((r = ext4_vfopen(f, abs_path, O_RDONLY)) != EOK) {
-#ifdef __DEBUG_EXECVE
-    Warn("ext4_fopen2 failed %d", r);
-#endif
     /* the filealloc()ed ftable slot was leaked on every failed exec
      * (each exec burns one of the NFILE slots; after NFILE execs the
      * system can no longer open any file) */
@@ -93,15 +87,9 @@ int execve(char *path, char **argv, char **envp)
       goto bad;
 
     if(ph.type == ELF_PROG_INTERP) {
-#ifdef __DEBUG_EXECVE
-      Warn("ELF_PROG_INTERP!");
-#endif
       need_dynamic = 1;
     }
     if(ph.type != ELF_PROG_LOAD) {
-#ifdef __DEBUG_EXECVE
-      Log("ph.type == 0x%x", ph.type);
-#endif
       continue;
     }
 
@@ -109,11 +97,13 @@ int execve(char *path, char **argv, char **envp)
       goto bad;
     if(ph.vaddr + ph.memsz < ph.vaddr)
       goto bad;
+    /* the image must stay below the mmap window: a PT_LOAD reaching
+     * up into [MMAP_MAX_ADDR_START, MAXVA) (trapframe / kernel-stack /
+     * trampoline regions) would panic walk() ("walk") or mappages()
+     * ("remap") -- a user-triggerable panic via a crafted ELF */
+    if(ph.vaddr + ph.memsz > MMAP_MAX_ADDR_START)
+      goto bad;
     uint64 sz1;
-#ifdef __DEBUG_EXECVE
-    Log("ph.vaddr = %p, ph.memsz = 0x%x, ph.filesz = 0x%x, ph.off = %p, ph.flags = 0x%x", 
-        ph.vaddr, ph.memsz, ph.filesz, ph.off, ph.flags);
-#endif
     // allocate and map memory for the segment into process' pagetable
     /* map with the segment's own permissions: the old unconditional
      * '| PTE_W' made the read-only text segment writable (no W^X) */
@@ -130,6 +120,13 @@ int execve(char *path, char **argv, char **envp)
     if(segend > lo) {
       uint64 hi = PGROUNDUP(segend);
       uint64 top = PGROUNDUP(sz);
+      /* page 0 stays mapped (the [0,sz) fully-mapped invariant:
+       * uvmcopy/uvmunmap walk it) but supervisor-only, when the image
+       * itself does not cover it: a user-accessible NULL page makes
+       * every NULL-deref read silently return zero (and copyout to
+       * "bad" pointer 1 succeed) instead of faulting. ELFs that
+       * really load at page 0 (initcode) keep it user-accessible. */
+      int nullpage_guard = (sz == 0 && lo >= 2 * PGSIZE);
       uint64 from = sz;
       if(lo < top) {
         /* overlap: free only this segment's own pages (and only the
@@ -144,13 +141,14 @@ int execve(char *path, char **argv, char **envp)
       }
       if((sz1 = uvmalloc(pagetable, from, segend, flags2perm(ph.flags))) == 0)
         goto bad;
+      if(nullpage_guard) {
+        pte_t *pte0 = walk(pagetable, 0, 0);
+        if(pte0 != 0 && (*pte0 & PTE_V))
+          *pte0 &= ~PTE_U;
+      }
       if(sz1 > sz)
         sz = sz1;
     }
-#ifdef __DEBUG_EXECVE
-    printf_green("ph.off = %p, PGROUNDDOWN(ph.off) = %p, ph.vaddr = %p, PGROUNDDOWN(ph.vaddr) = %p, ph.filesz = %d\n", 
-            ph.off, PGROUNDDOWN(ph.off), ph.vaddr, PGROUNDDOWN(ph.vaddr), ph.filesz);
-#endif
     if(floadseg(pagetable, f, PGROUNDDOWN(ph.vaddr), PGROUNDDOWN(ph.off), ph.filesz + (ph.vaddr - PGROUNDDOWN(ph.vaddr))) < 0)
       goto bad;
     if(first == 0) {
@@ -198,10 +196,6 @@ int execve(char *path, char **argv, char **envp)
               goto bad;
           if (interp_ph.vaddr + interp_ph.memsz < interp_ph.vaddr)
               goto bad;
-#ifdef __DEBUG_EXECVE
-          Log("interp_ph.vaddr = %p, interp_ph.memsz = 0x%x, interp_ph.filesz = 0x%x, interp_ph.off = %p, interp_ph.flags = 0x%x", 
-              interp_ph.vaddr, interp_ph.memsz, interp_ph.filesz, interp_ph.off, interp_ph.flags);
-#endif
           uint64 sz1;
           if ((sz1 = uvmalloc(pagetable, sz, interp_base + interp_ph.vaddr + interp_ph.memsz, flags2perm(interp_ph.flags))) == 0)
               goto bad;
@@ -217,16 +211,15 @@ int execve(char *path, char **argv, char **envp)
       }
       ext4_vfclose(interp);
       prog_entry = interp_base + interp_elf.entry;
-#ifdef __DEBUG_EXECVE
-      Warn("dynamic linker base = %p, intep_elf.entry = %p", interp_base, interp_elf.entry);
-#endif
   } else
       prog_entry = elf.entry;
-#ifdef __DEBUG_EXECVE
-  Warn("execve: prog_entry = %p, elf_entry = %p, need_dynamic = %d", prog_entry, elf.entry, need_dynamic);
-#endif
   // fix size, and allocate ustack and stack guard page
   p = myproc();
+  /* the user stack is placed on top of the image: it must also fit
+   * below the mmap window (64 stack pages + 1 guard, mirrored below)
+   * or the stack uvmalloc would remap the trapframe window */
+  if(PGROUNDUP(sz) + (64 + 1) * PGSIZE > MMAP_MAX_ADDR_START)
+    goto bad;
   uint64 oldsz = p->sz;
 
   // Allocate two pages at the next page boundary.
@@ -412,9 +405,6 @@ int execve(char *path, char **argv, char **envp)
 }
 
 static int floadseg(pagetable_t pagetable, struct file *f, uint64 va, uint64 offset, uint sz){
-  #ifdef __DEBUG_FLOADSEG
-  Log("enter floadseg: va %p, offset %p, sz 0x%x", va, offset, sz);
-  #endif
   uint i, n;
   int r = 0;
   size_t rcnt = 0;
@@ -437,9 +427,6 @@ static int floadseg(pagetable_t pagetable, struct file *f, uint64 va, uint64 off
         return -1;
   }
 
-#ifdef __DEBUG_FLOADSEG
-  Log("floadseg: va %p, offset %p, sz 0x%x", va, offset, sz);
-#endif
   return 0;
 
 } 

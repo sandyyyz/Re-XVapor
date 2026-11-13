@@ -87,5 +87,5 @@
 276 renameat2   sys_renameat2
 142 reboot    sys_reboot
 
-34 sync      sys_sync
-81 syncfs    sys_syncfs
+81 sync      sys_sync
+267 syncfs    sys_syncfs

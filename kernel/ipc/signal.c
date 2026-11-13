@@ -41,9 +41,6 @@ int do_sigprocmask(int how, __nullable const sigset_t *set, __nullable sigset_t 
 
     acquire(&t->sigs->siglock);
     if (set) {
-#ifdef __DEBUG_DO_SIGPROCMASK
-        Log("do_sigprocmask: thread %d, how: %d, set: %p", t->tid, how, set->sig);
-#endif
         switch (how) {
             case SIG_BLOCK:
                 t->blocked.sig |= set->sig;
@@ -116,15 +113,9 @@ int signal_handle(struct tcb *t, int sig, __nullable siginfo_t *retinfo) {
     if(t->pending_cnt == 0) {
         return 0; // No pending signals
     }
-#ifdef __DEBUG_SIGNAL_HANDLE
-    // Log("signal_handle: thread %d has %d pending signals", t->tid, t->pending_cnt);
-#endif
     acquire(&t->sig_pending.siglock);
     list_for_each_entry_safe(sig_cur, sig_tmp, &t->sig_pending.list, list) {
         sig_no = sig_cur->info.si_signo;
-#ifdef __DEBUG_SIGNAL_HANDLE
-        // Log("signal_handle: thread %d processing signal %d", t->tid, sig_no);
-#endif
         if (sig > 0 && sig_no != sig) {
             // If a specific signal is requested, skip others
             continue;
@@ -156,20 +147,12 @@ int signal_handle(struct tcb *t, int sig, __nullable siginfo_t *retinfo) {
              * signal vanished before sigtimedwait could see it. */
             continue;
         } else if (sig_act.sa_handler == SIG_DFL) {
-#ifdef __DEBUG_SIGNAL_HANDLE
-            Log("signal_handle: thread %d handle %d with handler SIG_DFL", t->tid, sig_no, sig_act.sa_handler);
-            Log("t->blockd.sig: %p", t->blocked.sig);
-#endif
             // Default action
             signal_default(t, sig_no);
             t->pending_cnt--;
             list_del_reinit(&sig_cur->list);
             kfree(sig_cur); // Free the signal queue
         } else {
-#ifdef __DEBUG_SIGNAL_HANDLE
-            Log("signal_handle: thread %d handle %d with handler %p", t->tid, sig_no, sig_act.sa_handler);
-            Log("t->blockd.sig: %p", t->blocked.sig);
-#endif
             // Custom handler
             if(do_handle_signal(t, sig_no, &sig_act) != 0) {
                 Warn("Failed to handle signal %d for thread %d", sig_no, t->tid);
@@ -212,10 +195,6 @@ static int setup_rt_frame(struct sigaction *sig, sig_t signo, sigset_t *set, str
 
     tf->ra = (uint64)SIGRETURN; // trampoline to call sigreturn syscall
     tf->sp = (uint64)frame;
-#ifdef __DEBUG_SETUP_RT_FRAME
-    walk_va(myproc()->mm.pagetable, SIGRETURN);
-    walk_va(myproc()->mm.pagetable, TRAMPOLINE);
-#endif
     if (sig->sa_flags & SA_SIGINFO) {
         tf->epc = (uint64)sig->sa_sigaction;
         tf->a0 = (uint64)signo; /* a0: signal number */
@@ -409,9 +388,6 @@ int signal_send(siginfo_t *info, struct tcb *t) {
      * lock acquisition, otherwise two senders race past the check and
      * both enqueue the same signal */
     if (sig_existed(t, sig)) {
-#ifdef __DEBUG_SIGNAL_SEND
-        Warn("signal_send : signal %d already exists in pending queue", sig);
-#endif
         release(&t->sig_pending.siglock);
         kfree(q);
         return -1;

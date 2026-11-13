@@ -46,25 +46,57 @@ trapinithart(void)
   w_stvec((uint64)kernelvec);
 }
 
+/* Kill the whole thread group on an unrecoverable user fault: a bad
+ * address (NULL/wild deref, stack overflow into the guard page), a
+ * permission violation, or OOM while servicing the fault. Used to be
+ * panic("usertrap: page fault") -- i.e. ANY userspace segfault took
+ * down the kernel. Call WITHOUT p->mm.lock held. */
+static void
+pgfault_kill(struct proc *p, const char *why)
+{
+  struct tcb *t;
+  printf("user fault: pid %d killed (%s at %p)\n", p->pid, why, r_stval());
+  list_for_each_entry(t, &p->tg.threads, threads) {
+    thread_setkilled(t);
+  }
+  proc_setkilled(p);
+  thread_exit(-1);
+}
+
 static void pgfault_handler() {
   uint64 va = PGROUNDDOWN(r_stval());
+  uint64 cause = r_scause();
   struct vma_struct *vma;
   struct proc *p = myproc();
-  struct tcb *t = mythread();
 
   acquire(&p->mm.lock);
   if(!(vma = find_vma(p, va))) {
-    printf("thread %d usertrap: page fault at %p\n", t->tid, va);
-    printf("sepc=%p stval=%p\n", r_sepc(), r_stval());
-    printf("scause=%p\n", r_scause());
-    printf("sstatus=%p\n", r_sstatus());
-    printf("satp=%p\n", r_satp());
-    panic("usertrap: page fault");
+    release(&p->mm.lock);
+    pgfault_kill(p, "invalid address");
+  }
+  /* access-type check against the VMA's permissions: a permission
+   * violation (write to a read-only mapping, any access to
+   * PROT_NONE) must kill the process, not loop forever re-faulting
+   * (mappages would panic "remap" on the already-mapped page) */
+  if((cause == 15 && !(vma->prot & PROT_WRITE)) ||
+     (cause == 13 && !(vma->prot & PROT_READ))) {
+    release(&p->mm.lock);
+    pgfault_kill(p, "permission denied");
+  }
+  /* page already present + access allowed by the VMA: a permission
+   * fault on a mapped page (PTE disagrees with the VMA, e.g. after
+   * mprotect) -- only a kill is a safe answer */
+  {
+    pte_t *pte = walk(p->mm.pagetable, va, 0);
+    if(pte != 0 && (*pte & PTE_V)) {
+      release(&p->mm.lock);
+      pgfault_kill(p, "protected page");
+    }
   }
   char* mem;
   if(!(mem = kzalloc())) {
     release(&p->mm.lock);
-    panic("usertrap: kalloc");
+    pgfault_kill(p, "out of memory");
   }
   /* map with the VMA's protection only: the old code OR-ed PTE_X into
    * every page (W^X violation: PROT_READ|PROT_WRITE mappings became
@@ -83,7 +115,7 @@ static void pgfault_handler() {
   if(mappages(p->mm.pagetable, va, PGSIZE, (uint64)mem, perm) != 0) {
     release(&p->mm.lock);
     kfree(mem);
-    panic("usertrap: mappages");
+    pgfault_kill(p, "mappages failed");
   }
   release(&p->mm.lock);
   if(!is_file) {
@@ -92,13 +124,8 @@ static void pgfault_handler() {
   }
   size_t rcnt = 0;
   if(fp->fops->read(fp, 1, va, fileoff, PGSIZE, &rcnt) != 0) {
-    printf("thread %d usertrap: read file %s failed\n", t->tid, fp->info.path);
-    printf("sepc=%p stval=%p\n", r_sepc(), r_stval());
-    printf("scause=%p\n", r_scause());
-    printf("sstatus=%p\n", r_sstatus());
-    printf("satp=%p\n", r_satp());
     fileclose(fp, 0);
-    panic("usertrap: read file failed");
+    pgfault_kill(p, "file read failed");
   }
   fileclose(fp, 0);
   // release(&p->mm.lock);
@@ -113,12 +140,6 @@ void
 usertrap(void)
 {
   int which_dev = 0;
-#ifdef __DEBUG_UTRAP
-  // walk_va(myproc()->mm.pagetable, THREAD_TRAPFRAME(mythread()->tidx));
-  // walk_va(myproc()->mm.pagetable, TRAMPOLINE);
-  // walk_va(myproc()->mm.pagetable, mythread()->trapframe->sp);
-  // printf_green("thread %d usertrap!\n", mythread()->tid);
-#endif
 // check SPP bit in sstatus
   if((r_sstatus() & SSTATUS_SPP) != 0) {
     printf("\nprocess %d, thread %d\n", myproc()->pid, mythread()->tid);
@@ -209,9 +230,6 @@ usertrapret(void)
 {
   struct proc *p = myproc();
   struct tcb *t = mythread();
-#ifdef __DEBUG_UTRAPRET
-  printf_green("thread %d ready to userret\n", t->tid);
-#endif
   // we're about to switch the destination of traps from
   // kerneltrap() to usertrap(), so turn off interrupts until
   // we're back in user space, where usertrap() is correct.
@@ -223,16 +241,6 @@ usertrapret(void)
 
   // if(t->tid != 1) {
     w_stvec(trampoline_uservec);
-  // } else {
-  //   w_stvec(trampoline_debug_uservec);
-  // }
-  // set up trapframe values that uservec will need when
-  // the process next traps into the kernel.
-  // p->trapframe->kernel_satp = r_satp();         // kernel page table
-  // p->trapframe->kernel_sp = p->kstack + PGSIZE; // process's kernel stack
-  // p->trapframe->kernel_trap = (uint64)usertrap;
-  // p->trapframe->kernel_hartid = r_tp();         // hartid for cpuid()
-
   t->trapframe->kernel_satp = r_satp();         // kernel page table
   t->trapframe->kernel_sp = t->kstack + KSTACK_PAGE * PGSIZE; // thread's kernel stack
   t->trapframe->kernel_trap = (uint64)usertrap;
@@ -278,9 +286,6 @@ kerneltrap()
   uint64 sstatus = r_sstatus();
   uint64 scause = r_scause();
   
-#ifdef __DEBUG_TRAP
-  // printf("kerneltrap: sepc=%p stval=%p scause=%p\n", sepc, r_stval(), scause);
-#endif
 
   // struct proc *p = myproc();
 
@@ -291,9 +296,6 @@ kerneltrap()
     panic("kerneltrap: interrupts enabled");
 
   if((which_dev = devintr()) == 0){
-  #ifdef __DEBUG_TRAP
-    Info("thread %d kerneltrap: unexpected scause %p\n", mythread()->tid, scause);
-  #endif
     printf("unknow devintr()\n");
     printf("scause %p\n", scause);
     printf("sepc=%p stval=%p\n", r_sepc(), r_stval());

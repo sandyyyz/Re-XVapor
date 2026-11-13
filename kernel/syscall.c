@@ -122,15 +122,16 @@ syscall(void)
   num = t->trapframe->a7; // call number
 
     if(num > 0 && num < NELEM(syscalls) && syscalls[num]) {
-#ifdef __DEBUG_SYSCALL
-      printf("thread %d syscall %d: %s\n", t->tid, num, syscall_name[num]);
-#endif
     // Use num to lookup the system call function for num, call it,
     // and store its return value in p->trapframe->a0
     t->trapframe->a0 = syscalls[num]();
     // printf("%d %s: syscall %d\n", p->pid, p->name, num);
   } else {
-    t->trapframe->a0 = -1;
+    /* unknown/unimplemented syscall: -ENOSYS, NOT a bare -1 (= EPERM
+     * to userspace). libc falls back on ENOSYS (e.g. glibc
+     * pthread_create tries clone3 first and falls back to clone) but
+     * gives up on EPERM */
+    t->trapframe->a0 = -ENOSYS;
     Warn("thread %d syscall %d: unknown", t->tid, num);
   }
 }

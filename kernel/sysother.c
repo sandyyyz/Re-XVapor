@@ -137,8 +137,11 @@ uint64 sys_getrandom(void)
         return -1;
     for (uint64 i = 0; i < buflen; i++)
         buf[i] = randkernel();
-    if (copyout(myproc()->mm.pagetable, addr, buf, buflen) < 0)
-        return -1;
+    if (copyout(myproc()->mm.pagetable, addr, buf, buflen) < 0) {
+        kfree(buf); /* was leaked: a repeatable bad user pointer
+                       exhausted the kernel heap */
+        return -EFAULT;
+    }
     kfree(buf);
     return buflen;
 }
@@ -182,7 +185,10 @@ uint64 sys_ppoll() {
     argaddr(1, &nfds);
     argaddr(2, &timeout_ts_addr);
     argaddr(3, &sigmask_addr);
-    return nfds;
+    /* not implemented: reporting every fd "ready" (the old `return
+     * nfds`) made callers spin on unready descriptors. Fail honestly
+     * so libc can fall back (or the caller can bail) */
+    return -ENOSYS;
 }
 
 
@@ -209,6 +215,9 @@ uint64 sys_syslog(void) {
     if (copyin(myproc()->mm.pagetable, buf, addr, sizeof(buf)) < 0) {
         return -1;
     }
+    /* user bytes carry no NUL guarantee: 128 non-zero bytes would run
+     * printf("%s") off the end of the stack buffer */
+    buf[sizeof(buf) - 1] = '\0';
 
     Log("%s", buf);
     return 0;

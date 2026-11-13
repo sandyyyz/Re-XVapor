@@ -16,7 +16,6 @@
 #define SYS_ioctl 29
 #define SYS_mknodat 33
 #define SYS_mkdirat 34
-#define SYS_sync 34
 #define SYS_unlinkat 35
 #define SYS_linkat 37
 #define SYS_umount2 39
@@ -38,7 +37,7 @@
 #define SYS_readlinkat 78
 #define SYS_fstatat 79
 #define SYS_fstat 80
-#define SYS_syncfs 81
+#define SYS_sync 81
 #define SYS_utimensat 88
 #define SYS_exit 93
 #define SYS_exit_group 94
@@ -80,5 +79,6 @@
 #define SYS_mprotect 226
 #define SYS_wait4 260
 #define SYS_prlimit64 261
+#define SYS_syncfs 267
 #define SYS_renameat2 276
 #define SYS_getrandom 278

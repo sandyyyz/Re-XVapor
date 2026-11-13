@@ -188,10 +188,6 @@ int
 mappages(pagetable_t pagetable, uint64 va, uint64 size, uint64 pa, int perm)
 {
 
-#ifdef __DEBUG_MAPPAGES
-  if(va == 0)
-    printf_green("mappages: va %p, size %p, pa %p, perm %p\n", va, size, pa, perm | PTE_V);
-#endif
 
   uint64 a, last;
   pte_t *pte; // uint64
@@ -368,10 +364,6 @@ freewalk(pagetable_t pagetable)
       freewalk((pagetable_t)child);
       pagetable[i] = 0;
     } else if(pte & PTE_V){
-#ifdef __DEBUG_FREEWALK
-      Info("thread %d's trapframe in freewalk: %p\n", mythread()->tid, mythread()->trapframe);
-      Info("panic pte %p, pa %p\n", pte,PTE2PA(pte));
-#endif
       panic("freewalk: leaf");
     }
     //若均无效且无权限(到达已经被移除的叶映射节点)，则不会继续往下递归
@@ -386,9 +378,6 @@ uvmfree(pagetable_t pagetable, uint64 sz)
 {
   if(sz > 0)
     uvmunmap(pagetable, 0, PGROUNDUP(sz)/PGSIZE, 1);
-#ifdef __DEBUG_UVMFREE
-  vmprint(pagetable);
-#endif
   freewalk(pagetable);
 }
 
@@ -405,9 +394,6 @@ uvmcopy(pagetable_t old, pagetable_t new, uint64 sz)
   uint64 pa, i;
   uint flags;
   char *mem;
-#ifdef __DEBUG_UVMCOPY
-  Log("uvmcopy: old %p, new %p, sz %p", old, new, sz);
-#endif
 
   for(i = 0; i < sz; i += PGSIZE){
     if((pte = walk(old, i, 0)) == 0)
@@ -568,11 +554,6 @@ struct trapframe *uvm_thread_trapframe(pagetable_t pagetable, int thread_idx) {
         return NULL;
     }
     
-#ifdef __DEBUG_UVM_THREAD_TRAPFRAME
-    Log("uvm_thread_trapframe: thread_idx %d, pa %p, va %p" ,thread_idx, pa, THREAD_TRAPFRAME(thread_idx));
-    walk_va(pagetable, THREAD_TRAPFRAME(thread_idx));
-
-#endif
     return (struct trapframe *)pa;
 }
 

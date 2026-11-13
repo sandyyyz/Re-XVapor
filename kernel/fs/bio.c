@@ -97,7 +97,11 @@ bget(uint dev, uint blockno)
       return b;
     }
   }
-  panic("bget: no buffers");
+  /* more than NBUF blocks pinned at once (batched blockdev pins 8 per
+   * request): return NULL instead of panicking -- callers propagate
+   * the failure (bread returns NULL -> EIO) */
+  release(&bcache.lock);
+  return 0;
 }
 
 // Return a locked buf with the contents of the indicated block.
@@ -105,15 +109,11 @@ struct buf*
 bread(uint dev, uint blockno)
 {
   struct buf *b;
-#ifdef __DEBUG_BREAD
-  Log("bread: dev %d, blockno %d", dev, blockno);
-#endif
   b = bget(dev, blockno);
+  if(b == 0)
+    return 0;
   if(!b->valid) {
     // read new block from disk
-#ifdef __DEBUG_BREAD
-    Log("bread: read block from disk");
-#endif
     if(virtio_disk_rw(b, 0) != 0) {
       // device read failed: release the buffer, report no data
       brelse(b);
@@ -121,9 +121,6 @@ bread(uint dev, uint blockno)
     }
     b->valid = 1;
   }
-#ifdef __DEBUG_BREAD
-  Log("bread: read block end");
-#endif
   return b; 
 }
 

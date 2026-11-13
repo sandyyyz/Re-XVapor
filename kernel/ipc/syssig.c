@@ -32,16 +32,10 @@ uint64 sys_sigaction() {
     argint(0, &signum);
     argaddr(1, &act_addr);
     argaddr(2, &oldact_addr);
-#ifdef __DEBUG_SYS_SIGACTION
-    Log("[sys_sigaction] signum: %d, act_addr: %p, oldact_addr: %p", signum, act_addr, oldact_addr);
-#endif
     if(act_addr) {
         if(copyin(p->mm.pagetable, (char*) &act, act_addr, sizeof(act)) < 0) {
             return -1;
         }
-#ifdef __DEBUG_SYS_SIGACTION
-    Log("[sys_sigaction] act: sa_handler: %p, sa_flags: %d, sa_mask: %p", act.sa_handler, act.sa_flags, act.sa_mask);
-#endif
     }
     ret = do_sigaction(signum, act_addr ? &act : NULL, oldact_addr ? &oldact : NULL);
     if(!ret && oldact_addr) {
@@ -73,9 +67,6 @@ uint64 sys_rt_sigprocmask() {
     argaddr(1, &set_addr);
     argaddr(2, &oldset_addr);
     arguint64(3, &size);
-#ifdef __DEBUG_SYS_SIGPROCMASK
-    Log("[sys_sigprocmask] how: %d, set_addr: %p, oldset_addr: %p, size %d", how, set_addr, oldset_addr, size);
-#endif
     if(size != sizeof(sigset_t)) {
         Warn("sys_rt_sigprocmask: invalid size %d, expected %d", size, sizeof(sigset_t));
         return -1;
@@ -98,7 +89,21 @@ uint64 sys_sigreturn() {
     struct tcb *t = mythread();
     struct rt_sigframe *rtf = (struct rt_sigframe *)t->trapframe->sp;
 
-    signal_frame_restore(t, rtf);
+    if (signal_frame_restore(t, rtf) != 0) {
+        /* the sigframe lives at a user-controlled sp: if it does not
+         * validate the thread context is untrustworthy -- kill the
+         * thread group instead of returning through a garbage or
+         * half-restored trapframe (and without clearing the pending
+         * mask, which assumes a successful restore) */
+        struct proc *p = myproc();
+        struct tcb *it;
+        printf("sigreturn: pid %d bad sigframe at %p\n", p->pid, rtf);
+        list_for_each_entry(it, &p->tg.threads, threads) {
+            thread_setkilled(it);
+        }
+        proc_setkilled(p);
+        thread_exit(-1);
+    }
     sig_del_set_mask(t->sig_pending.signal, sig_gen_mask(t->sig_processing));
 
     return t->trapframe->a0; 
@@ -132,9 +137,6 @@ uint64 sys_sigtimedwait(void) {
     argaddr(0, &set_addr);
     argaddr(1, &info_addr);
     argaddr(2, &timeout_addr);
-#ifdef __DEBUG_SYS_SIGTIMEDWAIT
-    Log("[sys_sigtimedwait] set_addr: %p, info_addr: %p, timeout_addr: %p", set_addr, info_addr, timeout_addr);
-#endif
 
     if(!set_addr)
         return -EINVAL;

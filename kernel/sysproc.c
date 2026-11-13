@@ -53,10 +53,6 @@ uint64 sys_clock_nanosleep(void) {
   acquire(&tickslock);
   ticks0 = ticks;
 
-#ifdef __DEBUG_SYS_CLOCK_NANOSLEEP
-  Log("[sys_clock_nanosleep] clock_id: %d, flags: %d, addr0: %p, addr1: %p", clock_id, flags, (void *)addr0, (void *)addr1);
-  Log("req_sec: %d, req_nsec %d, rticks: %d", req.tv_sec, req.tv_nsec, rticks);
-#endif
   if(req.tv_sec == INT_MAX){
     // Warn("INTMAX sec in sys_clock_nanosleep, set to 1 sec\n");
     req.tv_sec = 1;
@@ -90,9 +86,6 @@ uint64 sys_clock_nanosleep(void) {
       release(&tickslock);
       return -1;
     }
-#ifdef __DEBUG_SYS_CLOCK_NANOSLEEP
-    Log("[sys_clock_nanosleep] copyout rem: sec: %d, nsec: %d", rem.tv_sec, rem.tv_nsec);
-#endif
   }
   release(&tickslock);
   if(is_invalid)
@@ -141,9 +134,6 @@ uint64 sys_nanosleep(void)
             release(&tickslock);
             return -1;
         }
-#ifdef __DEBUG_SYS_NANOSLEEP
-        Log("[sys_nanosleep] ticks: %d, ticks0: %d, rticks: %d", ticks, ticks0, rticks);
-#endif
         thread_sleep(&ticks, &tickslock, NULL);
     }
     if(addr1) {
@@ -245,9 +235,6 @@ uint64 sys_clone(void) {
   argaddr(2, &ptid);
   argaddr(3, &tls);
   argaddr(4, &ctid);
-#ifdef __DEBUG_SYS_CLONE
-  Log("[sys_clone] flags: 0x%x, stack: %p, ptid: %d, tls: %p, ctid: %p", flags, stack, ptid, tls, ctid);
-#endif
   return do_clone(flags, stack, ptid, tls, ctid);
 }
 
@@ -294,10 +281,6 @@ uint64 sys_brk(void) {
   uint64 oldsz;
 
   argaddr(0, &addr);
-  #ifdef __DEBUG_BRK
-  Log("[sys_brk] %p", addr);
-  Log("[sys_brk] oldsize %p", myproc()->sz);
-  #endif
   
   if(addr >= MAXVA || addr >= BRKTOP) {
     Warn("brk %p failed\n", addr);
@@ -385,9 +368,6 @@ uint64 sys_tkill(void) {
 
   argint(0, &tid);
   arguint64(1, &sig);
-#ifdef __DEBUG_SYS_TKILL
-  Log("[sys_tkill] tid: %d, sig: %d", tid, sig);
-#endif
   return thread_kill(tid, sig);
 }
 /**
@@ -403,9 +383,6 @@ uint64 sys_tgkill(void) {
   argint(0, &tgid);
   argint(1, &tid);
   argint(2, &sig);
-#ifdef __DEBUG_SYS_TGKILL
-  Log("[sys_tgkill] tgid: %d, tid: %d, sig: %d", tgid, tid, sig);
-#endif
   return thread_group_kill(tgid, tid, sig);
 }
 
@@ -434,9 +411,6 @@ uint64 sys_set_tid_address(void) {
   uint64 addr;
   argaddr(0, &addr);
   struct tcb *t = mythread();
-#ifdef __DEBUG_SYS_STID_ADDRESS
-  Log("[sys_set_tid_address] tid: %d, addr: %p", t->tid, addr);
-#endif
   t->clear_child_tid = addr;
   return (uint64)t->tid;
 } 
@@ -479,15 +453,6 @@ static int do_prlimit(struct proc *p, uint32 resource, struct rlimit *new_rlim, 
   if (resource >= RLIM_NLIMITS)
       return -EINVAL;
 
-#ifdef __DEBUG_DO_PRLIMIT
-  Log("[do_prlimit] resource: %d, new_rlim: %p, old_rlim: %p", resource, new_rlim, old_rlim);
-  if(new_rlim) {
-      Log("[do_prlimit] new_rlim->rlim_cur: %d, new_rlim->rlim_max: %d", new_rlim->rlim_cur, new_rlim->rlim_max);
-  }
-  if(old_rlim) {
-      Log("[do_prlimit] old_rlim->rlim_cur: %d, old_rlim->rlim_max: %d", old_rlim->rlim_cur, old_rlim->rlim_max);
-  } 
-#endif
   struct rlimit *rlim = p->rlim + resource;
   if (!retval) {
       if (old_rlim)
@@ -639,10 +604,6 @@ uint64 sys_futex(void) {
   argaddr(4, &uaddr2);
   arguint32(5, &val3);
 
-#ifdef __DEBUG_SYS_FUTEX
-  Log("[sys_futex] uaddr: %p, futex_op: %d, val: %d, timeout_addr: %p, val2: %d, uaddr2: %p, val3: %d", 
-      uaddr, futex_op, val, timeout_addr, val2, uaddr2, val3);
-#endif
   if(futex_need_timeout(futex_op) && timeout_addr) {
       if (copyin(myproc()->mm.pagetable, (char *)&timeout, timeout_addr, sizeof(struct timespec)) < 0) {
           Warn("sys_futex: copyin timeout failed\n");

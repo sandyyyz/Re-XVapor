@@ -7,7 +7,7 @@
 #define NCPU          8  // maximum number of CPUs
 #define NOFILE       256  // open files per process
 #define NFILE       1024  // open files per system
-#define NINODE       50  // maximum number of active i-nodes
+#define NINODE       128 // maximum number of active i-nodes
 #define NDEV         10  // maximum major device number
 #define ROOTDEV       1  // device number of file system root disk
 #define BLOCKMAJOR   1  // major number of block device
@@ -18,7 +18,7 @@
 #define MAXENV       64  // max exec environment variables
 #define MAXOPBLOCKS  10  // max # of blocks any FS op writes
 #define LOGSIZE      (MAXOPBLOCKS*3)  // max data blocks in on-disk log
-#define NBUF         (MAXOPBLOCKS*3)  // size of disk block cache
+#define NBUF         64  // size of disk block cache (batched blockdev pins up to 8/request)
 #define FSSIZE       2000  // size of file system in blocks
 #define MAXPATH      256   // maximum file path name
 #define MAXVFSSIZE   4  // size of file system in blocks

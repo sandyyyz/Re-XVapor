@@ -178,9 +178,6 @@ void thread_mapstacks(pagetable_t kpgtbl)
         panic("thread_mapstacks: mappages failed");
       }
     }
-#ifdef __DEBUG_THREAD_MAPSTACKS
-    Log("thread %d map with kstack base %p, kstack top %p", t - tcb_pool + 1, va + KSTACK_PAGE * PGSIZE , va);
-#endif
   }
 }
 
@@ -244,9 +241,6 @@ allocproc(void)
 // found:
   p->pid = allocpid();
   p->pgid = p->pid; // process group id, equals to pid
-#ifdef __DEBUG_ALLOCATE_PROC
-  Info("proc %d allocated, pcb %p\n", p->pid, p);
-#endif
   pcb_q_change_state(p, USED);
   // process family tree
   p->first_child = NULL;
@@ -264,9 +258,6 @@ allocproc(void)
   // mm_struct
   initlock(&p->mm.lock, "mm_lock");
   p->mm.pagetable = proc_pagetable(p);
-#ifdef __DEBUG_ALLOCATE_PROC
-  Info("proc %d's pagetable = %p\n", p->pid, p->mm.pagetable);
-#endif
   INIT_LIST_HEAD(&p->mm.vma_list);
   p->mm.max_vma = MMAP_MAX_ADDR_START;
 
@@ -320,9 +311,6 @@ void freeproc(struct proc *p)
   // p->trapframe = 0;
 
 
-#ifdef __DEBUG_FREEPROC
-  Log("thread %d freeproc %d", mythread()->tid, p->pid);
-#endif
 
   /**
    * Free any threads still linked in p's group (e.g. the fork failure
@@ -382,9 +370,6 @@ void freeproc(struct proc *p)
   // change to UNUSED state
   pcb_q_change_state(p, UNUSED);
   release(&p->lth_exitlock);
-#ifdef __DEBUG_FREEPROC
-  Log("thread %d freeproc %d end", mythread()->tid, p->pid);
-#endif
 }
 
 // Create a user page table for a given process, with no user memory,
@@ -414,16 +399,6 @@ proc_pagetable(struct proc *p)
     uvmfree(pagetable, 0);
     return 0;
   }
-
-  // printf_green("trampoline : %p, __user_rt_sigreturn %p", (uint64)trampoline, (uint64) __user_rt_sigreturn);
-  // map the trapframe page just below the trampoline page, for
-  // trampoline.S.
-  // if(mappages(pagetable, TRAPFRAME, PGSIZE,
-  //             (uint64)(p->trapframe), PTE_R | PTE_W) < 0){
-  //   uvmunmap(pagetable, TRAMPOLINE, 1, 0);
-  //   uvmfree(pagetable, 0);
-  //   return 0; 
-  // }
 
   return pagetable;
 }
@@ -484,10 +459,6 @@ userinit(void)
 
   p->sz = sz; // TODO: how large?? maybe bug here
 
-#ifdef __DEBUG_USERINIT
-  Log("userinit: proc %d, pagetable %p, sz %p, initcode_len %p, sz - 64 * PGSIZE: %p", 
-      p->pid, p->mm.pagetable, sz, initcode_len, sz - 64 *PGSIZE);
-#endif
 
   // prepare for the very first "return" from kernel to user.
 
@@ -531,19 +502,6 @@ fork(void)
   int i, pid;
   struct proc *np;
   struct proc *p = myproc();
-  // struct tcb  *t = mythread();
-  // Allocate process.
-  // return with np->lock held
-  // if((np = allocproc()) == 0){
-  //   return -1;
-  // }
-  // if((t = alloc_thread(thread_forkret)) == 0) {
-  //   freeproc(np);
-  //   return -1;
-  // }
-
-  // // make the allocated thread be the group leader
-  // proc_join_thread(np, t, NULL);
   if((np = create_proc()) == 0) {
     return -1;
   }
@@ -654,12 +612,10 @@ int do_clone(int flags, uint64 stack, uint64 ptid, uint64 tls, uint64 ctid)
 
   if(flags & CLONE_THREAD) {
     // if CLONE_THREAD, we just create a new thread in the same process
-#ifdef __DEBUG_DO_CLONE
-    printf("CLONE_THREAD\n");
-#endif
     if((t = alloc_thread(thread_forkret)) == 0)
-      return -1;
-    if(proc_join_thread(p, t, NULL) < 0) {
+      return -EAGAIN; /* tcb pool exhausted */
+    int jret = proc_join_thread(p, t, NULL);
+    if(jret < 0) {
       /* unlink from the group and drop the count proc_join_thread
        * took, then free (free_thread returns with t->lock held, and
        * the lock must be released afterwards) */
@@ -669,12 +625,12 @@ int do_clone(int flags, uint64 stack, uint64 ptid, uint64 tls, uint64 ctid)
       atomic_fetch_dec(&p->tg.thread_cnt);
       free_thread(t);
       release(&t->lock);
-      return -1;
+      return jret; /* -EAGAIN (thread limit) or -ENOMEM */
     }
   } else {
     // allocate a process
     if((np = create_proc()) == 0) {
-      return -1;
+      return -EAGAIN; /* proc table or pid space exhausted */
     }
     t = np->tg.group_leader;
     acquire(&t->lock);
@@ -690,46 +646,28 @@ int do_clone(int flags, uint64 stack, uint64 ptid, uint64 tls, uint64 ctid)
   t->trapframe->a0 = 0;
 
   if(flags & CLONE_SETTLS) {
-#ifdef __DEBUG_DO_CLONE
-    printf("CLONE_SETTLS\n");
-#endif
     t->trapframe->tp = tls; // set the tp register
   }
   if(flags & CLONE_CHILD_SETTID) {
-#ifdef __DEBUG_DO_CLONE
-    printf("CLONE_CHILD_SETTID\n");
-#endif
     if(copyout(p->mm.pagetable, ctid, (char *)&t->tid, sizeof(t->tid)) < 0) {
       goto bad;
     }
     t->set_child_tid = ctid; // for debug
   }
   if(flags & CLONE_CHILD_CLEARTID) {
-#ifdef __DEBUG_DO_CLONE
-    printf("CLONE_CHILD_CLEARTID\n");
-#endif
     // clear when exit
     t->clear_child_tid = ctid;
   }
   if(stack) {
-#ifdef __DEBUG_DO_CLONE
-    printf("set stack to %p\n", stack);
-#endif
     t->trapframe->sp = stack;
   }
   if(flags & CLONE_SIGHAND) {
-#ifdef __DEBUG_DO_CLONE
-    printf("CLONE_SIGHAND\n");
-#endif
     t->sigs = p->tg.group_leader->sigs; // share the signal handler
     atomic_fetch_add(&t->sigs->ref, 1); // increment the reference count
   } else {
     sighandinit(t); // init the signal handler
   }
   if(flags & CLONE_PARENT_SETTID) {
-#ifdef __DEBUG_DO_CLONE
-    printf("CLONE_PARENT_SETTID\n");
-#endif
     // set the parent tid
     if(copyout(p->mm.pagetable, ptid, (char *)&t->tid, sizeof(t->tid)) < 0) {
       goto bad;
@@ -752,9 +690,6 @@ int do_clone(int flags, uint64 stack, uint64 ptid, uint64 tls, uint64 ctid)
      * the same page tables on exit (double free). Reject it until mm
      * sharing is implemented properly; note CLONE_THREAD implies
      * CLONE_VM and is handled in the in-process branch above. */
-#ifdef __DEBUG_DO_CLONE
-    printf("CLONE_VM (cross-process) rejected\n");
-#endif
     release(&t->lock);
     freeproc(np);
     release(&np->lock);
@@ -768,14 +703,8 @@ int do_clone(int flags, uint64 stack, uint64 ptid, uint64 tls, uint64 ctid)
   }
   // just not support right now
   if(flags & CLONE_FS) {
-#ifdef __DEBUG_DO_CLONE
-    printf("CLONE_FS\n");
-#endif
   }
   if(flags & CLONE_FILES) {
-#ifdef __DEBUG_DO_CLONE
-    printf("CLONE_FILES\n");
-#endif
   }
   if(proc_copy_vma(p, np) < 0) {
     release(&t->lock);
@@ -796,11 +725,6 @@ int do_clone(int flags, uint64 stack, uint64 ptid, uint64 tls, uint64 ctid)
   release(&np->mm.lock);
   release(&p->mm.lock);
   np->sz = p->sz;
-#ifdef __DEBUG_DO_CLONE
-  Log("do_clone: old proc %d, sz %p, oldt->trapframe->sp %p", p->pid, p->sz, p->tg.group_leader->trapframe->sp);
-  Log("do_clone: np %d, sz %p, t->trapframe->sp %p", np->pid, np->sz, t->trapframe->sp);
-  Log("flags = %p ", flags);
-#endif
   // increment reference counts on open file descriptors.
   // child process "open" the files
   for(i = 0; i < NOFILE; i++)
@@ -978,14 +902,8 @@ wait_one(uint64 addr)
       return -1;
     }
 
-#ifdef __DEBUG_WAIT
-    Info("thread %d wait, ready to sleep\n", mythread()->tid);
-#endif
     // Wait for a child to exit.
     thread_sleep(p, &wait_lock, NULL);  //DOC: wait-sleep
-#ifdef __DEBUG_WAIT
-    Info("thread %d wait, waked up\n", mythread()->tid);
-#endif
   }
 }
 
@@ -1058,8 +976,12 @@ pid_t wait4(pid_t pid, uint64 pstatus, int options) {
  * @return child process's pid
  */
 pid_t waitpid(pid_t pid, uint64 wstatus, int options) {
+  /* process groups are not supported (every proc is its own group):
+   * pid == 0 (wait for this process group) and pid < -1 (wait for
+   * process group -pid) have nothing to wait for; -EINVAL instead of
+   * the old panic. */
   if(pid < -1 || pid == 0) {
-    panic("waitpid: not support pid < -1 || pid == 0 right now!, for no process group!");
+    return -EINVAL;
   }
   if(pid == -1 && options == 0) {
     return wait_one(wstatus);
@@ -1082,9 +1004,6 @@ proc_kill(int pid, sig_t sig)
     for(p = proc; p < &proc[NPROC]; p++){
       acquire(&p->lock);
       if(p->pid == pid){
-  #ifdef __DEBUG_PROC_KILL
-        Log("kill: pid %d, name %s, sig %d ", p->pid, p->name, sig);
-  #endif //__DEBUG_KILL
         proc_sendsignal_all_thread(p, sig, 0); // send signal to all threads in the process
         release(&p->lock);
         return 0;

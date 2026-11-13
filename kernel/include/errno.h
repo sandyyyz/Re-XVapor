@@ -99,6 +99,9 @@
 #define	EBADF		 9	/* Bad file number */
 #define	ECHILD		10	/* No child processes */
 #define	EAGAIN		11	/* Try again */
+#ifndef ENOSYS
+#define	ENOSYS		38	/* Function not implemented */
+#endif
 #define	ENOMEM		12	/* Out of memory */
 #define	EACCES		13	/* Permission denied */
 #define	EFAULT		14	/* Bad address */

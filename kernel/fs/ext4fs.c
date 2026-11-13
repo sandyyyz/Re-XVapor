@@ -318,10 +318,6 @@ struct inode *ext4_namei(char *rel_path) {
     if (get_absolute_path(rel_path, cwd, abs_path, sizeof(abs_path)) < 0) {
         return NULL;
     }
-    if (abs_path == NULL) {
-        printf("[ext4] get_absolute_path error!\n");
-        return NULL;
-    }
     if((ext4_i = ext4_ialloc()) == NULL) {
         printf("[ext4] ext4_ialloc error!\n");
         return NULL;
@@ -380,9 +376,6 @@ int ext4_vfread(struct file *fp, int user_dst, uint64 dst, int64_t off, size_t s
     } else {
         kbuf = (char *)dst;
     }
-    #ifdef __DEBUG_EXT4_VFREAD
-    Log("[ext4] ext4_vfread: kbuf = %p, dst = %p, size = %d", kbuf, dst, size);
-    #endif
     if((r = ext4_fread(efp, kbuf, (size_t)size, (size_t*) rcnt)) != EOK) {
         printf("[ext4] ext4_fread error! r=%d\n", r);
         if(user_dst) {
@@ -391,9 +384,6 @@ int ext4_vfread(struct file *fp, int user_dst, uint64 dst, int64_t off, size_t s
         return r;
     }
     fp->fpos = efp->fpos;
-    #ifdef __DEBUG_EXT4_VFREAD
-    Log("[ext4] ext4_vfread: finish, kbuf = %p, dst = %p, size = %d", kbuf, dst, size);
-    #endif
     if(user_dst) {
         if(copyout(myproc()->mm.pagetable, dst, kbuf, *rcnt) != EOK) {
             printf("[ext4] copyout error! r=%d\n", r);
@@ -402,9 +392,6 @@ int ext4_vfread(struct file *fp, int user_dst, uint64 dst, int64_t off, size_t s
         }
         kfree(kbuf);
     }
-    #ifdef __DEBUG_EXT4_VFREAD
-    Log("[ext4] ext4_vfread: copyout finish, kbuf = %p, dst = %p, size = %d", kbuf, dst, size);
-    #endif
     return r;
 }
 
@@ -586,18 +573,12 @@ isdir:
     if(fp->type == FD_DEVICE) {
         dev_t dev = ext4_inode_get_dev(&inode);
         fp->major = major(dev);
-#ifdef __DEBUG_EXT4_VFOPEN
-        Log("[ext4] ext4_vfopen: device file opened, major = %d, path = %s", fp->major, path);
-#endif
     }
         
     return r;
 }
 
 int ext4_vfclose(struct file *fp) {
-    #ifdef __DEBUG_EXT4_VFCLOSE
-    Log("[ext4] ext4_vfclose: fp = %p", fp);
-    #endif
     int r = EOK;
     struct ext4_file *efp = fp->private_data;
     if(!efp) {
@@ -974,9 +955,6 @@ int ext4_vfaccess(char *path, int amode, int flags) {
     }
     inode_amode = ext4_inode_get_mode(sb, &inode);
 
-#ifdef __DEBUG_EXT4_VFACCESS
-    Log("[ext4] ext4_vfaccess: path = %s, amode = %d, inode_amode = %d", path, amode, inode_amode);
-#endif
 
     if(amode & R_OK) {
         if(!(inode_amode & S_IRUSR)) {

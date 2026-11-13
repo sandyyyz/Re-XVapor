@@ -19,12 +19,14 @@ struct timespec ts100ms = { .tv_sec = 0, .tv_nsec = 100000000 };
 struct timespec ts300ms = { .tv_sec = 0, .tv_nsec = 300000000 };
 
 int main(void) {
-    /* 1. value mismatch: WAIT must return immediately (EAGAIN-ish, not sleep) */
+    /* 1. value mismatch: WAIT must fail immediately with EWOULDBLOCK
+     * (EWOULDBLOCK == EAGAIN on Linux), not sleep and not fake success */
     {
         unsigned int val = 1;
         long r = syscall(98, &val, 0 /*FUTEX_WAIT*/, 2 /*mismatch*/, NULL, 0, 0);
         printf("mismatch wait ret=%ld errno=%d\n", r, errno);
-        CHECK(r == 0 || r == -EAGAIN, "futex_wait value mismatch returns immediately");
+        CHECK(r == -1 && errno == EAGAIN,
+              "futex_wait value mismatch returns EAGAIN immediately");
     }
 
     /* 2. timeout: WAIT with 100ms timeout must return in ~100ms, not hang */
