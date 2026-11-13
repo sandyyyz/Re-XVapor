@@ -26,7 +26,6 @@ struct cpu {
 extern struct cpu cpus[NCPU];
 
 
-// enum procstate { UNUSED, USED, SLEEPING, RUNNABLE, RUNNING, ZOMBIE, PROC_STATEMAX };
 // --> UNUSED, USED, ZOMBIE
 enum procstate {UNUSED, USED, ZOMBIE, PROC_STATEMAX };
 
@@ -47,8 +46,6 @@ struct proc {
   uint64 sz;                   // Size of process memory (bytes)
   // pagetable_t pagetable;       // User page table(put in mm_struct now)
 
-  // struct trapframe *trapframe; // data page for trampoline.S
-  // struct context context;      // swtch() here to run process
   int ofile_cnt;            // Number of open files
   struct file *ofile[NOFILE];  // Open files
 

@@ -103,14 +103,6 @@ struct inode {
 };
 
 
-struct superblock {
-  int major;        // Driver major number from it superblocks is stored in.
-  int minor;        // Driver major number from it superblocks is stored in.
-  uint blocksize;  // Block size of this superblock
-  void *fs_info;    // Filesystem-specific info
-
-  int flags;       // Superblock Falgs to map its usage
-};
 
 // map major device number to device functions.
 struct devsw {

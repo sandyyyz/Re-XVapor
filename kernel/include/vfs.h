@@ -106,7 +106,6 @@ struct fs_ops {
     int             (*mount) (struct inode *devi, struct inode *ip);
     int             (*unmount) (struct inode *devi);
     struct inode*   (*getroot)(int major, int minor);
-    void            (*readsb)(int dev, struct superblock *sb);
     struct inode*   (*ialloc)(uint dev, short type);
     uint            (*balloc)(uint dev);
     void            (*bzero)(int dev, int bno);

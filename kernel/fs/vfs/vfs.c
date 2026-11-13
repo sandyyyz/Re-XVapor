@@ -16,7 +16,6 @@
 
 
 
-struct superblock sb[NDEV];
 
 /*
  * This is te representation of mounted lists.
