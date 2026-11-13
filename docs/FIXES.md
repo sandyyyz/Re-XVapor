@@ -589,3 +589,35 @@ The only remaining consumer was the deleted ext4_ipool.
 Surviving VFS design: fops/fsops path-based ops tables, vfs_fs[] type
 table + vfs_mount_table + vfs_resolve_fs (the syscall dispatch
 spine), get_absolute_path/substr_cmp utilities, cinfo.path cwd.
+
+# Backlog batch 8 (`fix/backlog-8`)
+Directory structure and naming pass. Moves only (`git mv`, history
+kept); no file contents were modified except Makefile include paths
+and the dead-target cleanup.
+
+- fs/lwext4/{src,include}: 21 lwext4 .c + 28 headers, byte-for-byte
+  pristine, resolved via -I (kernel/Makefile -Ifs/lwext4/include,
+  user/Makefile likewise - init.c's include of file.h reaches
+  ext4.h through the kernel headers)
+- fs/ext4/: the ext4fs.c glue + ext4fs.h - ours, visibly separated
+  from the vendor tree it wraps
+- arch/riscv/: kernel/asm (entry/kernelvec/swtch/trampoline/sigret)
+  + arch/qemu (console/plic/uart) merged - one machine layer
+- proc/: sched/ renamed (proc.c/thread.c/sched.c - it was process
+  management, not scheduling); trap.c split out into trap/
+- syscall/: the three top-level orphans syscall.c/sysproc.c/
+  sysother.c now live together (sysfile.c/syssig.c stay with their
+  subsystems)
+- lock/: atomic/ renamed - spinlock.c/sleeplock.c are locks; the
+  real atomics are inline in atomic.h
+- fs/vfs/vfs.c flattened to fs/vfs.c
+- root Makefile: dead mkfs target (referenced files removed in
+  b6-2) and commented-out uprogs-list targets dropped
+- user/: stale 'shell' SUBDIRS entry dropped; .o/.d build garbage
+  removed from user/src and user/init
+
+kernel/include/ is down to 51 headers, all native (28 lwext4 headers
+moved out); the 4 generated syscall headers and the user-ABI headers
+stay put deliberately (wide reference surface, low win).
+
+regression: 73/73 green on smp=1 and smp=2 after every batch.
