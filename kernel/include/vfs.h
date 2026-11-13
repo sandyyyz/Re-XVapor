@@ -37,16 +37,6 @@ typedef enum vfs_type {
  * mounted device. It is used when it is not possible retrive the
  * vfs_filesystem from the inode.
  */
-struct vfs {
-    int major;
-    int minor;
-    int flag;
-    struct vfs_filesystem *fs_t;
-    struct list_head fs_next; // Next mounted on vfs
-  };
-#define VFS_FREE 0
-#define VFS_USED 1
-
   
 struct mount_point {
     char *mp; // Mount point 
@@ -108,7 +98,6 @@ int register_fs(struct vfs_filesystem *fs);
 void fsinit(int dev);
 void install_rootfs(void);
 void init_vfssw(void);
-void init_vfsmlist(void);
 
 int get_absolute_path(const char *path, const char *cwd, char *absolute_path, size_t dstsz);
 void init_vfs_mtable();

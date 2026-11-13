@@ -16,17 +16,6 @@
 
 
 
-/*
- * This is te representation of mounted lists.
- * It is defferent from the vfssw, because it is mapping the mounted
- * on filesystem per (major, minor)
- */
-struct {
-    struct spinlock lock;
-    struct list_head fs_list;
-  } vfsmlist;
-  
-struct vfs *rootfs; // It is the golbal pointer to root fs entry
 
 struct {
     struct spinlock lock;
@@ -41,30 +30,6 @@ struct {
     struct mount_point mount_points[MAX_MOUNTS];
 } vfs_mount_table;
 
-static struct {
-  struct spinlock lock;
-  struct vfs vfsentry[MAXVFSSIZE];
-} vfspool;
-
-struct vfs*
-allocvfs()
-{
-  struct vfs *vfs;
-
-  acquire(&vfspool.lock);
-  for (vfs = &vfspool.vfsentry[0]; vfs < &vfspool.vfsentry[MAXVFSSIZE]; vfs++) {
-    if (vfs->flag == VFS_FREE) {
-      vfs->flag |= VFS_USED;
-      release(&vfspool.lock);
-
-      return vfs;
-    }
-  }
-  release(&vfspool.lock);
-
-  return 0;
-}
-
 void init_vfs_mtable() {
   memset(&vfs_mount_table, 0, sizeof(vfs_mount_table));
   initlock(&vfs_mount_table.lock, "vfs_mount_table");
@@ -75,61 +40,23 @@ void init_vfs_mtable() {
 }
 
 
-// Add rootvfs on the list
 void
 install_rootfs(void)
 {
-  if ((rootfs = allocvfs()) == 0) {
-    panic("Failed on rootfs allocation");
-  }
-
-  rootfs->major = BLOCKMAJOR;
-  rootfs->minor = ROOTDEV;
-
   struct vfs_filesystem *fst = getfs(ROOTFSTYPE);
-  // printf("fst = %s\n", fst->name);
-  // printf("fst = %d\n", fst->type);
   if (fst == 0) {
     panic("The root fs type is not supported");
   }
 
-  rootfs->fs_t = fst;
-
-  acquire(&vfsmlist.lock);
-  list_add_tail(&(rootfs->fs_next), &(vfsmlist.fs_list));
-  release(&vfsmlist.lock);
-  
-  // mount the rootfs to the root directory
+  /* mount the root fs on "/" and register it in the type table */
   if(vfs_mount(fst, "/") < 0) {
     panic("Failed to mount rootfs");
   }
-  // add the rootfs to the vfs table
   if(addfs(fst) < 0) {
     panic("Failed to add rootfs to the vfs table");
   }
 }
 
-void
-init_vfsmlist(void)
-{
-  initlock(&vfsmlist.lock, "vfsmlist");
-  initlock(&vfspool.lock, "vfspol");
-  INIT_LIST_HEAD(&(vfsmlist.fs_list));
-}
-
-struct vfs*
-get_vfs_entry(int major, int minor)
-{
-  struct vfs *vfs;
-
-  list_for_each_entry(vfs, &(vfsmlist.fs_list), fs_next) {
-    if (vfs->major == major && vfs->minor == minor) {
-      return vfs;
-    }
-  }
-
-  return 0;
-}
 
 void
 init_vfssw(void)

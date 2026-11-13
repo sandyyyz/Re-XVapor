@@ -21,8 +21,6 @@
 #define NBUF         64  // size of disk block cache (batched blockdev pins up to 8/request)
 #define FSSIZE       2000  // size of file system in blocks
 #define MAXPATH      256   // maximum file path name
-#define MAXVFSSIZE   4  // size of file system in blocks
-#define MAXBDEV       4  // maximum numbers of block devices
 
 #define NPROCID     (1 << 16) // maximum number of process IDs
 #define NPROC_GROUP  64 // maximum number of process groups

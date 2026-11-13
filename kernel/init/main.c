@@ -20,7 +20,6 @@ extern void _entry();
 
 static void initfss() {
   init_vfssw();   // init vfs switch list
-  init_vfsmlist();  // init mount list
   init_vfs_mtable(); // init vfs mount table
   
   if(init_ext4fs() < 0) {
