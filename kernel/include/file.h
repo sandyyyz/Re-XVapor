@@ -72,6 +72,13 @@ struct file {
   void *private_data; // filesystem-specific data; just used for ext4 right now. maybe a ext4_file or ext4_dir
   struct file_info info;
   uint64 fpos; // file position
+  /* serializes the ext4 seek+read/write sequences below: they iterate
+   * the shared private_data (struct ext4_file) position across I/O
+   * sleeps, so two concurrent users of the same struct file (e.g.
+   * parent and child faulting in pages of the same file-backed VMA,
+   * or two threads using one fd) can interleave and read/write at
+   * the other's file offset */
+  struct sleeplock flock;
   ext4_dir dir; // directory entry. just used for ext4, and don't use a pointer because of lacking a small memory allocator in kernel right now
   
 };

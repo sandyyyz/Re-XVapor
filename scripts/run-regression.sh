@@ -11,7 +11,7 @@ TIMEOUT="${2:-300}"
 # 2 CPUs (regression on the multi-core scheduling path)
 SMPN="${SMP:-1}"
 ROOT="$(git rev-parse --show-toplevel)"
-TESTS=(futex_test lifecycle_test panic_test iovec_test dirent_test backlog2_test sigwait_test exec_overlap_test stress_test fault_test pthread_test)
+TESTS=(futex_test lifecycle_test panic_test iovec_test dirent_test backlog2_test sigwait_test exec_overlap_test stress_test fault_test pthread_test dynamic_test)
 BUILD_DIR="$ROOT/user/test/regression/build"
 BACKUP="$ROOT/scripts/sdcard-rv.img.pristine"
 CMD="$(mktemp /tmp/opencode/cmd-reg.XXXXXX)"
@@ -30,8 +30,16 @@ echo "==> building regression tests"
 for t in "${TESTS[@]}"; do
     extra=""
     [ "$t" = "pthread_test" ] && extra="-lpthread"
-    riscv64-linux-gnu-gcc -static -O2 -w $extra \
-        -o "$BUILD_DIR/$t" "user/test/regression/$t.c"
+    # dynamic_test is the dynamic-linking regression: glibc PIE against
+    # the in-image /lib, exercising PT_INTERP + MAP_FIXED + lazy exec faults
+    [ "$t" = "dynamic_test" ] && extra="-lm -static=false"
+    if [ "$t" = "dynamic_test" ]; then
+        riscv64-linux-gnu-gcc -O2 -w \
+            -o "$BUILD_DIR/$t" "user/test/regression/$t.c" -lm
+    else
+        riscv64-linux-gnu-gcc -static -O2 -w $extra \
+            -o "$BUILD_DIR/$t" "user/test/regression/$t.c"
+    fi
 done
 
 # Repeated debugfs rm+write on a live image corrupts ext4 metadata
@@ -43,6 +51,16 @@ if [ ! -f "$BACKUP" ]; then
 fi
 echo "==> restoring pristine image + injecting tests"
 cp "$BACKUP" "$IMAGE"
+# dynamic-linking support: the glibc loader + runtime libs
+# (ld.so finds libc.so.6 via its built-in /lib search path)
+debugfs -w -R 'mkdir /lib' "$IMAGE" >/dev/null 2>&1
+{
+    echo "cd /lib"
+    echo "write /usr/riscv64-linux-gnu/lib/ld-linux-riscv64-lp64d.so.1 ld-linux-riscv64-lp64d.so.1"
+    echo "write /usr/riscv64-linux-gnu/lib/libc.so.6 libc.so.6"
+    echo "write /usr/riscv64-linux-gnu/lib/libm.so.6 libm.so.6"
+} > "$ROOT/user/test/inject_lib.cmds"
+debugfs -w -f "$ROOT/user/test/inject_lib.cmds" "$IMAGE" >/dev/null 2>&1
 # backlog2_test needs a fast symlink at / to exercise readlinkat
 debugfs -w -R 'symlink /target.link /hello.txt' "$IMAGE" >/dev/null 2>&1
 # exec_overlap_test needs the overlapping-segment ELF fixtures
@@ -80,6 +98,7 @@ declare -A MARKERS=(
     [stress_test]="ALL STRESS TESTS PASSED"
     [fault_test]="ALL FAULT TESTS PASSED"
     [pthread_test]="ALL PTHREAD TESTS PASSED"
+    [dynamic_test]="ALL DYNAMIC TESTS PASSED"
 )
 rc=0
 for t in "${TESTS[@]}"; do

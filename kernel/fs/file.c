@@ -53,6 +53,7 @@ struct file* filealloc(void)
       f->flags = 0;
       f->info.fs = fs;
       f->fpos = 0;
+      initsleeplock(&f->flock, "file");
       release(&ftable.lock);
       return f;
     }

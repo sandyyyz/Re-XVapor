@@ -79,7 +79,8 @@ static void pgfault_handler() {
    * PROT_NONE) must kill the process, not loop forever re-faulting
    * (mappages would panic "remap" on the already-mapped page) */
   if((cause == 15 && !(vma->prot & PROT_WRITE)) ||
-     (cause == 13 && !(vma->prot & PROT_READ))) {
+     (cause == 13 && !(vma->prot & PROT_READ)) ||
+     (cause == 12 && !(vma->prot & PROT_EXEC))) {
     release(&p->mm.lock);
     pgfault_kill(p, "permission denied");
   }
@@ -398,8 +399,8 @@ devintr()
       set_next_trigger();
 
       return 2;
-  } else if(scause == 13 || scause == 15) {
-    // read /write page fault
+  } else if(scause == 12 || scause == 13 || scause == 15) {
+    // instruction / read / write page fault
     return 3;
   }
   else {

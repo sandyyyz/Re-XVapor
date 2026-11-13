@@ -267,35 +267,48 @@ int ext4_vfread(struct file *fp, int user_dst, uint64 dst, int64_t off, size_t s
         printf("[ext4] efp is NULL!\n");
         return EINVAL;
     }
+    /* ext4_fseek+ext4_fread below walk the SHARED efp position
+     * (efp->fpos) across I/O sleeps. Two users of the same struct
+     * file running concurrently (parent and child faulting in pages
+     * of the same file-backed VMA after fork, or two threads on one
+     * fd) interleaved: one thread's finishing fread advanced
+     * efp->fpos between the other's fseek and the position capture
+     * at the top of ext4_fread, so a page got mapped with the file
+     * contents of a different offset (observed as a fork child
+     * executing a page of libc shifted by 0x1000). The per-file
+     * lock makes each seek+read pair atomic. */
+    acquiresleep(&fp->flock);
     if((r = ext4_fseek(efp, off, SEEK_SET)) != EOK) {
         printf("[ext4] ext4_fseek error! r=%d\n", r);
-        return r;
+        goto out;
     }
     if(user_dst) {
         kbuf = (char *)kmalloc(size);
         if(!kbuf) {
             // printf("[ext4] kmalloc error!\n");
-            return ENOMEM;
+            r = ENOMEM;
+            goto out;
         }
     } else {
         kbuf = (char *)dst;
     }
     if((r = ext4_fread(efp, kbuf, (size_t)size, (size_t*) rcnt)) != EOK) {
         printf("[ext4] ext4_fread error! r=%d\n", r);
-        if(user_dst) {
-            kfree(kbuf);
-        }
-        return r;
+        goto out;
     }
     fp->fpos = efp->fpos;
     if(user_dst) {
         if(copyout(myproc()->mm.pagetable, dst, kbuf, *rcnt) != EOK) {
             printf("[ext4] copyout error! r=%d\n", r);
-            kfree(kbuf);
-            return -1;
+            r = -1;
+            goto out;
         }
+    }
+out:
+    if(user_dst && kbuf) {
         kfree(kbuf);
     }
+    releasesleep(&fp->flock);
     return r;
 }
 
@@ -310,6 +323,9 @@ int ext4_vfread(struct file *fp, int user_dst, uint64 dst, int64_t off, size_t s
  * @attention iovec should in kernel space
  * @return 0 on success, -1 on error
  */
+static int ext4_vwrite_nolock(struct file *fp, int user_src, uint64 src,
+                              int64_t off, size_t size, size_t *wcnt);
+
 int ext4_vwritev(struct file *fp, int user_src, __kernel_space uint64 iovec, int iovcnt, size_t *wcnt) {
     int r = EOK;
     struct ext4_file *efp = fp->private_data;
@@ -334,22 +350,30 @@ int ext4_vwritev(struct file *fp, int user_src, __kernel_space uint64 iovec, int
     //     kvecs = (char *)iovec;
     // }
     struct iovec *vecs = (struct iovec *)kvecs;
+    /* whole writev under the file lock: see ext4_vfread. The unlocked
+     * core is used so the lock is taken once, not per iovec. */
+    acquiresleep(&fp->flock);
     for (int i = 0; i < iovcnt; i++) {
         if (vecs[i].iov_len == 0) {
             continue;
         }
-        if ((r = ext4_vwrite(fp, user_src, (uint64)vecs[i].iov_base, fp->fpos, vecs[i].iov_len, &wc)) != EOK) {
+        if ((r = ext4_vwrite_nolock(fp, user_src, (uint64)vecs[i].iov_base, fp->fpos, vecs[i].iov_len, &wc)) != EOK) {
             printf("[ext4] ext4_vwrite error! r=%d\n", r);
             /* kvecs belongs to the caller (generic_writev) and is
              * freed there: freeing it here was a double free */
-            return -1;
+            r = -1;
+            goto out;
         }
         *wcnt += wc;
     }
+out:
+    releasesleep(&fp->flock);
     return r;
     
 }
-int ext4_vwrite(struct file *fp, int user_src, uint64 src, int64_t off, size_t size, size_t *wcnt) {
+/* ext4_vwrite without the file lock - callers that already hold
+ * fp->flock (ext4_vwritev) must use this to avoid self-deadlock. */
+static int ext4_vwrite_nolock(struct file *fp, int user_src, uint64 src, int64_t off, size_t size, size_t *wcnt) {
     int r = EOK;
     struct ext4_file *efp = fp->private_data;
     char *kbuf = NULL;
@@ -386,6 +410,15 @@ int ext4_vwrite(struct file *fp, int user_src, uint64 src, int64_t off, size_t s
     if(user_src) {
         kfree(kbuf);
     }
+    return r;
+}
+
+int ext4_vwrite(struct file *fp, int user_src, uint64 src, int64_t off, size_t size, size_t *wcnt) {
+    /* whole seek+write sequence under the file lock: see
+     * ext4_vfread for the interleaving this prevents. */
+    acquiresleep(&fp->flock);
+    int r = ext4_vwrite_nolock(fp, user_src, src, off, size, wcnt);
+    releasesleep(&fp->flock);
     return r;
 }
 
@@ -910,13 +943,18 @@ off_t ext4_vlseek(struct file *fp, off_t offset, int whence) {
     if(whence == SEEK_END && offset < 0) {
         offset = -offset;
     }
+    /* under the file lock: a lseek racing a seek+read/write pair on
+     * the shared efp position corrupts the other's file offset */
+    acquiresleep(&fp->flock);
     off_t r = ext4_fseek(efp, offset, whence);
     if(r != EOK) {
         printf("[ext4] ext4_fseek error! r=%d\n", r);
         printf("[ext4] whence = %d, offset = %d\n", whence, offset);
+        releasesleep(&fp->flock);
         return -r;
     }
     fp->fpos = efp->fpos;
+    releasesleep(&fp->flock);
     return fp->fpos;
 }
 
