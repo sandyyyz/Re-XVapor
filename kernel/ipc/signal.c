@@ -88,6 +88,19 @@ static void signal_default(struct tcb *t, int sig_no) {
             // Default action for SIGCHLD is to ignore it
             // wait_one(0); // Wait for the child process to exit
             break;
+        case SIGSEGV:
+        case SIGILL:
+        case SIGFPE:
+        case SIGBUS:
+        case SIGTRAP:
+            /* terminate: raw flag stores only -- we run with the
+             * sig_pending lock held, and taking t->lock/p->lock here
+             * would invert the t->lock -> siglock order used by
+             * thread_kill(). The trap-return path (thread_killed
+             * check in usertrap) performs the group exit. */
+            t->killed = 1;
+            t->p->killed = 1;
+            break;
         default:
             // For other signals, we can just ignore them or log a warning
             Warn("Default action for signal %d not implemented", sig_no);

@@ -321,11 +321,11 @@ uint64 do_mmap(uint64 addr, uint64 length, uint64 prot, uint64 flags, uint64 fd,
     // printf("fp->flags: %d\n", fp->flags);
 
     if(fp && !IS_WRITABLE(fp->flags) && ((prot & PROT_WRITE) && flags & MAP_SHARED)) {
-        return -1;
+        return -EACCES;
     }
 
     if((vma = (struct vma_struct *)allocvma()) == 0) {
-        return -1;
+        return -ENOMEM;
     }
     acquire(&p->mm.lock);
     /* validate the new range BEFORE touching p->mm.max_vma: the old
@@ -336,7 +336,7 @@ uint64 do_mmap(uint64 addr, uint64 length, uint64 prot, uint64 flags, uint64 fd,
         release(&p->mm.lock);
         Warn("mmap: out of memory\n");
         kfree((void *)vma);
-        return -1;
+        return -ENOMEM;
     }
     vma->vm_end = PGROUNDDOWN(p->mm.max_vma);
     vma->vm_start = new_max;
@@ -432,6 +432,20 @@ int do_munmap(uint64 addr, int len) {
         }
         list_del(&vma->vma_list);
         kfree((void *)vma);
+        /* recycle the address space: do_mmap carves mappings
+         * top-down from p->mm.max_vma and never looked back, so
+         * repeated mmap/munmap cycles (lmbench lat_mmap hammers
+         * them) exhausted the 1GB mmap window with spurious
+         * out-of-memory. When a mapping is removed, pull max_vma
+         * back up to the top of the remaining mappings. */
+        {
+            struct vma_struct *v, *top = 0;
+            list_for_each_entry(v, &p->mm.vma_list, vma_list) {
+                if(top == 0 || v->vm_end > top->vm_end)
+                    top = v;
+            }
+            p->mm.max_vma = top ? top->vm_end : MMAP_MAX_ADDR_START;
+        }
     }
     release(&p->mm.lock);
     return 0;

@@ -64,6 +64,21 @@ pgfault_kill(struct proc *p, const char *why)
   thread_exit(-1);
 }
 
+/* Deliver SIGSEGV for a user page fault. With no handler installed
+ * the default action terminates the group (the same net effect the
+ * old pgfault_kill had); with a handler installed the program can
+ * fix the mapping and resume from the faulting instruction (lmbench
+ * lat_sig prot mprotects its page back from the handler). Call
+ * WITHOUT p->mm.lock held. */
+static void
+pgfault_signal(void)
+{
+  siginfo_t info;
+  signal_info_init(SIGSEGV, &info, 1);
+  /* current thread is RUNNING: no lock held, no wakeup needed */
+  thread_send_signal(mythread(), &info);
+}
+
 static void pgfault_handler() {
   uint64 va = PGROUNDDOWN(r_stval());
   uint64 cause = r_scause();
@@ -73,26 +88,31 @@ static void pgfault_handler() {
   acquire(&p->mm.lock);
   if(!(vma = find_vma(p, va))) {
     release(&p->mm.lock);
-    pgfault_kill(p, "invalid address");
+    pgfault_signal(); /* SEGV_MAPERR: bad address */
+    return;
   }
   /* access-type check against the VMA's permissions: a permission
    * violation (write to a read-only mapping, any access to
-   * PROT_NONE) must kill the process, not loop forever re-faulting
-   * (mappages would panic "remap" on the already-mapped page) */
+   * PROT_NONE) must not try to map the page (mappages would panic
+   * "remap" on the already-mapped page): deliver SIGSEGV (SEGV_ACCERR)
+   * instead -- the default action kills the group, a handler may
+   * mprotect the mapping and resume */
   if((cause == 15 && !(vma->prot & PROT_WRITE)) ||
      (cause == 13 && !(vma->prot & PROT_READ)) ||
      (cause == 12 && !(vma->prot & PROT_EXEC))) {
     release(&p->mm.lock);
-    pgfault_kill(p, "permission denied");
+    pgfault_signal();
+    return;
   }
   /* page already present + access allowed by the VMA: a permission
    * fault on a mapped page (PTE disagrees with the VMA, e.g. after
-   * mprotect) -- only a kill is a safe answer */
+   * mprotect) -- only a signal is a safe answer */
   {
     pte_t *pte = walk(p->mm.pagetable, va, 0);
     if(pte != 0 && (*pte & PTE_V)) {
       release(&p->mm.lock);
-      pgfault_kill(p, "protected page");
+      pgfault_signal();
+      return;
     }
   }
   char* mem;
@@ -214,6 +234,12 @@ usertrap(void)
   }
 
   signal_handle(t, 0, NULL); // handle the signal, if any
+  /* a delivered signal's default action may have just marked the
+   * group dead (SIGSEGV/SIGFPE/... terminate): honor it here, or the
+   * faulting instruction would re-execute and fault forever. Exit
+   * with a nonzero status: waiters must not see a clean exit. */
+  if(thread_killed(t) || proc_killed(p))
+    thread_exit(-1);
   // each of the syscall, interrupt, exceptions from userspace will return from here
   // because we have set the t->tramframe->kernel_trap = (uint64)usertrap
   // and set the stvec to uservec before returned to userspace last time

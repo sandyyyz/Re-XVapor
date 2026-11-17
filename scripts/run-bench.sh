@@ -1,0 +1,102 @@
+#!/bin/bash
+# lmbench 3.0-a9 (ported subset) runner for Re-XVapor.
+#
+# Builds the kernel and the benchmark suite, prepares a fresh SD card
+# image, runs every ported benchmark in one QEMU session and saves the
+# output. Not part of the regression suite: benchmarks are long and
+# self-calibrating; see docs/BENCHMARKS.md for the ported set, skipped
+# components and known kernel-syscall gaps.
+#
+# Usage: [SMP=n] [ENOUGH=usecs] [BENCH_TIMEOUT=s] scripts/run-bench.sh [log]
+set -u
+ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+cd "$ROOT"
+
+IMAGE=sdcard-rv.img
+OUT="${1:-build/bench-lmbench.log}"
+SMPN="${SMP:-1}"
+ENOUGH="${ENOUGH:-200000}"
+TIMEOUT="${BENCH_TIMEOUT:-3000}"
+DATA_MB="${DATA_MB:-16}"
+BENCH_DIR=bench/lmbench/build
+
+echo "==> building kernel (SMP=$SMPN)"
+if [ "$SMPN" -gt 1 ]; then
+    make all SMP=1 CPUS="$SMPN" >/dev/null
+else
+    make all >/dev/null
+fi
+
+echo "==> building lmbench subset"
+make -C bench/lmbench >/dev/null
+
+echo "==> preparing image (fresh copy + ${DATA_MB}MB bench data)"
+DDATA="$(mktemp /tmp/opencode/benchdata.XXXXXX)"
+dd if=/dev/urandom of="$DDATA" bs=1M count="$DATA_MB" status=none
+cp scripts/sdcard-rv.img.pristine "$IMAGE"
+INJ="$(mktemp /tmp/opencode/bench-inj.XXXXXX)"
+SCRIPT="$(mktemp /tmp/opencode/bench-script.XXXXXX)"
+{
+    echo "#!/bin/sh"
+    echo "export ENOUGH=$ENOUGH"
+    echo 'export PATH=/bench:$PATH'
+    echo 'lat_syscall null'
+    echo 'lat_syscall read'
+    echo 'lat_syscall write'
+    echo 'lat_syscall open /benchdata'
+    echo 'lat_syscall stat /benchdata'
+    echo 'lat_pipe'
+    echo 'lat_proc fork'
+    echo 'lat_proc exec'
+    echo 'lat_proc shell'
+    echo 'lat_sig catch'
+    echo 'lat_sig install'
+    echo 'lat_sig prot /benchdata'
+    echo 'lat_pagefault /benchdata'
+    echo 'lat_mmap 4m /benchdata'
+    echo 'bw_mem 1m rd'
+    echo 'bw_mem 1m wr'
+    echo 'bw_mem 1m bcopy'
+    echo 'bw_pipe'
+    echo 'bw_file_rd 16m io_only /benchdata'
+    echo 'lat_fs'
+    echo 'mhz'
+    echo 'poweroff -f'
+} > "$SCRIPT"
+{
+    echo 'mkdir /bench'
+    echo 'mkdir /lib'
+    echo 'write /usr/riscv64-linux-gnu/lib/ld-linux-riscv64-lp64d.so.1 /lib/ld-linux-riscv64-lp64d.so.1'
+    echo 'write /usr/riscv64-linux-gnu/lib/libc.so.6 /lib/libc.so.6'
+    echo 'write /usr/riscv64-linux-gnu/lib/libm.so.6 /lib/libm.so.6'
+    echo "write $DDATA /benchdata"
+    echo "write $BENCH_DIR/hello /tmp/hello"
+    echo "write $SCRIPT /bench/run.sh"
+    for b in lat_syscall lat_pipe lat_proc lat_sig lat_pagefault lat_mmap \
+             lat_mem_rd bw_mem bw_pipe bw_file_rd lat_fs mhz; do
+        echo "write $BENCH_DIR/$b /bench/$b"
+    done
+} > "$INJ"
+debugfs -w -f "$INJ" "$IMAGE" >/dev/null 2>&1
+rm -f "$INJ"
+
+echo "==> running QEMU benchmark session (timeout ${TIMEOUT}s, smp=$SMPN)"
+# One typed line only: the benchmark list runs from the on-image script,
+# the serial input buffer could never survive 25 minutes of queued lines
+printf '%s\n' 'sh /bench/run.sh' > /tmp/opencode/bench-cmd.txt
+rm -f "$OUT"
+{
+  sleep 8
+  cat /tmp/opencode/bench-cmd.txt
+  sleep 5
+} | timeout "$TIMEOUT" qemu-system-riscv64 \
+    -machine virt -bios default -kernel build/kernel/kernel \
+    -m 1G -smp "$SMPN" -nographic \
+    -drive file="$IMAGE",if=none,format=raw,id=x0 \
+    -device virtio-blk-device,drive=x0,bus=virtio-mmio-bus.0 \
+    -no-reboot > "$OUT" 2>&1
+
+rm -f "$SCRIPT" "$DDATA" /tmp/opencode/bench-cmd.txt
+echo "--- benchmarks done (log: $OUT) ---"
+echo "results:"
+grep -aE 'Simple|Process|Signal handler|Protection|Pagefaults|Pipe bandwidth|Pipe latency|MHz|^[0-9.]+ +[0-9.]+$' "$OUT" | head -40

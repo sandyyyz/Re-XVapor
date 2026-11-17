@@ -993,6 +993,13 @@ proc_kill(int pid, sig_t sig)
     for(p = proc; p < &proc[NPROC]; p++){
       acquire(&p->lock);
       if(p->pid == pid){
+        int alive = (p->state != UNUSED && p->state != ZOMBIE);
+        release(&p->lock);
+        /* kill(pid, 0) is a pure existence probe (lmbench do_send
+         * hammers it): no signal machinery, no per-call console spam */
+        if (sig == 0)
+          return alive ? 0 : -1;
+        acquire(&p->lock);
         proc_sendsignal_all_thread(p, sig, 0); // send signal to all threads in the process
         release(&p->lock);
         return 0;

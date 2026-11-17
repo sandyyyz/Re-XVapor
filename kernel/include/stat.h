@@ -58,6 +58,10 @@
 #define S_IWOTH 00002   /* other has write permission */
 #define S_IXOTH 00001   /* other has execute permission */
 
+/* must match glibc's struct stat layout on riscv64 (asm-generic,
+ * 64-bit time_t): userland reads the buffer we copy out verbatim,
+ * and the old x86_64-style layout put st_size where glibc expects
+ * __pad1/st_blksize (every stat() caller saw st_size == st_blksize) */
 struct kstat {
   uint64     st_dev;     /* ID of device containing file */
   ino_t     st_ino;     /* inode number */
@@ -66,17 +70,17 @@ struct kstat {
   uid_t     st_uid;     /* user ID of owner */
   gid_t     st_gid;     /* group ID of owner */
   dev_t     st_rdev;    /* device ID (if special file) */
+  uint64    __pad1;     /* glibc: reserved */
   off_t     st_size;    /* total size, in bytes */
-	blksize_t st_blksize; /* blocksize for file system I/O */
-	uint32 __pad2;
-	blkcnt_t st_blocks; /* number of 512B blocks allocated */
-	time_t st_atime_sec;
-	time_t st_atime_nsec;
-	time_t st_mtime_sec;
-	time_t st_mtime_nsec;
-	time_t st_ctime_sec;
-	time_t st_ctime_nsec;
-	// unsigned __unused u[2];
+  int       st_blksize; /* blocksize for file system I/O */
+  int       __pad2;
+  blkcnt_t  st_blocks; /* number of 512B blocks allocated */
+  time_t    st_atime_sec;
+  time_t    st_atime_nsec;
+  time_t    st_mtime_sec;
+  time_t    st_mtime_nsec;
+  time_t    st_ctime_sec;
+  time_t    st_ctime_nsec;
 };
 
 // for inode

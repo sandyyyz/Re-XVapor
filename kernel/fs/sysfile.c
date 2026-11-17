@@ -966,7 +966,7 @@ uint64 sys_fstatat() {
       // printf("[sys_fstatat] generic_fstat failed\n");
       return -r;
   }
-  if (copyout(myproc()->mm.pagetable, statbuf, (char *)&kbuf, sizeof(struct stat)) < 0) {
+  if (copyout(myproc()->mm.pagetable, statbuf, (char *)&kbuf, sizeof(kbuf)) < 0) {
       printf("[sys_fstatat] copyout failed\n");
       return -ENOMEM;
   }
@@ -996,7 +996,7 @@ sys_fstat(void)
     printf("[sys_fstat] generic_fstat failed\n");
     return -1;
   }
-  if (copyout(myproc()->mm.pagetable, st, (char *)&kbuf, sizeof(struct stat)) < 0) {
+  if (copyout(myproc()->mm.pagetable, st, (char *)&kbuf, sizeof(kbuf)) < 0) {
     printf("[sys_fstat] copyout failed\n");
     return -1;
   }

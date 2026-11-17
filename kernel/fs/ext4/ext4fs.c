@@ -282,27 +282,50 @@ int ext4_vfread(struct file *fp, int user_dst, uint64 dst, int64_t off, size_t s
         printf("[ext4] ext4_fseek error! r=%d\n", r);
         goto out;
     }
-    if(user_dst) {
-        kbuf = (char *)kmalloc(size);
-        if(!kbuf) {
-            // printf("[ext4] kmalloc error!\n");
-            r = ENOMEM;
+    if(!user_dst) {
+        /* kernel-space destination: hand the buffer straight to lwext4
+         * (page-fault/exec reads, all well below a page in practice) */
+        kbuf = (char *)dst;
+        if((r = ext4_fread(efp, kbuf, (size_t)size, (size_t*) rcnt)) != EOK) {
+            printf("[ext4] ext4_fread error! r=%d\n", r);
             goto out;
         }
-    } else {
-        kbuf = (char *)dst;
-    }
-    if((r = ext4_fread(efp, kbuf, (size_t)size, (size_t*) rcnt)) != EOK) {
-        printf("[ext4] ext4_fread error! r=%d\n", r);
+        fp->fpos = efp->fpos;
         goto out;
     }
-    fp->fpos = efp->fpos;
-    if(user_dst) {
-        if(copyout(myproc()->mm.pagetable, dst, kbuf, *rcnt) != EOK) {
-            printf("[ext4] copyout error! r=%d\n", r);
-            r = -1;
-            goto out;
+    /* user-space destination: kmalloc() tops out at one page, so
+     * transfer in page-sized chunks (libc/benchmarks issue reads of
+     * arbitrary length; the old single kmalloc(size) failed with
+     * ENOMEM for anything above PGSIZE) */
+    {
+        size_t done = 0;
+        while(done < size) {
+            size_t chunk = size - done > PGSIZE ? PGSIZE : size - done;
+            size_t n = 0;
+            kbuf = (char *)kmalloc(chunk);
+            if(!kbuf) {
+                r = ENOMEM;
+                goto out;
+            }
+            if((r = ext4_fread(efp, kbuf, chunk, &n)) != EOK) {
+                printf("[ext4] ext4_fread error! r=%d\n", r);
+                kfree(kbuf);
+                goto out;
+            }
+            if(n > 0 && copyout(myproc()->mm.pagetable, dst + done, kbuf, n) != EOK) {
+                printf("[ext4] copyout error! r=%d\n", r);
+                kfree(kbuf);
+                r = -1;
+                goto out;
+            }
+            kfree(kbuf);
+            kbuf = NULL;
+            done += n;
+            if(n < chunk)
+                break; /* short read: EOF */
         }
+        *rcnt = done;
+        fp->fpos = efp->fpos;
     }
 out:
     if(user_dst && kbuf) {
@@ -310,8 +333,8 @@ out:
     }
     releasesleep(&fp->flock);
     return r;
-}
 
+}
 /**
  * @brief write to a file using iovec
  * 
@@ -385,30 +408,44 @@ static int ext4_vwrite_nolock(struct file *fp, int user_src, uint64 src, int64_t
         printf("[ext4] ext4_fseek error! r=%d\n", r);
         return r;
     }
-    if(user_src) {
-        kbuf = (char *)kmalloc(size);
-        if(!kbuf) {
-            // printf("[ext4] kmalloc error!\n");
-            return ENOMEM;
-        }
-        if((r = copyin(myproc()->mm.pagetable, kbuf, src, size)) != EOK) {
-            printf("[ext4] copyin error! r=%d\n", r);
-            kfree(kbuf);
+    if(!user_src) {
+        /* kernel-space source: straight to lwext4 */
+        kbuf = (char *)src;
+        if((r = ext4_fwrite(efp, kbuf, size, (size_t*)wcnt)) != EOK) {
+            printf("[ext4] ext4_fwrite error! r=%d\n", r);
             return r;
         }
-    } else {
-        kbuf = (char *)src;
-    }
-    if((r = ext4_fwrite(efp, kbuf, size, (size_t*)wcnt)) != EOK) {
-        printf("[ext4] ext4_fwrite error! r=%d\n", r);
-        if(user_src) {
-            kfree(kbuf);
-        }
+        fp->fpos = efp->fpos;
         return r;
     }
-    fp->fpos = efp->fpos;
-    if(user_src) {
-        kfree(kbuf);
+    /* user-space source: kmalloc() tops out at one page, so transfer
+     * in page-sized chunks (writes longer than PGSIZE used to fail
+     * with ENOMEM) */
+    {
+        size_t done = 0;
+        while(done < size) {
+            size_t chunk = size - done > PGSIZE ? PGSIZE : size - done;
+            size_t n = 0;
+            kbuf = (char *)kmalloc(chunk);
+            if(!kbuf)
+                return ENOMEM;
+            if((r = copyin(myproc()->mm.pagetable, kbuf, src + done, chunk)) != EOK) {
+                printf("[ext4] copyin error! r=%d\n", r);
+                kfree(kbuf);
+                return r;
+            }
+            if((r = ext4_fwrite(efp, kbuf, chunk, &n)) != EOK) {
+                printf("[ext4] ext4_fwrite error! r=%d\n", r);
+                kfree(kbuf);
+                return r;
+            }
+            kfree(kbuf);
+            done += n;
+            if(n < chunk)
+                break; /* short write (storage full?) */
+        }
+        *wcnt = done;
+        fp->fpos = efp->fpos;
     }
     return r;
 }

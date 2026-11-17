@@ -40,3 +40,5 @@ user/test/regression/build/
 .tmp
 kernel/include/initcode.h
 !mkfs/mkfs.c
+user/test/inject_lib.cmds
+bench/lmbench/build/
