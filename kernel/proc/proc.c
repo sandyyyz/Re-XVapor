@@ -626,6 +626,10 @@ int do_clone(int flags, uint64 stack, uint64 ptid, uint64 tls, uint64 ctid)
   {
     struct tcb *cur = mythread();
     *(t->trapframe) = *(cur->trapframe);
+    /* the caller's user FP state is still live in the hart registers
+     * (the kernel never emits FP instructions): capture it into the
+     * child's context so fork/clone children inherit it */
+    fpu_save(&t->context);
   }
   // Cause fork to return 0 in the child.
   t->trapframe->a0 = 0;

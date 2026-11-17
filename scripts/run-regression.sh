@@ -11,7 +11,7 @@ TIMEOUT="${2:-300}"
 # 2 CPUs (regression on the multi-core scheduling path)
 SMPN="${SMP:-1}"
 ROOT="$(git rev-parse --show-toplevel)"
-TESTS=(futex_test lifecycle_test panic_test iovec_test dirent_test backlog2_test sigwait_test exec_overlap_test stress_test fault_test pthread_test dynamic_test)
+TESTS=(futex_test lifecycle_test panic_test iovec_test dirent_test backlog2_test sigwait_test exec_overlap_test stress_test fault_test pthread_test fp_concur_test dynamic_test)
 BUILD_DIR="$ROOT/user/test/regression/build"
 BACKUP="$ROOT/scripts/sdcard-rv.img.pristine"
 CMD="$(mktemp /tmp/opencode/cmd-reg.XXXXXX)"
@@ -30,6 +30,7 @@ echo "==> building regression tests"
 for t in "${TESTS[@]}"; do
     extra=""
     [ "$t" = "pthread_test" ] && extra="-lpthread"
+    [ "$t" = "fp_concur_test" ] && extra="-lpthread"
     # dynamic_test is the dynamic-linking regression: glibc PIE against
     # the in-image /lib, exercising PT_INTERP + MAP_FIXED + lazy exec faults
     [ "$t" = "dynamic_test" ] && extra="-lm -static=false"
@@ -98,6 +99,7 @@ declare -A MARKERS=(
     [stress_test]="ALL STRESS TESTS PASSED"
     [fault_test]="ALL FAULT TESTS PASSED"
     [pthread_test]="ALL PTHREAD TESTS PASSED"
+    [fp_concur_test]="ALL FP CONCURRENCY TESTS PASSED"
     [dynamic_test]="ALL DYNAMIC TESTS PASSED"
 )
 rc=0

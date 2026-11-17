@@ -43,6 +43,16 @@ struct context {
   uint64 s9;
   uint64 s10;
   uint64 s11;
+
+  /* Floating-point state, eagerly saved/restored by swtch (offsets
+   * are hardcoded in swtch.S: f[0] at 112, fcsr at 368). The kernel
+   * never emits FP instructions, so the hart FP registers hold the
+   * interrupted user thread's state while in the kernel; without this
+   * two user threads timesharing a hart clobber each other's FP
+   * state. fpu_save() captures the live registers for fork/clone
+   * children. */
+  uint64 f[32];
+  uint64 fcsr;
 };
 
 // thread group

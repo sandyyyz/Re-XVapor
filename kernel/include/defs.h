@@ -106,6 +106,7 @@ void thread_yield(void);
 // swtch.S
 // push a1, push a0
 void            swtch(struct context*, struct context*);
+void            fpu_save(struct context*);
 
 // spinlock.c
 void            acquire(struct spinlock*);
