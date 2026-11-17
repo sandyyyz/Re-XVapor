@@ -36,6 +36,7 @@ trapinit(void)
 {
   initlock(&tickslock, "time");
   initlock(&timeout_lock, "timeout");
+  ppollinit();
 
 }
 

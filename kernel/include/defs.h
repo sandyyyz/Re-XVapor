@@ -32,6 +32,10 @@ int execve(char *path, char **argv, char **envp);
 struct file*    filealloc(void);
 void            fileclose(struct file*, int drop_ofile_cnt);
 struct file*    filedup(struct file*);
+struct pipe; /* defined in pipe.c */
+int             pipeready(struct pipe *pi, short events);
+void            poll_wake(void);
+void            ppollinit(void);
 void            fileinit(void);
 int fileread(struct file *f, int user_dst, uint64 addr, size_t n, int64_t off);
 int filewrite(struct file *f, int user_src, uint64 addr, size_t n, int64_t off);

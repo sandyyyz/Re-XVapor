@@ -11,6 +11,59 @@
 #include "signal.h"
 #include "memlayout.h"
 #include "sbi.h"
+#include "file.h"
+#include "poll.h"
+#include "trap.h"
+#include "errno.h"
+#include "spinlock.h"
+
+/* ---- ppoll(2) machinery ------------------------------------------- */
+
+/* every ppoll sleeper waits on this one channel; any pipe state
+ * change wakes it (see poll_wake()) */
+static struct spinlock ppoll_lock;
+static int ppoll_chan;
+
+/* bounded kernel copy of the user pollfd array */
+#define MAX_POLL_FDS 64
+
+void
+ppollinit(void)
+{
+    initlock(&ppoll_lock, "ppoll");
+}
+
+/* wake all ppoll sleepers: called on every pipe data/space/close
+ * state change so they re-check their fd sets (harmless no-op when
+ * nobody is waiting) */
+void
+poll_wake(void)
+{
+    thread_wakeup_chan(&ppoll_chan);
+}
+
+/* revents for a non-pipe fd, given the requested event bits */
+static short
+fd_revents(struct file *f, short events)
+{
+    switch (f->type) {
+    case FD_PIPE:
+        return pipeready(f->pipe, events);
+    case FD_DEVICE:
+        /* console input may still block inside read(); reporting it
+         * ready keeps shell-style poll-then-read loops working (the
+         * read blocks instead of the poll spinning) */
+        return events & (POLLIN | POLLRDNORM | POLLOUT | POLLWRNORM);
+    default:
+        /* regular files/directories (ext4, VFS): I/O never blocks */
+        {
+            short re = events & (POLLIN | POLLRDNORM);
+            if (IS_WRITABLE(f->flags))
+                re |= events & (POLLOUT | POLLWRNORM);
+            return re;
+        }
+    }
+}
 
 extern struct proc proc[NPROC];
 
@@ -175,20 +228,143 @@ uint64 sys_geteuid() {
  * @return On success, ppoll() returns the number of file descriptors
        ready for reading or writing, or 0 if the timeout expired.  On
        error, -1 is returned, and errno is set to indicate the error.
+ *
+ * Readiness rules: pipes report real state (data/space/closed ends);
+ * regular files and directories never block, so they always report
+       ready; devices report ready (a console read may still block in
+       read()).
+ *
+ * Sleepers all share one global wait channel that every pipe state
+       change wakes (thundering herd, but the fd sets are tiny and it
+       keeps the wait correct without per-fd wait queues). The sleep
+       runs in one-tick slices so a pending signal gets a delivery
+       window: signallers cannot wake arbitrary kernel sleepers (see
+       signal.c); pipes DO wake us directly via poll_wake().
  */
 uint64 sys_ppoll() {
     uint64 fds_addr;
     uint64 nfds;
-    uint64 timeout_ts_addr;
+    uint64 tmo_addr;
     uint64 sigmask_addr;
+    struct proc *p = myproc();
+    struct tcb *t = mythread();
+    struct kpollfd kfds[MAX_POLL_FDS];
+    struct file *files[MAX_POLL_FDS];
+    short fixed_revents[MAX_POLL_FDS];
+    uint64 deadline = 0;
+    int has_deadline = 0;
+    sigset_t set, saved;
+    int masked = 0;
+    int i, n = -1;
+
     argaddr(0, &fds_addr);
     argaddr(1, &nfds);
-    argaddr(2, &timeout_ts_addr);
+    argaddr(2, &tmo_addr);
     argaddr(3, &sigmask_addr);
-    /* not implemented: reporting every fd "ready" (the old `return
-     * nfds`) made callers spin on unready descriptors. Fail honestly
-     * so libc can fall back (or the caller can bail) */
-    return -ENOSYS;
+    if (nfds > MAX_POLL_FDS)
+        return -EINVAL;
+    if (nfds > 0 &&
+        copyin(p->mm.pagetable, (char *)kfds, fds_addr,
+               nfds * sizeof(kfds[0])) < 0)
+        return -EFAULT;
+
+    /* snapshot the file objects (with a reference each) so a close()
+     * racing on another thread cannot free them under us */
+    for (i = 0; i < (int)nfds; i++) {
+        files[i] = 0;
+        fixed_revents[i] = 0;
+        kfds[i].revents = 0;
+        if (kfds[i].fd < 0)
+            continue; /* negative fd: ignored, revents stays 0 */
+        if (kfds[i].fd >= NOFILE || p->ofile[kfds[i].fd] == 0) {
+            fixed_revents[i] = POLLNVAL;
+            continue;
+        }
+        files[i] = filedup(p->ofile[kfds[i].fd]);
+    }
+
+    if (tmo_addr) {
+        struct timespec ts;
+        if (copyin(p->mm.pagetable, (char *)&ts, tmo_addr, sizeof(ts)) < 0) {
+            n = -EFAULT;
+            goto out;
+        }
+        if (ts.tv_sec < 0 || ts.tv_nsec < 0 ||
+            ts.tv_nsec >= 1000000000L) {
+            n = -EINVAL;
+            goto out;
+        }
+        uint64 tmo_ticks = TIMESPEC2TICKS(ts);
+        if (tmo_ticks == 0 && (ts.tv_sec != 0 || ts.tv_nsec != 0))
+            tmo_ticks = 1; /* a nonzero timeout sleeps at least one tick */
+        deadline = get_ticksnow() + tmo_ticks;
+        has_deadline = 1;
+    }
+
+    if (sigmask_addr) {
+        if (copyin(p->mm.pagetable, (char *)&set, sigmask_addr,
+                   sizeof(set)) < 0) {
+            n = -EFAULT;
+            goto out;
+        }
+        do_sigprocmask(SIG_SETMASK, &set, &saved);
+        masked = 1;
+    }
+
+    /* sleep in one-tick slices: this bounds the EINTR latency (a
+     * signaller cannot wake us; a pending signal is picked up at the
+     * next slice), while pipe events wake us immediately through
+     * poll_wake() */
+    struct timespec slice = {
+        .tv_sec = 0,
+        .tv_nsec = 1000000000 / TICKS_PER_SECOND};
+
+    for (;;) {
+        /* a pending unblocked signal beats the wait: ppoll must
+         * return -EINTR instead of sleeping through it */
+        if (signal_intr_pending(t)) {
+            n = -EINTR;
+            break;
+        }
+
+        acquire(&ppoll_lock);
+        n = 0;
+        for (i = 0; i < (int)nfds; i++) {
+            if (files[i])
+                kfds[i].revents = fd_revents(files[i], kfds[i].events);
+            else
+                kfds[i].revents = fixed_revents[i];
+            if (kfds[i].revents)
+                n++;
+        }
+        if (n > 0) {
+            release(&ppoll_lock);
+            break;
+        }
+        if (has_deadline && get_ticksnow() >= deadline) {
+            release(&ppoll_lock);
+            n = 0; /* timeout expired */
+            break;
+        }
+        /* thread_sleep releases ppoll_lock and REACQUIRES it on
+         * return, so drop it before looping */
+        thread_sleep(&ppoll_chan, &ppoll_lock, &slice);
+        release(&ppoll_lock);
+    }
+
+    if (n >= 0 && nfds > 0 &&
+        copyout(p->mm.pagetable, fds_addr, (char *)kfds,
+                nfds * sizeof(kfds[0])) < 0)
+        n = -EFAULT;
+
+    if (masked)
+        do_sigprocmask(SIG_SETMASK, &saved, NULL);
+
+out:
+    for (i = 0; i < (int)nfds; i++)
+        if (files[i])
+            fileclose(files[i], 0);
+    return n;
 }
 
 

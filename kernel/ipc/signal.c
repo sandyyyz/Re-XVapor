@@ -104,6 +104,31 @@ static void signal_default(struct tcb *t, int sig_no) {
  * @param retinfo if not NULL, will be filled with the siginfo of the handled signal
  * @return 0 if success, -1 if error
  */
+/* is a pending, unblocked, non-ignored signal waiting for delivery?
+ * ppoll(2) uses this to return -EINTR instead of sleeping through a
+ * signal: signals are otherwise only delivered on the return to user
+ * mode, and signallers cannot wake arbitrary kernel sleepers */
+int signal_intr_pending(struct tcb *t)
+{
+    struct sigqueue *q;
+    int ret = 0;
+
+    if (t->pending_cnt == 0)
+        return 0;
+    acquire(&t->sig_pending.siglock);
+    list_for_each_entry(q, &t->sig_pending.list, list) {
+        sig_t s = q->info.si_signo;
+        if (sig_is_member(t->blocked, s))
+            continue; /* blocked: stays pending, no EINTR */
+        if (sig_action(t, s).sa_handler == SIG_IGN)
+            continue; /* ignored: dropped at delivery, no EINTR */
+        ret = 1;
+        break;
+    }
+    release(&t->sig_pending.siglock);
+    return ret;
+}
+
 int signal_handle(struct tcb *t, int sig, __nullable siginfo_t *retinfo) {
     struct sigqueue *sig_cur = NULL;
     struct sigqueue *sig_tmp = NULL;

@@ -7,6 +7,7 @@
 #include "sleeplock.h"
 #include "file.h"
 #include "debug.h"
+#include "poll.h"
 
 #define PIPESIZE 512
 
@@ -70,11 +71,34 @@ pipeclose(struct pipe *pi, int writable)
     pi->readopen = 0;
     thread_wakeup_chan(&pi->nwrite);
   }
+  poll_wake(); /* fd set state changed: wake ppoll sleepers */
   if(pi->readopen == 0 && pi->writeopen == 0){
     release(&pi->lock);
     kfree((char*)pi);
   } else
     release(&pi->lock);
+}
+
+/* ppoll(2) readiness for one end of a pipe: call with pi->lock NOT
+ * held. Always-reportable bits (POLLERR/POLLHUP) pass through even
+ * when not requested, as in poll(2). */
+int
+pipeready(struct pipe *pi, short events)
+{
+  short re = 0;
+
+  acquire(&pi->lock);
+  if(pi->nread < pi->nwrite)
+    re |= POLLIN | POLLRDNORM;
+  if(pi->nwrite < pi->nread + PIPESIZE)
+    re |= POLLOUT | POLLWRNORM;
+  if(pi->writeopen == 0)
+    re |= POLLHUP;  /* read end: no writers left */
+  if(pi->readopen == 0)
+    re |= POLLERR;  /* write end: no readers left */
+  release(&pi->lock);
+
+  return re & (events | POLLERR | POLLHUP | POLLNVAL);
 }
 
 int
@@ -101,6 +125,7 @@ pipewrite(struct pipe *pi, int user_src, uint64 addr, int n)
     }
   }
   thread_wakeup_chan(&pi->nread);
+  poll_wake(); /* new data: wake ppoll sleepers */
   release(&pi->lock);
 
   return i;
@@ -129,6 +154,7 @@ piperead(struct pipe *pi, int user_dst, uint64 addr, int n)
       break;
   }
   thread_wakeup_chan(&pi->nwrite);  //DOC: piperead-wakeup
+  poll_wake(); /* free space: wake ppoll sleepers */
   release(&pi->lock);
   return i;
 }

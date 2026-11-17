@@ -336,6 +336,7 @@ void signal_info_init(sig_t sig, siginfo_t *info, int opt);
 int signal_queue_flush(struct sigpending *pending);
 void sigpending_init(struct sigpending *sig);
 int signal_handle(struct tcb *t, int sig, __nullable siginfo_t *retinfo);
+int signal_intr_pending(struct tcb *t);
 int signal_send(siginfo_t *info, struct tcb *t);
 int signal_frame_setup(sigset_t *set, struct trapframe *tf, struct rt_sigframe *rtf, sig_t signo);
 int do_sigtimedwait(__kernel_space sigset_t *set,  __nullable __kernel_space siginfo_t *info, __nullable __kernel_space struct timespec *timeout);
