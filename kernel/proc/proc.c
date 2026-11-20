@@ -30,8 +30,7 @@ atomic_t nextpid;
  * pid cannot be recycled while stale references (zombie waiters,
  * /proc readers) may still exist. The old allocator was a bare
  * atomic counter: pids were never reused and the pid space silently
- * exhausted after NPROCID process creations. */
-static struct spinlock pid_bm_lock;
+ * exhausted after NPROCID process creations. */static struct spinlock pid_bm_lock;
 static uint8_t pid_bitmap[NPROCID / 8];
 static pid_t pid_hint = 1; /* next candidate to try */
 
@@ -66,12 +65,105 @@ freepid(pid_t pid)
   release(&pid_bm_lock);
 }
 
+/* pid -> proc lookup table: kill(pid, ...) used to walk the whole
+ * proc table taking every slot's lock -- ~55us per call under TCG,
+ * and lmbench's signal benchmarks (do_send/do_catch) hammer it.
+ * Hash chains keyed on the pid; inserted in allocproc (p->lock
+ * held), removed in freeproc (p->lock held), looked up lock-briefly
+ * in proc_kill with a re-verify under p->lock. */
+#define PID_HASH_N (NPROC * 2)
+#define pid_hash_bucket(pid) ((uint)(pid) & (PID_HASH_N - 1))
+static struct spinlock pid_hash_lock;
+static struct list_head pid_hash[PID_HASH_N];
+
+/* Caller holds p->lock (slot is live, pid just assigned). */
+static void
+pid_hash_insert(struct proc *p)
+{
+  acquire(&pid_hash_lock);
+  list_add(&p->pid_hash, &pid_hash[pid_hash_bucket(p->pid)]);
+  release(&pid_hash_lock);
+}
+
+/* Caller holds p->lock (slot is being reclaimed). */
+static void
+pid_hash_remove(struct proc *p)
+{
+  acquire(&pid_hash_lock);
+  list_del_reinit(&p->pid_hash);
+  release(&pid_hash_lock);
+}
+
+/* Find the live proc for `pid`, or NULL. Never takes a slot lock:
+ * the returned pointer is only stable because pid reuse is delayed
+ * by the bitmap allocator (a freed pid is not handed out again
+ * until the 16-bit pid space wraps). Callers that need the slot's
+ * state must acquire p->lock and re-check p->pid. */
+static struct proc *
+pid_hash_find(pid_t pid)
+{
+  struct proc *p;
+  acquire(&pid_hash_lock);
+  list_for_each_entry(p, &pid_hash[pid_hash_bucket(pid)], pid_hash) {
+    if (p->pid == pid) {
+      release(&pid_hash_lock);
+      return p;
+    }
+  }
+  release(&pid_hash_lock);
+  return NULL;
+}
+
+
 
 // cpu table
 struct cpu cpus[NCPU];
 
 // process table
 struct proc proc[NPROC];
+
+/* ITIMER_REAL expiry, called from clockintr once per tick (after the
+ * tick counter advanced). Sends SIGALRM to each expired process's
+ * group leader and rearms by the interval. The scan is O(NPROC) at
+ * 10Hz, i.e. trivial. A process is only signalled while its slot is
+ * live with a leader: proc_exit sets ZOMBIE before the leader's TCB
+ * is freed, so the state check under itimer_lock (set before the
+ * scan's release of the same lock) is what makes the leader capture
+ * safe enough here. */
+void
+itimer_tick(uint now)
+{
+  struct proc *p;
+  for(p = proc; p < &proc[NPROC]; p++) {
+    struct tcb *leader = 0;
+    uint fire = 0;
+    acquire(&p->itimer_lock);
+    if(p->it_real_deadline && now >= p->it_real_deadline &&
+       p->state != UNUSED && p->state != ZOMBIE) {
+      fire = 1;
+      if(p->it_real_interval) {
+        uint d = p->it_real_deadline + p->it_real_interval;
+        while(d <= now)
+          d += p->it_real_interval;
+        p->it_real_deadline = d;
+      } else {
+        p->it_real_deadline = 0;
+      }
+      leader = p->tg.group_leader;
+    }
+    release(&p->itimer_lock);
+    if(fire && leader) {
+      siginfo_t info;
+      signal_info_init(SIGALRM, &info, 1);
+      acquire(&leader->lock);
+      thread_send_signal(leader, &info);
+      release(&leader->lock);
+      /* wake outside the leader's lock (thread_send_signal would
+       * re-acquire it -- same pattern as proc_exit's SIGCHLD) */
+      thread_try_wakeup(leader);
+    }
+  }
+}
 
 extern tcb_t tcb_pool[NTHREADS];
 
@@ -107,13 +199,19 @@ procinit(void)
   memset(pid_bitmap, 0, sizeof(pid_bitmap));
   pid_hint = 1;
   initlock(&wait_lock, "wait_lock");
+  initlock(&pid_hash_lock, "pid_hash");
+  for (int i = 0; i < PID_HASH_N; i++)
+    INIT_LIST_HEAD(&pid_hash[i]);
 
 
   for(p = proc; p < &proc[NPROC]; p++) {
       initlock(&p->lock, "proc");
       initlock(&p->lth_exitlock, "lth_exitlock");
+      initlock(&p->itimer_lock, "itimer");
       p->ktime = 0;
       p->utime = 0;
+      p->it_real_deadline = 0;
+      p->it_real_interval = 0;
       p->state = UNUSED;
       INIT_LIST_HEAD(&p->state_list);
       INIT_LIST_HEAD(&p->sibling_list);
@@ -225,6 +323,7 @@ allocproc(void)
 
 // found:
   p->pid = allocpid();
+  pid_hash_insert(p); /* p->lock held: slot is live */
   p->pgid = p->pid; // process group id, equals to pid
   pcb_q_change_state(p, USED);
   // process family tree
@@ -338,6 +437,7 @@ void freeproc(struct proc *p)
   /* release the pid only now, when the process slot is finally
    * reclaimed (after the zombie was reaped): while a process is a
    * zombie its pid must stay reserved for wait() */
+  pid_hash_remove(p); /* p->lock held: slot is dying */
   freepid(p->pid);
   p->pid = 0;
   p->pgid = 0; // process group id, equals to pid
@@ -349,6 +449,8 @@ void freeproc(struct proc *p)
   p->xstate = 0;
   p->utime = 0;
   p->ktime = 0;
+  p->it_real_deadline = 0;
+  p->it_real_interval = 0;
   p->ofile_cnt = 0;
   memset(p->rlim, 0, sizeof(p->rlim));
   // p->state = UNUSED;
@@ -805,6 +907,8 @@ void proc_exit(int status)
   for(int fd = 0; fd < NOFILE; fd++){
     if(p->ofile[fd]){
       struct file *f = p->ofile[fd];
+      /* the process's record locks die with its open files */
+      fcntl_release_locks(p->pid, f->info.path);
       if(f->ref > 0)
         fileclose(f, 1);
       p->ofile[fd] = 0;
@@ -988,28 +1092,39 @@ int
 proc_kill(int pid, sig_t sig)
 {
   struct proc *p;
+  int alive;
 
-  if(pid > 0) {
-    for(p = proc; p < &proc[NPROC]; p++){
-      acquire(&p->lock);
-      if(p->pid == pid){
-        int alive = (p->state != UNUSED && p->state != ZOMBIE);
-        release(&p->lock);
-        /* kill(pid, 0) is a pure existence probe (lmbench do_send
-         * hammers it): no signal machinery, no per-call console spam */
-        if (sig == 0)
-          return alive ? 0 : -1;
-        acquire(&p->lock);
-        proc_sendsignal_all_thread(p, sig, 0); // send signal to all threads in the process
-        release(&p->lock);
-        return 0;
-      }
-      release(&p->lock);
-    }
-  } else {
+  if(pid <= 0) {
     Warn("proc_kill: pid <= 0, not support right now!");
+    return -1;
   }
-  return -1;
+
+  /* pid table lookup instead of the old whole-table scan (the scan
+   * took every slot's lock: ~55us per kill under TCG, and signal
+   * benchmarks hammer kill()). The hash gives a stable pointer
+   * because pid reuse is delayed; the slot state and pid are
+   * re-verified under p->lock. */
+  for(;;) {
+    if((p = pid_hash_find(pid)) == 0)
+      return -1;
+    acquire(&p->lock);
+    if(p->pid != pid) {
+      /* slot was reclaimed between the lookup and here (delayed
+       * reuse makes this practically impossible; retry anyway) */
+      release(&p->lock);
+      continue;
+    }
+    alive = (p->state != UNUSED && p->state != ZOMBIE);
+    release(&p->lock);
+    /* kill(pid, 0) is a pure existence probe (lmbench do_send
+     * hammers it): no signal machinery, no per-call console spam */
+    if (sig == 0)
+      return alive ? 0 : -1;
+    acquire(&p->lock);
+    proc_sendsignal_all_thread(p, sig, 0); // send signal to all threads in the process
+    release(&p->lock);
+    return 0;
+  }
 }
 
 void

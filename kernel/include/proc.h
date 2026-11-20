@@ -41,6 +41,9 @@ struct proc {
   int xstate;                  // Exit status to be returned to parent's wait
   int pid;                     // Process ID
   int pgid;                   // Process group ID
+  /* pid_hash_lock links this proc into the pid lookup table; valid
+   * whenever the slot is live (pid assigned, not yet reclaimed) */
+  struct list_head pid_hash;
 
   // these are private to the process, so p->lock need not be held.
   uint64 sz;                   // Size of process memory (bytes)
@@ -54,9 +57,16 @@ struct proc {
   char name[16];               // Process name (debugging)
 
   // used for sys_times
-  _clock_t ktime;               // kernel time 
+  _clock_t ktime;               // kernel time
   _clock_t utime;              //  user time
-  
+
+  /* interval timers (ITIMER_REAL): deadline in absolute ticks, 0 =
+   * disarmed. Expired by clockintr, which sends SIGALRM to the
+   * group leader and rearms by the interval. */
+  struct spinlock itimer_lock;
+  uint it_real_deadline;
+  uint it_real_interval;
+
   list_head_t state_list;
 
   // proc children and siblings
@@ -84,5 +94,6 @@ void freeproc(struct proc *p);
 struct proc* myproc(void);
 int procs_cnt(void);
 void proc_sendsignal_all_thread(struct proc *p, sig_t signo, int opt);
+void itimer_tick(uint now);
 
 #endif

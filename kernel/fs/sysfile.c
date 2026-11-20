@@ -265,6 +265,9 @@ sys_close(void)
 
   if(argfd(0, &fd, &f) < 0)
     return -1;
+  /* POSIX: closing any fd of the file drops the caller's record
+   * locks on it (before fileclose: f->info.path stays valid) */
+  fcntl_release_locks(myproc()->pid, f->info.path);
   myproc()->ofile[fd] = 0;
   fileclose(f, 1);
   return 0;

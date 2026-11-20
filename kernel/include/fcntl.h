@@ -78,6 +78,32 @@
  */
 #define F_DUPFD_CLOEXEC 1030
 
+/* record locks (asm-generic numbers, what riscv64/glibc uses) */
+#define F_GETLK  5 /* Get record lock info.  */
+#define F_SETLK  6 /* Set record lock (non-blocking).  */
+#define F_SETLKW 7 /* Set record lock (blocking).  */
+
+#define F_RDLCK 0
+#define F_WRLCK 1
+#define F_UNLCK 2
+
+#define SEEK_SET 0
+#define SEEK_CUR 1
+#define SEEK_END 2
+
+/* struct flock ABI (asm-generic 64-bit: no 32-bit compat layout) */
+struct flock {
+  int16_t l_type;
+  int16_t l_whence;
+  int64_t l_start;
+  int64_t l_len;
+  int32_t l_pid;
+  int32_t __pad;
+};
+
+int fcntl_release_locks(pid_t pid, const char *path);
+int do_record_fcntl(struct file *f, int cmd, uint64 arg);
+
 int do_fcntl(struct file *f, int cmd, uint64 arg);
 
 #endif

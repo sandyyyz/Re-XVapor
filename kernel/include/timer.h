@@ -45,4 +45,15 @@ struct timeval
     long tv_usec; // microseconds
 };
 
+/* setitimer(2) ABI. Only ITIMER_REAL is implemented (ITIMER_VIRTUAL
+ * and ITIMER_PROF need accounted CPU-time sampling). */
+struct itimerval {
+    struct timeval it_interval; /* reload value, zero = one-shot */
+    struct timeval it_value;    /* time to next expiration */
+};
+
+#define ITIMER_REAL    0
+#define ITIMER_VIRTUAL 1
+#define ITIMER_PROF    2
+
 #endif

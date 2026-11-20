@@ -26,34 +26,40 @@ The suite is *not* part of `scripts/run-regression.sh`: benchmarks are
 long and self-calibrating. Expect roughly 30–40 minutes at the default
 settings under TCG on one CPU.
 
-## Ported benchmarks and results (SMP=1, TCG, QEMU 8.2)
+## Ported benchmarks and results (TCG, QEMU 8.2, ENOUGH=200000)
 
-| benchmark                     | result                              |
-|-------------------------------|-------------------------------------|
-| lat_syscall null              | 11.65 usec                         |
-| lat_syscall read              | 16.96 usec                         |
-| lat_syscall write             | 13.44 usec                         |
-| lat_syscall open/close        | 127.06 usec                        |
-| lat_syscall stat              | 76.35 usec                         |
-| lat_pipe                      | 259.30 usec                        |
-| lat_proc fork                 | 9.99 msec                         |
-| lat_proc exec                 | 126.6 msec                        |
-| lat_proc shell                | 422.8 msec                        |
-| lat_sig catch                 | 21.77 usec                         |
-| lat_sig install               | 16.13 usec                         |
-| lat_sig prot                  | 33.37 usec                         |
-| lat_pagefault                 | 685.0 usec                         |
-| lat_mmap (4MB, file-backed)   | 34.7 usec per cycle                |
-| bw_mem rd                     | 28.6 GB/sec                        |
-| bw_mem wr                     | 44.4 GB/sec                        |
-| bw_mem bcopy                  | 7.9 GB/sec                         |
-| bw_pipe                       | 0.94 MB/sec                        |
-| bw_file_rd (16MB, io_only)    | 16.78 MB/sec                       |
-| lat_fs                        | ~8.5 usec per create+delete        |
-| mhz                           | 5537 MHz                           |
+| benchmark                     | SMP=1             | SMP=2             |
+|-------------------------------|-------------------|-------------------|
+| lat_syscall null              | 10.76 usec        | 10.81 usec        |
+| lat_syscall read              | 13.85 usec        | 13.70 usec        |
+| lat_syscall write             | 12.43 usec        | 12.35 usec        |
+| lat_syscall open/close        | 121.0 usec        | 122.6 usec        |
+| lat_syscall fstat             | 65.5 usec         | 67.6 usec         |
+| lat_syscall stat              | 69.6 usec         | 70.3 usec         |
+| lat_pipe                      | 226.9 usec        | 235.1 usec        |
+| lat_proc fork                 | 9.03 msec         | 9.31 msec         |
+| lat_proc exec                 | 116.4 msec        | 116.5 msec        |
+| lat_proc shell                | 400.0 msec        | 412.7 msec        |
+| lat_sig catch                 | 42.8 usec         | 41.6 usec         |
+| lat_sig install               | 14.1 usec         | 14.7 usec         |
+| lat_sig prot                  | 30.9 usec         | 30.6 usec         |
+| lat_ctx (2/4/8 procs, 128k)   | 15.3/16.4/14.2 usec | 12.4/15.1/17.1 usec |
+| lat_fcntl                     | 55.5 usec         | 56.7 usec         |
+| lat_pagefault                 | 629.6 usec        | 611.7 usec        |
+| lat_mmap (4MB, file-backed)   | 31.9 usec/cycle   | 32.8 usec/cycle   |
+| lat_mem_rd (32KB / 8MB)       | 2.04 / 5.42 nsec | 2.05 / 5.40 nsec |
+| bw_mem rd                     | 33.8 GB/sec       | 32.9 GB/sec       |
+| bw_mem wr                     | 50.5 GB/sec       | 49.9 GB/sec       |
+| bw_mem bcopy                  | 8.8 GB/sec        | 8.9 GB/sec        |
+| bw_pipe                       | 1.13 MB/sec       | 1.11 MB/sec       |
+| bw_file_rd (16MB, io_only)    | 16.78 MB/sec     | 16.78 MB/sec     |
+| lat_fs (0k create/del/ucov)   | 5.8/7.7/10.4 usec | 8.9/7.8/10.3 usec |
+| mhz                           | 5382 MHz          | 5600 MHz          |
 
 Numbers are TCG-emulated host-timer readings, not hardware; treat them
-as relative figures for the kernel's syscall/vm/ipc paths.
+as relative figures for the kernel's syscall/vm/ipc paths. `mhz` runs
+first in the suite: at the end its calibration sometimes trips on the
+noise left by lat_fs and prints "System too busy".
 
 ## Port changes (vs. lmbench 3.0-a9 sources)
 
@@ -79,28 +85,25 @@ as relative figures for the kernel's syscall/vm/ipc paths.
 
 ## Skipped components and why
 
-- **lat_ctx**: needs `MAP_SHARED|MAP_ANONYMOUS` memory shared across
-  `fork()`. Re-XVapor's fork copies address spaces eagerly; there is no
-  shared anonymous mapping, so the context-switch ping-pong cannot be
-  built.
 - **All socket benchmarks** (lat_unix, lat_tcp, lat_udp, bw_tcp,
-  lat_connect, lat_rpc, ...): no socket syscalls in the kernel.
-- **lat_fcntl**: fcntl record locking is not implemented.
-- **lat_mem_rd**: functional, but the full latency table walks working
-  sets up to 512MB under a 10Hz timer — hours under TCG. Not in the
-  default suite; run manually with a smaller size if needed, e.g.
-  `lat_mem_rd 8m 128`.
-- **lat_syscall fstat mode**: works but is not in the suite (open/close
-  and stat already cover the file paths).
+  lat_connect, lat_rpc, ...): no socket syscalls in the kernel yet
+  (socketpair/AF_UNIX is the natural next unlock).
+- **lat_ctx**: in the suite. (It needs only pipes -- the earlier
+  "needs shared anonymous memory" note was a misread; this lmbench
+  release's lat_ctx is a pipe ring, not a shared-memory ring.)
+- **lat_fcntl**: in the suite (the kernel grew POSIX record locks:
+  F_GETLK/F_SETLK/F_SETLKW, path-keyed, F_SETLKW in one-tick slices).
+- **lat_mem_rd**: in the suite at a bounded 8MB working set; the full
+  table walks up to 512MB and takes hours under TCG. Run it manually
+  with a bigger size if needed.
+- **lat_syscall fstat mode**: in the suite.
 
 ## Known-benign runtime noise
 
-- `syscall 103: unknown` (`setitimer`, ENOSYS): glibc's `alarm()` used
-  by benchmp timing falls back gracefully. Expect tens of thousands of
-  these WARN lines in a full run — filter with
-  `grep -av '\[WARN\]'`.
 - `syscall 233` (`madvise`) and `435` (`clone3`) probes from glibc:
-  ignored, harmless.
+  ENOSYS, ignored, harmless. (`setitimer`/`getitimer`/`rt_sigsuspend`
+  are implemented since b9-2: glibc's `alarm()` no longer prints a
+  WARN per benchmp round -- a full run used to produce ~56k of them.)
 
 ## Environment notes
 

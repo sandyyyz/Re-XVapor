@@ -115,6 +115,22 @@ static void pgfault_handler() {
       return;
     }
   }
+  /* shared anonymous mapping with a dropped PTE (e.g. mprotect
+   * PERM_DROP): remap the shmem's page for this offset -- a fresh
+   * zero page would break the sharing */
+  if(vma->type == VMA_SHMEM && vma->shmem) {
+    uint64 idx = (va - vma->vm_start) / PGSIZE;
+    if(idx < vma->shmem->npages) {
+      if(mappages(p->mm.pagetable, va, PGSIZE,
+                  (uint64)vma->shmem->pages[idx],
+                  PROT2PTE_FLAGS(vma->prot) | PTE_U) < 0) {
+        release(&p->mm.lock);
+        pgfault_kill(p, "shmem remap failed");
+      }
+      release(&p->mm.lock);
+      return;
+    }
+  }
   char* mem;
   if(!(mem = kzalloc())) {
     release(&p->mm.lock);
@@ -358,16 +374,19 @@ kerneltrap()
 void
 clockintr()
 {
+  uint now;
+
   acquire(&tickslock);
   ticks++;
+  now = ticks;
   thread_wakeup_chan(&ticks);
   // if(ticks % TICKS_PER_SECOND == 0) {
   //   Warn("ticks %d", ticks);
   // }
   release(&tickslock);
-  
+
   /*
-    I think here is a potential lost wakeup if we don't use a condition lock to constrain the 
+    I think here is a potential lost wakeup if we don't use a condition lock to constrain the
     futex sleep in futex_wait. if we wakeup timeout here before a potential futex_wait,
     which haven't changed the thread state, we will lost the timeout wakeup.
   */
@@ -375,6 +394,9 @@ clockintr()
   // wakeup all threads that are sleeping on timeout
   thread_wakeup_timeout(ticks);
   release(&timeout_lock);
+
+  /* ITIMER_REAL expiry: SIGALRM to the armed processes (proc.c). */
+  itimer_tick(now);
 }
 
 // check if it's an external interrupt or software interrupt,

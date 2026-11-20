@@ -16,7 +16,7 @@ IMAGE=sdcard-rv.img
 OUT="${1:-build/bench-lmbench.log}"
 SMPN="${SMP:-1}"
 ENOUGH="${ENOUGH:-200000}"
-TIMEOUT="${BENCH_TIMEOUT:-3000}"
+TIMEOUT="${BENCH_TIMEOUT:-4500}"
 DATA_MB="${DATA_MB:-16}"
 BENCH_DIR=bench/lmbench/build
 
@@ -40,10 +40,12 @@ SCRIPT="$(mktemp /tmp/opencode/bench-script.XXXXXX)"
     echo "#!/bin/sh"
     echo "export ENOUGH=$ENOUGH"
     echo 'export PATH=/bench:$PATH'
+    echo 'mhz'
     echo 'lat_syscall null'
     echo 'lat_syscall read'
     echo 'lat_syscall write'
     echo 'lat_syscall open /benchdata'
+    echo 'lat_syscall fstat /benchdata'
     echo 'lat_syscall stat /benchdata'
     echo 'lat_pipe'
     echo 'lat_proc fork'
@@ -52,15 +54,17 @@ SCRIPT="$(mktemp /tmp/opencode/bench-script.XXXXXX)"
     echo 'lat_sig catch'
     echo 'lat_sig install'
     echo 'lat_sig prot /benchdata'
+    echo 'lat_ctx -s 128 2 4 8'
+    echo 'lat_fcntl'
     echo 'lat_pagefault /benchdata'
     echo 'lat_mmap 4m /benchdata'
+    echo 'lat_mem_rd 8m 128'
     echo 'bw_mem 1m rd'
     echo 'bw_mem 1m wr'
     echo 'bw_mem 1m bcopy'
     echo 'bw_pipe'
     echo 'bw_file_rd 16m io_only /benchdata'
     echo 'lat_fs'
-    echo 'mhz'
     echo 'poweroff -f'
 } > "$SCRIPT"
 {
@@ -73,7 +77,7 @@ SCRIPT="$(mktemp /tmp/opencode/bench-script.XXXXXX)"
     echo "write $BENCH_DIR/hello /tmp/hello"
     echo "write $SCRIPT /bench/run.sh"
     for b in lat_syscall lat_pipe lat_proc lat_sig lat_pagefault lat_mmap \
-             lat_mem_rd bw_mem bw_pipe bw_file_rd lat_fs mhz; do
+             lat_mem_rd bw_mem bw_pipe bw_file_rd lat_fs mhz lat_ctx lat_fcntl; do
         echo "write $BENCH_DIR/$b /bench/$b"
     done
 } > "$INJ"

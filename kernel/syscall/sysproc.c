@@ -149,6 +149,116 @@ uint64 sys_nanosleep(void)
     return 0;
 }
 
+/* ---- interval timers (ITIMER_REAL) ----
+ * glibc's alarm() is setitimer(ITIMER_REAL) underneath; with the
+ * syscall missing, every alarm() call in a benchmark's safety
+ * harness printed an unknown-syscall WARN (tens of thousands per
+ * lmbench run). Storage lives on struct proc; expiry runs in
+ * itimer_tick() from clockintr. */
+
+static uint
+itimeval_ticks(const struct timeval *tv)
+{
+  return tv->tv_sec * TICKS_PER_SECOND + tv->tv_usec * TICKS_PER_SECOND / 1000000;
+}
+
+static void
+iticks2timeval(uint ticks, struct timeval *tv)
+{
+  tv->tv_sec = ticks / TICKS_PER_SECOND;
+  tv->tv_usec = (ticks % TICKS_PER_SECOND) * 1000000 / TICKS_PER_SECOND;
+}
+
+uint64
+sys_setitimer(void)
+{
+  struct proc *p = myproc();
+  int which;
+  uint64 newa, olda;
+  struct itimerval it;
+
+  argint(0, &which);
+  argaddr(1, &newa);
+  argaddr(2, &olda);
+
+  if(which != ITIMER_REAL)
+    return -EINVAL; /* ITIMER_VIRTUAL/PROF: no CPU-time accounting */
+
+  if(olda) {
+    struct itimerval old;
+    uint deadline, interval, left = 0, now;
+    acquire(&tickslock);
+    now = ticks;
+    release(&tickslock);
+    acquire(&p->itimer_lock);
+    deadline = p->it_real_deadline;
+    interval = p->it_real_interval;
+    release(&p->itimer_lock);
+    if(deadline && deadline > now)
+      left = deadline - now;
+    iticks2timeval(left, &old.it_value);
+    iticks2timeval(interval, &old.it_interval);
+    if(copyout(p->mm.pagetable, olda, (char *)&old, sizeof(old)) < 0)
+      return -EFAULT;
+  }
+
+  if(newa) {
+    uint vt, iv, now;
+    if(copyin(p->mm.pagetable, (char *)&it, newa, sizeof(it)) < 0)
+      return -EFAULT;
+    if(it.it_value.tv_sec < 0 || it.it_value.tv_usec < 0 ||
+       it.it_interval.tv_sec < 0 || it.it_interval.tv_usec < 0)
+      return -EINVAL;
+    vt = itimeval_ticks(&it.it_value);
+    iv = itimeval_ticks(&it.it_interval);
+    if((it.it_value.tv_sec || it.it_value.tv_usec) && vt == 0)
+      vt = 1; /* sub-tick request: fire on the next tick */
+    if(vt == 0)
+      iv = 0; /* disarming ignores the interval */
+    acquire(&tickslock);
+    now = ticks;
+    release(&tickslock);
+    acquire(&p->itimer_lock);
+    p->it_real_deadline = vt ? now + vt : 0;
+    p->it_real_interval = iv;
+    release(&p->itimer_lock);
+  }
+  return 0;
+}
+
+uint64
+sys_getitimer(void)
+{
+  struct proc *p = myproc();
+  int which;
+  uint64 curra;
+  struct itimerval curr;
+  uint deadline, interval, left = 0, now;
+
+  argint(0, &which);
+  argaddr(1, &curra);
+
+  if(which != ITIMER_REAL)
+    return -EINVAL;
+  if(curra == 0)
+    return -EFAULT;
+
+  acquire(&tickslock);
+  now = ticks;
+  release(&tickslock);
+  acquire(&p->itimer_lock);
+  deadline = p->it_real_deadline;
+  interval = p->it_real_interval;
+  release(&p->itimer_lock);
+  if(deadline && deadline > now)
+    left = deadline - now;
+  iticks2timeval(left, &curr.it_value);
+  iticks2timeval(interval, &curr.it_interval);
+  if(copyout(p->mm.pagetable, curra, (char *)&curr, sizeof(curr)) < 0)
+    return -EFAULT;
+  return 0;
+}
+
 /**
  * @brief look up a live process by pid.
  *

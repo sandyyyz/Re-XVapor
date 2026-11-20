@@ -93,11 +93,21 @@ static void signal_default(struct tcb *t, int sig_no) {
         case SIGFPE:
         case SIGBUS:
         case SIGTRAP:
-            /* terminate: raw flag stores only -- we run with the
-             * sig_pending lock held, and taking t->lock/p->lock here
-             * would invert the t->lock -> siglock order used by
-             * thread_kill(). The trap-return path (thread_killed
-             * check in usertrap) performs the group exit. */
+        case SIGHUP:
+        case SIGINT:
+        case SIGQUIT:
+        case SIGABRT:
+        case SIGUSR1:
+        case SIGUSR2:
+        case SIGPIPE:
+        case SIGALRM:
+        case SIGTERM:
+            /* terminate (default action): raw flag stores only -- we
+             * run with the sig_pending lock held, and taking
+             * t->lock/p->lock here would invert the t->lock ->
+             * siglock order used by thread_kill(). The trap-return
+             * path (thread_killed check in usertrap) performs the
+             * group exit. */
             t->killed = 1;
             t->p->killed = 1;
             break;

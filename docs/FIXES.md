@@ -699,3 +699,56 @@ reasonable timeouts under TCG, and upstream's bench_prot subtraction
 clamps to zero on our kernel (kill() walks the proc table and costs
 more than the fault-delivery round trip), so micro() printed
 nothing. Fixed in the port, documented in docs/BENCHMARKS.md.
+
+# Backlog batch 9, part 2 (`fix/backlog-9`)
+Improvement items found by the lmbench run (each independently
+verified; regression 122/122 green on smp=1 and smp=2).
+
+## kill() pid hash
+proc_kill() walked the whole proc table taking every slot's lock:
+~55us per call under TCG (signal benchmarks hammer kill; do_send is
+kill(me, 0) in a loop). New pid->proc hash table (128 buckets,
+list_add/del in allocproc/freeproc under p->lock, lookup lock-briefly
+with re-verify under p->lock). kill(pid, 0) now 12.2us -- a plain
+syscall (getpid) is 10.5us.
+
+## setitimer/getitimer + rt_sigsuspend (syscall 102/103/133)
+glibc's alarm() is setitimer(ITIMER_REAL): with the syscall missing,
+every benchmp round printed an unknown-syscall WARN (~56k lines per
+full run, and each one is a slow console write). ITIMER_REAL deadline
++ interval live on struct proc; clockintr's itimer_tick() delivers
+SIGALRM to the group leader and rearms. signal_default terminates for
+the POSIX default-terminate set (SIGHUP/INT/QUIT/ABRT/USR1/USR2/PIPE/
+ALRM/TERM joined SEGV & co). rt_sigsuspend: mask swap + one-tick
+slice sleep + EINTR (itimer_test exercises single-shot, interval
+rearm, query and disarm).
+
+## POSIX record locks (fcntl F_GETLK/F_SETLK/F_SETLKW)
+Registry of per-(pid, path) byte-range locks (no inode layer: the
+path is the file identity). F_SETLKW sleeps in one-tick slices with
+EINTR on signals; conflicts wake through a global channel. Locks die
+when the process closes any fd of the file (sys_close) or exits
+(proc_exit). Documented deviations: no split/merge (re-lock replaces
+overlapping own locks), SEEK_SET only. lat_fcntl: 55us per lock/unlock
+ping-pong. fcntl_test covers cross-process conflict, F_GETLK holder
+reporting, blocking acquisition, release-on-close.
+
+## MAP_SHARED|MAP_ANONYMOUS
+New VMA_SHMEM type: a refcounted page set (pages allocated eagerly at
+mmap, capped ~2MB by the one-page kmalloc limit of the pointer array,
+documented). fork maps the SAME physical pages in the child (no
+copy); uvmunmap on a shmem VMA drops PTEs only; the object frees its
+pages when the last VMA dies. Partial munmap retains the pages
+(whole-object lifetime, documented). A dropped PTE (mprotect
+PERM_DROP games) remaps from the object, not a fresh zero page.
+shmem_test: shared read/write across fork, parent survives child
+munmap, MAP_PRIVATE anon stays private. (lat_ctx turned out NOT to
+need this -- this release's lat_ctx is a pipe ring; the earlier skip
+rationale was a misread. lat_ctx joined the suite as-is.)
+
+## Suite additions
+lat_ctx (pipe ring), lat_fcntl, lat_syscall fstat mode, lat_mem_rd
+bounded to an 8MB working set; mhz moved to the front (at the end its
+calibration sometimes trips on lat_fs's noise and prints "System too
+busy"). BENCHMARKS.md rewritten with SMP=1 and SMP=2 result tables
+from the full suite.

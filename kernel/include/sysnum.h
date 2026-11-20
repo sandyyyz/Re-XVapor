@@ -45,6 +45,8 @@
 #define SYS_futex 98
 #define SYS_set_robust_list 99
 #define SYS_nanosleep 101
+#define SYS_getitimer 102
+#define SYS_setitimer 103
 #define SYS_clock_gettime 113
 #define SYS_clock_nanosleep 115
 #define SYS_sys_log 116
@@ -52,6 +54,7 @@
 #define SYS_kill 129
 #define SYS_tkill 130
 #define SYS_tgkill 131
+#define SYS_rt_sigsuspend 133
 #define SYS_sigaction 134
 #define SYS_rt_sigprocmask 135
 #define SYS_sigtimedwait 137

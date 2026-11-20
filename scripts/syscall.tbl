@@ -17,6 +17,9 @@
 160 uname       sys_uname
 124 sched_yield sys_sched_yield
 101 nanosleep   sys_nanosleep
+102 getitimer   sys_getitimer
+103 setitimer   sys_setitimer
+133 rt_sigsuspend sys_rt_sigsuspend
 
 221 execve      sys_execve
 220 clone       sys_clone

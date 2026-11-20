@@ -43,7 +43,22 @@ int proc_copy_vma_pages(struct proc *p, struct proc *np);
 typedef enum {
     VMA_FILE,
     VMA_ANONYMOUS,
+    VMA_SHMEM,   /* MAP_SHARED|MAP_ANONYMOUS: shared page set */
 } vma_type_t;
+
+/* MAP_SHARED|MAP_ANONYMOUS: a refcounted set of physical pages
+ * shared verbatim across fork() (same pages mapped in every child).
+ * Pages are allocated eagerly at mmap time and freed when the last
+ * VMA goes away. The page-pointer array is one kmalloc: shared-anon
+ * mappings are capped at ~500 pages (2MB) by the one-page kmalloc
+ * limit -- lat_ctx-scale usage; larger mappings fail with ENOMEM.
+ * Partial munmap only drops PTEs; the pages live until the whole
+ * object dies (documented deviation). */
+struct shmem {
+    int ref;             /* number of live VMAs mapping the set */
+    uint64 npages;
+    void *pages[];
+};
 
 struct vma_struct {
     int valid; // 0: invalid, 1: valid
@@ -54,7 +69,8 @@ struct vma_struct {
     int prot; // protection
     int fd; // file descriptor
     struct file* file; // file
-    vma_type_t type; // type of vma, VMA_FILE or VMA_ANONYMOUS
+    struct shmem *shmem; // VMA_SHMEM page set (NULL otherwise)
+    vma_type_t type; // type of vma, VMA_FILE / VMA_ANONYMOUS / VMA_SHMEM
     struct list_head vma_list; // list
 };
 

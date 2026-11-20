@@ -10,7 +10,7 @@ LIBSRCS := src/lib_timing.c src/lib_stats.c src/lib_mem.c \
 # portable subset of lmbench 3.0-a9 for the Re-XVapor SD card image;
 # skipped components and the reasons are documented in docs/BENCHMARKS.md
 BENCHES := lat_syscall lat_pipe lat_proc lat_sig lat_pagefault lat_mmap \
-           lat_mem_rd bw_mem bw_pipe bw_file_rd lat_fs mhz
+           lat_mem_rd bw_mem bw_pipe bw_file_rd lat_fs mhz lat_ctx lat_fcntl
 EXES    := $(BENCHES:%=build/%) build/hello
 
 all: $(EXES)

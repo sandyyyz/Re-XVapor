@@ -399,6 +399,50 @@ uint64 sys_syslog(void) {
     return 0;
 }
 
+/* sigsuspend(2): replace the signal mask and sleep until a signal is
+ * delivered. POSIX restores the mask (and returns EINTR) only after a
+ * handler has run; here the mask is restored just before returning,
+ * so the delivery -- which happens on the user-return path -- sees
+ * the original mask and the handler runs with the pre-suspend mask
+ * instead of the suspend mask. Sleeps in one-tick slices (same
+ * signaller limitation as ppoll/sigtimedwait). */
+uint64 sys_rt_sigsuspend(void)
+{
+    uint64 mask_addr;
+    sigset_t set, old;
+    struct proc *p = myproc();
+    struct tcb *t = mythread();
+
+    argaddr(0, &mask_addr);
+    if (mask_addr == 0)
+        return -EFAULT;
+    if (copyin(p->mm.pagetable, (char *)&set, mask_addr, sizeof(set)) < 0)
+        return -EFAULT;
+    /* SIGKILL/SIGSTOP must remain deliverable */
+    sig_del_set_mask(set, sig_gen_mask(SIGKILL) | sig_gen_mask(SIGSTOP));
+
+    acquire(&t->sig_pending.siglock);
+    old = t->blocked;
+    t->blocked = set;
+    release(&t->sig_pending.siglock);
+
+    for (;;) {
+        if (signal_intr_pending(t))
+            break;
+        struct timespec one_tick = {.tv_sec = 0, .tv_nsec = 1000000000 / TICKS_PER_SECOND};
+        acquire(&t->sig_pending.siglock);
+        /* thread_sleep releases the lock while sleeping and
+         * reacquires it before returning: do not acquire twice */
+        thread_sleep(&t->sig_pending, &t->sig_pending.siglock, &one_tick);
+        release(&t->sig_pending.siglock);
+    }
+
+    acquire(&t->sig_pending.siglock);
+    t->blocked = old;
+    release(&t->sig_pending.siglock);
+    return -EINTR;
+}
+
 uint64 sys_sysinfo(void) {
     uint64 addr;
     argaddr(0, &addr);
