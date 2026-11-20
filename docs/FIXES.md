@@ -621,3 +621,81 @@ moved out); the 4 generated syscall headers and the user-ABI headers
 stay put deliberately (wide reference surface, low win).
 
 regression: 73/73 green on smp=1 and smp=2 after every batch.
+
+# Backlog batch 9 (`fix/backlog-9`)
+Dynamic linking end-to-end + lmbench 3.0-a9 port. Five commits, each
+independently verified; regression green on smp=1 and smp=2 after
+every batch (final: 118/118).
+
+## b9-0a — PT_INTERP, auxv, MAP_FIXED (`7fcf3a0`)
+- exec: interpreter path read from the ELF's PT_INTERP segment (was
+  a hardcoded /musl path that does not exist in the image, so every
+  dynamic exec failed)
+- auxv: AT_RANDOM points at 16 real PRNG bytes (glibc's canary
+  source, was a zeroed hole), AT_EXECFN at the path string
+- mmap: MAP_FIXED — ld.so maps DSO segments at link-time addresses;
+  overlapping VMAs shrink/split (or unlink), dirty MAP_SHARED file
+  pages write back first
+
+## b9-0b — exec page faults, shared-efp read race (`64358ca`)
+- trap: instruction faults (scause 12) were not routed to
+  pgfault_handler (devintr only knew 13/15) and PROT_EXEC was not
+  validated — lazy text faults in library segments killed dynamic
+  processes
+- ext4_vfread raced on the shared struct ext4_file position across
+  fork (ext4_fread captures fpos after inode-ref I/O); children read
+  garbage. Regression: dynamic_test (glibc PIE + PT_INTERP + fork).
+
+## b9-0c — eager FPU context (`56e6a30`)
+swtch() saved integer registers only: two user threads timesharing a
+hart clobbered each other's FP state. struct context gains
+f[32]+fcsr (hardcoded offsets in swtch.S), saved/restored eagerly;
+fpu_save() captures live FP state into fork/pthread children.
+Regression: fp_concur_test.
+
+## b9-1a — ppoll(2) (`7bb0bd4`)
+sys_ppoll was -ENOSYS (lmbench benchmp hangs forever). Pipes report
+real readiness via pipeready(); all sleepers share one global poll
+channel woken by poll_wake(); one-tick sleep slices (signallers
+cannot wake arbitrary kernel sleepers); sigmask swap + EINTR for
+pending unblocked signals; fd snapshot via filedup (release/reacquire
+around the sleep). Regression: ppoll_test.
+
+## b9-1 — lmbench port + fixes it exposed (`c5705c7`)
+bench/lmbench: 12 benchmarks cross-compiled static riscv64;
+scripts/run-bench.sh runs the suite from an on-image script (the
+serial input buffer cannot survive queued long-running commands);
+docs/BENCHMARKS.md documents results, 5 port deviations (rpc headers
+dropped, select->ppoll, benchmp_interval uninitialized `double
+result` upstream bug, msync tolerance, bench_prot reports the raw
+round trip) and skipped components (lat_ctx needs shared anon
+mappings; socket benches need socket syscalls; lat_fcntl needs
+locks; lat_mem_rd too slow under TCG).
+
+Kernel fixes found by the suite:
+- stat: struct kstat rewritten to glibc's riscv64 (asm-generic)
+  layout — the old x86_64-style layout made every stat() report
+  st_blksize as st_size; fstat/fstatat copy out sizeof(kbuf)
+- fault: permission/absent-VMA faults deliver SIGSEGV
+  (pgfault_signal) instead of unconditionally killing the group;
+  signal_default terminates for SIGSEGV/SIGILL/SIGFPE/SIGBUS/SIGTRAP
+  (raw flag stores — the trap-return path performs the exit to avoid
+  lock-order inversion); usertrap honors a just-delivered kill or
+  the faulting instruction re-executes forever
+- proc: kill(pid, 0) is a pure existence probe (lmbench do_send
+  hammers it; was 22k console WARNs per run)
+- mm: do_munmap recycles address space (max_vma pulled back to the
+  top remaining mapping — repeated 4MB mmap/munmap cycles exhausted
+  the 1GB window with spurious OOM, raw -1 = EPERM confused the
+  diagnosis); do_mmap returns -EACCES/-ENOMEM instead of raw -1
+- ext4: vfread/vwrite transfer in page-sized chunks (kmalloc tops
+  out at one page; reads above PGSIZE failed ENOMEM)
+
+Notable dead end, recorded for the record: an apparent whole-system
+freeze after `lat_sig prot` was chased through userland markers,
+kernel exit probes, heartbeat thread dumps and a QEMU monitor
+capture — no kernel bug. The benchmark simply runs longer than
+reasonable timeouts under TCG, and upstream's bench_prot subtraction
+clamps to zero on our kernel (kill() walks the proc table and costs
+more than the fault-delivery round trip), so micro() printed
+nothing. Fixed in the port, documented in docs/BENCHMARKS.md.
