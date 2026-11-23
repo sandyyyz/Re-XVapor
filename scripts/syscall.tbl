@@ -92,3 +92,4 @@
 
 81 sync      sys_sync
 267 syncfs    sys_syncfs
+199 socketpair  sys_socketpair

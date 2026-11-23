@@ -75,6 +75,7 @@ const char *syscall_name[] = {
     [SYS_getgid] = "sys_getgid",
     [SYS_gettid] = "sys_gettid",
     [SYS_sysinfo] = "sys_sysinfo",
+    [SYS_socketpair] = "sys_socketpair",
     [SYS_brk] = "sys_brk",
     [SYS_munmap] = "sys_munmap",
     [SYS_clone] = "sys_clone",

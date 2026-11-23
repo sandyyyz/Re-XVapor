@@ -752,3 +752,30 @@ bounded to an 8MB working set; mhz moved to the front (at the end its
 calibration sometimes trips on lat_fs's noise and prints "System too
 busy"). BENCHMARKS.md rewritten with SMP=1 and SMP=2 result tables
 from the full suite.
+
+# Backlog batch 9, part 3 (`fix/backlog-9`)
+socketpair(2) (syscall 199): AF_UNIX/SOCK_STREAM only, unlocking
+lat_unix/bw_unix.
+
+## Design
+A socket pair is two pipes cross-connected: fd0 writes into pipe A
+and reads from pipe B; fd1 writes into B, reads from A. Each
+FD_SOCKET file keeps its write pipe in f->pipe and its read pipe in
+f->private_data (an FD_SOCKET file has no fops, so private_data is
+free; fileclose detaches it before the fops->close path -- without
+that the NULL fops would be dereferenced). The existing pipe code
+gives everything else for free: blocking read/write, ring semantics,
+and close: closing one end drops one write ref on its pipe and one
+read ref on the peer pipe, so the survivor reads EOF (writeopen==0),
+its writes fail (readopen==0, EPIPE-ish) and ppoll reports
+POLLHUP/POLLERR -- read bits from the read pipe, write bits from the
+write pipe. Other domains/types fail with ENOTSUP instead of faking
+success.
+
+## Verification
+socketpair_test in the regression suite (9 checks): both directions
+same-process, fork echo round-trip (the lat_unix pattern), pending
+data drains after peer close then EOF, write after peer close fails,
+ppoll POLLIN/POLLOUT/HUP/ERR transitions. Suite now 16 tests /
+131 checks, green on smp=1 and smp=2. lat_unix 258us (lat_pipe 256us:
+the same two pipe crossings), bw_unix 0.97 MB/sec (bw_pipe 0.95).

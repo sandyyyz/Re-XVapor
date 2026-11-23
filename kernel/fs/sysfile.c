@@ -24,6 +24,7 @@
 #include "debug.h"
 #include "iovec.h"
 #include "errno.h"
+#include "socket.h"
 
 static void set_omode(struct file *f, int omode);
 
@@ -712,6 +713,48 @@ sys_pipe(void)
 #ifdef __SYS_PIPE
   Log("sys_pipe: rf_fd=%d, wf_fd=%d", fd0, fd1);
 #endif
+  return 0;
+}
+
+/* socketpair(2): AF_UNIX/SOCK_STREAM only -- a pair of
+ * cross-connected pipes (sockpairalloc in pipe.c). Full duplex:
+ * reads on one end return what the peer wrote on the other. */
+uint64
+sys_socketpair(void)
+{
+  int domain, type, protocol;
+  uint64 sv;
+  struct file *f0, *f1;
+  int fd0, fd1;
+  struct proc *p = myproc();
+
+  argint(0, &domain);
+  argint(1, &type);
+  argint(2, &protocol);
+  argaddr(3, &sv);
+  if(sv == 0)
+    return -EINVAL;
+  if(domain != AF_UNIX || type != SOCK_STREAM || protocol != 0)
+    return -ENOTSUP;
+  if(sockpairalloc(&f0, &f1) < 0)
+    return -1;
+  fd0 = -1;
+  if((fd0 = fdalloc(f0)) < 0 || (fd1 = fdalloc(f1)) < 0){
+    // the fd0 may have been put in the ofile array when fd1 not, so we need to clean it up
+    if(fd0 >= 0)
+      p->ofile[fd0] = 0;
+    fileclose(f0, fd0 < 0 ? 0 : 1);
+    fileclose(f1, fd1 < 0 ? 0 : 1);
+    return -1;
+  }
+  if(copyout(p->mm.pagetable, sv, (char*)&fd0, sizeof(fd0)) < 0 ||
+     copyout(p->mm.pagetable, sv + sizeof(fd1), (char*)&fd1, sizeof(fd1)) < 0){
+    p->ofile[fd0] = 0;
+    p->ofile[fd1] = 0;
+    fileclose(f0, 1);
+    fileclose(f1, 1);
+    return -1;
+  }
   return 0;
 }
 

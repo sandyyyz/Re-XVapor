@@ -48,6 +48,7 @@ SCRIPT="$(mktemp /tmp/opencode/bench-script.XXXXXX)"
     echo 'lat_syscall fstat /benchdata'
     echo 'lat_syscall stat /benchdata'
     echo 'lat_pipe'
+    echo 'lat_unix'
     echo 'lat_proc fork'
     echo 'lat_proc exec'
     echo 'lat_proc shell'
@@ -63,6 +64,7 @@ SCRIPT="$(mktemp /tmp/opencode/bench-script.XXXXXX)"
     echo 'bw_mem 1m wr'
     echo 'bw_mem 1m bcopy'
     echo 'bw_pipe'
+    echo 'bw_unix'
     echo 'bw_file_rd 16m io_only /benchdata'
     echo 'lat_fs'
     echo 'poweroff -f'
@@ -77,7 +79,8 @@ SCRIPT="$(mktemp /tmp/opencode/bench-script.XXXXXX)"
     echo "write $BENCH_DIR/hello /tmp/hello"
     echo "write $SCRIPT /bench/run.sh"
     for b in lat_syscall lat_pipe lat_proc lat_sig lat_pagefault lat_mmap \
-             lat_mem_rd bw_mem bw_pipe bw_file_rd lat_fs mhz lat_ctx lat_fcntl; do
+             lat_mem_rd bw_mem bw_pipe bw_file_rd lat_fs mhz lat_ctx lat_fcntl \
+             lat_unix bw_unix; do
         echo "write $BENCH_DIR/$b /bench/$b"
     done
 } > "$INJ"

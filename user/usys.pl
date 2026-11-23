@@ -87,6 +87,7 @@ entry("geteuid");
 entry("getgid");
 entry("gettid");
 entry("sysinfo");
+entry("socketpair");
 entry("brk");
 entry("munmap");
 entry("clone");

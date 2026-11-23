@@ -74,6 +74,7 @@ extern uint64 sys_geteuid(void);
 extern uint64 sys_getgid(void);
 extern uint64 sys_gettid(void);
 extern uint64 sys_sysinfo(void);
+extern uint64 sys_socketpair(void);
 extern uint64 sys_brk(void);
 extern uint64 sys_munmap(void);
 extern uint64 sys_clone(void);

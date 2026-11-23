@@ -30,36 +30,45 @@ settings under TCG on one CPU.
 
 | benchmark                     | SMP=1             | SMP=2             |
 |-------------------------------|-------------------|-------------------|
-| lat_syscall null              | 10.76 usec        | 10.81 usec        |
-| lat_syscall read              | 13.85 usec        | 13.70 usec        |
-| lat_syscall write             | 12.43 usec        | 12.35 usec        |
-| lat_syscall open/close        | 121.0 usec        | 122.6 usec        |
-| lat_syscall fstat             | 65.5 usec         | 67.6 usec         |
-| lat_syscall stat              | 69.6 usec         | 70.3 usec         |
-| lat_pipe                      | 226.9 usec        | 235.1 usec        |
-| lat_proc fork                 | 9.03 msec         | 9.31 msec         |
-| lat_proc exec                 | 116.4 msec        | 116.5 msec        |
-| lat_proc shell                | 400.0 msec        | 412.7 msec        |
-| lat_sig catch                 | 42.8 usec         | 41.6 usec         |
-| lat_sig install               | 14.1 usec         | 14.7 usec         |
-| lat_sig prot                  | 30.9 usec         | 30.6 usec         |
-| lat_ctx (2/4/8 procs, 128k)   | 15.3/16.4/14.2 usec | 12.4/15.1/17.1 usec |
-| lat_fcntl                     | 55.5 usec         | 56.7 usec         |
-| lat_pagefault                 | 629.6 usec        | 611.7 usec        |
-| lat_mmap (4MB, file-backed)   | 31.9 usec/cycle   | 32.8 usec/cycle   |
-| lat_mem_rd (32KB / 8MB)       | 2.04 / 5.42 nsec | 2.05 / 5.40 nsec |
-| bw_mem rd                     | 33.8 GB/sec       | 32.9 GB/sec       |
-| bw_mem wr                     | 50.5 GB/sec       | 49.9 GB/sec       |
-| bw_mem bcopy                  | 8.8 GB/sec        | 8.9 GB/sec        |
-| bw_pipe                       | 1.13 MB/sec       | 1.11 MB/sec       |
-| bw_file_rd (16MB, io_only)    | 16.78 MB/sec     | 16.78 MB/sec     |
-| lat_fs (0k create/del/ucov)   | 5.8/7.7/10.4 usec | 8.9/7.8/10.3 usec |
-| mhz                           | 5382 MHz          | 5600 MHz          |
+| lat_syscall null              | 10.96 usec        | 11.08 usec        |
+| lat_syscall read              | 13.79 usec        | 13.82 usec        |
+| lat_syscall write             | 12.50 usec        | 12.78 usec        |
+| lat_syscall open/close        | 124.2 usec        | 130.2 usec        |
+| lat_syscall fstat             | 70.7 usec         | 73.2 usec         |
+| lat_syscall stat              | 71.0 usec         | 74.8 usec         |
+| lat_pipe                      | 256.1 usec        | 259.4 usec        |
+| lat_unix                      | 257.9 usec        | 256.5 usec        |
+| lat_proc fork                 | 9.16 msec         | 9.27 msec         |
+| lat_proc exec                 | 130.7 msec        | 128.4 msec        |
+| lat_proc shell                | 436.5 msec        | 450.0 msec        |
+| lat_sig catch                 | 46.2 usec         | 45.3 usec         |
+| lat_sig install               | 14.5 usec         | 14.8 usec         |
+| lat_sig prot                  | 31.0 usec         | 32.0 usec         |
+| lat_ctx (2/4/8 procs, 128k)   | 19.5/16.3/16.4 usec | 51.5/25.6/19.3 usec |
+| lat_fcntl                     | 55.2 usec         | 57.0 usec         |
+| lat_pagefault                 | 697.8 usec        | 757.2 usec        |
+| lat_mmap (4MB, file-backed)   | 34.5 usec/cycle   | 40.3 usec/cycle   |
+| lat_mem_rd (32KB / 8MB)       | 2.00 / 5.60 nsec | 2.05 / 5.49 nsec |
+| bw_mem rd                     | 31.2 GB/sec       | 31.4 GB/sec       |
+| bw_mem wr                     | 45.8 GB/sec       | 46.1 GB/sec       |
+| bw_mem bcopy                  | 8.1 GB/sec        | 8.2 GB/sec        |
+| bw_pipe                       | 0.95 MB/sec       | 0.99 MB/sec       |
+| bw_unix                       | 0.97 MB/sec       | 0.95 MB/sec       |
+| bw_file_rd (16MB, io_only)    | 16.78 MB/sec      | 16.78 MB/sec      |
+| lat_fs (0k create/del/ucov)   | 83/73/96 usec     | 80/70/87 usec     |
+| mhz                           | 5607 MHz          | 5483 MHz          |
 
 Numbers are TCG-emulated host-timer readings, not hardware; treat them
 as relative figures for the kernel's syscall/vm/ipc paths. `mhz` runs
-first in the suite: at the end its calibration sometimes trips on the
-noise left by lat_fs and prints "System too busy".
+first in the suite but is flaky there (a timer tick during its
+calibration loop aborts it with "System too busy"); the values above
+come from back-to-back standalone runs directly after boot.
+
+lat_unix/bw_unix need only socketpair(AF_UNIX, SOCK_STREAM, 0) plus
+read/write/close/kill semantics, all of which the kernel implements
+(see docs/FIXES.md, backlog batch 9). No TCP/UDP, connect(2),
+shutdown(2) or socket options exist -- the rest of the socket suite
+stays skipped.
 
 ## Port changes (vs. lmbench 3.0-a9 sources)
 
@@ -85,9 +94,11 @@ noise left by lat_fs and prints "System too busy".
 
 ## Skipped components and why
 
-- **All socket benchmarks** (lat_unix, lat_tcp, lat_udp, bw_tcp,
-  lat_connect, lat_rpc, ...): no socket syscalls in the kernel yet
-  (socketpair/AF_UNIX is the natural next unlock).
+- **Network socket benchmarks** (lat_tcp, lat_udp, bw_tcp,
+  lat_connect, lat_rpc, ...): no network stack or socket()/connect()
+  syscalls. lat_unix/bw_unix are in the suite: they only need
+  socketpair(AF_UNIX, SOCK_STREAM) (implemented as a pair of
+  cross-connected pipes).
 - **lat_ctx**: in the suite. (It needs only pipes -- the earlier
   "needs shared anonymous memory" note was a misread; this lmbench
   release's lat_ctx is a pipe ring, not a shared-memory ring.)

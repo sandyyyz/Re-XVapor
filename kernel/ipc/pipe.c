@@ -60,6 +60,68 @@ pipealloc(struct file **f0, struct file **f1)
   return -1;
 }
 
+/* ---- socketpair(AF_UNIX, SOCK_STREAM) ------------------------------
+ * A full-duplex stream socket pair built from two pipes
+ * cross-connected: fd0 writes into pipe A and reads from pipe B;
+ * fd1 writes into B and reads from A. Each socket file keeps its
+ * WRITE pipe in f->pipe and its READ pipe in f->private_data (an
+ * FD_SOCKET file has no fops, so private_data is free; fileclose
+ * detaches it before the fops->close path). Closing one end drops
+ * one write ref on its f->pipe and one read ref on the peer pipe:
+ * the survivor's reads see EOF (writeopen == 0) and its writes fail
+ * (readopen == 0) -- POLLHUP/POLLERR semantics. */
+
+static struct pipe*
+sockpipe_new(void)
+{
+  struct pipe *pi;
+
+  if((pi = (struct pipe*)kalloc()) == 0)
+    return 0;
+  pi->readopen = 1;
+  pi->writeopen = 1;
+  pi->nread = 0;
+  pi->nwrite = 0;
+  initlock(&pi->lock, "sockpipe");
+  return pi;
+}
+
+int
+sockpairalloc(struct file **f0, struct file **f1)
+{
+  struct pipe *pa, *pb;
+
+  *f0 = *f1 = 0;
+  if((pa = sockpipe_new()) == 0)
+    return -1;
+  if((pb = sockpipe_new()) == 0){
+    kfree((char*)pa);
+    return -1;
+  }
+  if((*f0 = filealloc()) == 0 || (*f1 = filealloc()) == 0)
+    goto bad;
+  (*f0)->type = FD_SOCKET;
+  SET_READABLE((*f0)->flags);
+  SET_WRITABLE((*f0)->flags);
+  (*f0)->pipe = pa;           /* fd0 -> fd1 direction */
+  (*f0)->private_data = pb;   /* fd1 -> fd0 direction */
+  (*f1)->type = FD_SOCKET;
+  SET_READABLE((*f1)->flags);
+  SET_WRITABLE((*f1)->flags);
+  (*f1)->pipe = pb;           /* fd1 -> fd0 direction */
+  (*f1)->private_data = pa;   /* fd0 -> fd1 direction */
+  return 0;
+
+ bad:
+  if(*f0)
+    fileclose(*f0, 0);
+  if(*f1)
+    fileclose(*f1, 0);
+  kfree((char*)pa);
+  kfree((char*)pb);
+  return -1;
+}
+
 void
 pipeclose(struct pipe *pi, int writable)
 {

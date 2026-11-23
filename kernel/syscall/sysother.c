@@ -15,6 +15,7 @@
 #include "poll.h"
 #include "trap.h"
 #include "errno.h"
+#include "socket.h"
 #include "spinlock.h"
 
 /* ---- ppoll(2) machinery ------------------------------------------- */
@@ -49,6 +50,18 @@ fd_revents(struct file *f, short events)
     switch (f->type) {
     case FD_PIPE:
         return pipeready(f->pipe, events);
+    case FD_SOCKET: {
+        /* socketpair end: read side is the peer pipe (private_data),
+         * write side is f->pipe. POLLIN/POLLHUP from the read pipe
+         * (HUP = the peer closed its write side), POLLOUT/POLLERR
+         * from the write pipe (ERR = the peer closed its read side,
+         * writes would fail). */
+        short re;
+
+        re = pipeready((struct pipe *)f->private_data, events);
+        re |= pipeready(f->pipe, events) & (POLLOUT | POLLWRNORM | POLLERR);
+        return re;
+    }
     case FD_DEVICE:
         /* console input may still block inside read(); reporting it
          * ready keeps shell-style poll-then-read loops working (the
@@ -412,7 +425,6 @@ uint64 sys_rt_sigsuspend(void)
     sigset_t set, old;
     struct proc *p = myproc();
     struct tcb *t = mythread();
-
     argaddr(0, &mask_addr);
     if (mask_addr == 0)
         return -EFAULT;

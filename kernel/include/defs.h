@@ -61,6 +61,7 @@ uint64          totalram_bytes(void);
 
 // pipe.c
 int             pipealloc(struct file**, struct file**);
+int             sockpairalloc(struct file**, struct file**);
 void            pipeclose(struct pipe*, int);
 int piperead(struct pipe *pi, int user_dst, uint64 addr, int n);
 int pipewrite(struct pipe *pi, int user_src, uint64 addr, int n);

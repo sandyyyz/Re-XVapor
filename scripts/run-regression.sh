@@ -11,7 +11,7 @@ TIMEOUT="${2:-300}"
 # 2 CPUs (regression on the multi-core scheduling path)
 SMPN="${SMP:-1}"
 ROOT="$(git rev-parse --show-toplevel)"
-TESTS=(futex_test lifecycle_test panic_test iovec_test dirent_test backlog2_test sigwait_test exec_overlap_test stress_test fault_test pthread_test fp_concur_test ppoll_test shmem_test dynamic_test)
+TESTS=(futex_test lifecycle_test panic_test iovec_test dirent_test backlog2_test sigwait_test exec_overlap_test stress_test fault_test pthread_test fp_concur_test ppoll_test shmem_test dynamic_test socketpair_test)
 BUILD_DIR="$ROOT/user/test/regression/build"
 BACKUP="$ROOT/scripts/sdcard-rv.img.pristine"
 CMD="$(mktemp /tmp/opencode/cmd-reg.XXXXXX)"
@@ -103,6 +103,7 @@ declare -A MARKERS=(
     [ppoll_test]="ALL PPOLL TESTS PASSED"
     [shmem_test]="ALL SHMEM TESTS PASSED"
     [dynamic_test]="ALL DYNAMIC TESTS PASSED"
+    [socketpair_test]="ALL SOCKETPAIR TESTS PASSED"
 )
 rc=0
 for t in "${TESTS[@]}"; do

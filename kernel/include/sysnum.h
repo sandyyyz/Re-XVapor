@@ -74,6 +74,7 @@
 #define SYS_getgid 176
 #define SYS_gettid 178
 #define SYS_sysinfo 179
+#define SYS_socketpair 199
 #define SYS_brk 214
 #define SYS_munmap 215
 #define SYS_clone 220
