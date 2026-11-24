@@ -60,12 +60,16 @@ struct proc {
   _clock_t ktime;               // kernel time
   _clock_t utime;              //  user time
 
-  /* interval timers (ITIMER_REAL): deadline in absolute ticks, 0 =
-   * disarmed. Expired by clockintr, which sends SIGALRM to the
-   * group leader and rearms by the interval. */
+  /* interval timers: ITIMER_REAL deadline in absolute ticks (0 =
+   * disarmed), expired by clockintr; ITIMER_VIRTUAL/PROF in
+   * accounted CPU-time ticks (utime/ktime), expired by the trap
+   * path's itimer_cpu_tick. Each sends its signal to the group
+   * leader and rearms by the interval. */
   struct spinlock itimer_lock;
   uint it_real_deadline;
   uint it_real_interval;
+  uint it_virt_left, it_virt_iv;
+  uint it_prof_left, it_prof_iv;
 
   list_head_t state_list;
 
@@ -95,5 +99,6 @@ struct proc* myproc(void);
 int procs_cnt(void);
 void proc_sendsignal_all_thread(struct proc *p, sig_t signo, int opt);
 void itimer_tick(uint now);
+void itimer_cpu_tick(struct proc *p, int in_user);
 
 #endif

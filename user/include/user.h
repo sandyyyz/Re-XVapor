@@ -12,6 +12,7 @@ struct timespec;
 // system calls
 int fork(void);
 int exit(int) __attribute__((noreturn));
+#define WNOHANG 0x00000001
 int wait(int*);
 int pipe(int*);
 int write(int, const void*, int);

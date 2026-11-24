@@ -13,27 +13,43 @@
 static struct shmem *shmem_new(uint64 npages)
 {
     struct shmem *s;
-    uint64 i;
+    uint64 i, ndir;
 
-    if(npages == 0 || npages > (PGSIZE - sizeof(*s)) / sizeof(void *))
-        return 0; /* the page array is one kmalloc: max one page */
-    if((s = (struct shmem *)kmalloc(sizeof(*s) + npages * sizeof(void *))) == 0)
+    if(npages == 0 || npages > SHMEM_MAX_PAGES)
+        return 0;
+    ndir = (npages + SHMEM_PPG - 1) / SHMEM_PPG;
+    if((s = (struct shmem *)kmalloc(sizeof(*s) + ndir * sizeof(void *))) == 0)
         return 0;
     s->ref = 1;
     s->npages = npages;
+    s->ndir = ndir;
+    for(i = 0; i < ndir; i++)
+        s->ppdir[i] = 0;
     for(i = 0; i < npages; i++) {
-        if((s->pages[i] = kalloc()) == 0) {
-            while(i-- > 0)
-                kfree(s->pages[i]);
-            kfree(s);
-            return 0;
+        if((i % SHMEM_PPG) == 0 &&
+           (s->ppdir[i / SHMEM_PPG] = kmalloc(PGSIZE)) == 0)
+            goto bad;
+        {
+            void *pg = kalloc();
+            if(pg == 0)
+                goto bad;
+            shmem_page_set(s, i, pg);
+            memset(pg, 0, PGSIZE);
         }
-        memset(s->pages[i], 0, PGSIZE);
     }
     return s;
+
+ bad:
+    while(i-- > 0)
+        if(shmem_page(s, i))
+            kfree(shmem_page(s, i));
+    for(i = 0; i < ndir; i++)
+        if(s->ppdir[i])
+            kfree(s->ppdir[i]);
+    kfree(s);
+    return 0;
 }
 
-/* drop a VMA's reference; the last one frees every page */
 static void shmem_put(struct shmem *s)
 {
     uint64 i;
@@ -43,8 +59,11 @@ static void shmem_put(struct shmem *s)
     if(--s->ref > 0)
         return;
     for(i = 0; i < s->npages; i++)
-        if(s->pages[i])
-            kfree(s->pages[i]);
+        if(shmem_page(s, i))
+            kfree(shmem_page(s, i));
+    for(i = 0; i < s->ndir; i++)
+        if(s->ppdir[i])
+            kfree(s->ppdir[i]);
     kfree(s);
 }
 
@@ -61,7 +80,7 @@ static int vma_init_shmem(struct proc *p, struct vma_struct *vma)
         return -ENOMEM;
     for(i = 0; i < npages; i++) {
         if(mappages(p->mm.pagetable, vma->vm_start + i * PGSIZE,
-                    PGSIZE, (uint64)vma->shmem->pages[i], flags) < 0) {
+                    PGSIZE, (uint64)shmem_page(vma->shmem, i), flags) < 0) {
             while(i-- > 0)
                 uvmunmap(p->mm.pagetable, vma->vm_start + i * PGSIZE, 1, 0);
             shmem_put(vma->shmem);
@@ -197,7 +216,7 @@ int proc_copy_vma_pages(struct proc *p, struct proc *np) {
             uint64 i, npages = (vma->vm_end - vma->vm_start) / PGSIZE;
             for (i = 0; i < npages; i++) {
                 if (mappages(np->mm.pagetable, vma->vm_start + i * PGSIZE,
-                             PGSIZE, (uint64)vma->shmem->pages[i], flags) < 0)
+                             PGSIZE, (uint64)shmem_page(vma->shmem, i), flags) < 0)
                     return -1;
             }
             continue;

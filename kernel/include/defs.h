@@ -1,6 +1,9 @@
 #ifndef __DEFS_H__
 #define __DEFS_H__
 
+#include "types.h"
+#include "socket.h"
+
 struct buf;
 struct context;
 struct pipe;
@@ -61,7 +64,23 @@ uint64          totalram_bytes(void);
 
 // pipe.c
 int             pipealloc(struct file**, struct file**);
+struct pipe    *pipenew(void);
 int             sockpairalloc(struct file**, struct file**);
+int             sock_alloc(int type, struct file **fp);
+int             sock_bind(struct file *f, struct ksockaddr_in *sa);
+int             sock_listen(struct file *f, int backlog);
+int             sock_accept(struct file *f, struct file **nfp, struct ksockaddr_in *peer);
+int             sock_connect(struct file *f, struct ksockaddr_in *sa);
+int             sock_getname(struct file *f, struct ksockaddr_in *sa);
+int             sock_getpeer(struct file *f, struct ksockaddr_in *sa);
+int             sock_sendto(struct file *f, int user_src, uint64 buf, int len, struct ksockaddr_in *to);
+int             sock_recvfrom(struct file *f, int user_dst, uint64 buf, int len, struct ksockaddr_in *from);
+int             sock_shutdown(struct file *f, int how);
+void            sock_close(struct file *f);
+int             sock_read(struct file *f, int user_dst, uint64 addr, int n);
+int             sock_write(struct file *f, int user_src, uint64 addr, int n);
+short           sock_ready(struct file *f, short events);
+int             sock_type(struct file *f);
 void            pipeclose(struct pipe*, int);
 int piperead(struct pipe *pi, int user_dst, uint64 addr, int n);
 int pipewrite(struct pipe *pi, int user_src, uint64 addr, int n);
@@ -182,6 +201,7 @@ void            uvmunmap(pagetable_t, uint64, uint64, int);
 void            uvmclear(pagetable_t, uint64);
 pte_t *         walk(pagetable_t, uint64, int);
 uint64          walkaddr(pagetable_t, uint64);
+int             resolve_user_fault(uint64 va, int cause);
 int             copyout(pagetable_t, uint64, char *, uint64);
 int             copyin(pagetable_t pagetable, char *dst, uint64 srcva, uint64 len);
 int             copyinstr(pagetable_t, char *, uint64, uint64);

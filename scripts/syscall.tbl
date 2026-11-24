@@ -93,3 +93,16 @@
 81 sync      sys_sync
 267 syncfs    sys_syncfs
 199 socketpair  sys_socketpair
+198 socket    sys_socket
+200 bind      sys_bind
+201 listen    sys_listen
+202 accept    sys_accept
+203 connect   sys_connect
+204 getsockname  sys_getsockname
+205 getpeername  sys_getpeername
+206 sendto    sys_sendto
+207 recvfrom  sys_recvfrom
+208 setsockopt  sys_setsockopt
+209 getsockopt  sys_getsockopt
+210 shutdown  sys_shutdown
+242 accept4   sys_accept4

@@ -293,7 +293,17 @@ int main(void)
     printf("execve returned %d\n", ret);
     exit(-1);
   } else {
-    wait(0);
+    /* wait for THE shell, not any child: the socket benchmarks
+     * double-fork daemons (lat_tcp -s & friends) and their benchmp
+     * workers can outlive their parent, getting reparented to init;
+     * a bare wait(0) then returns on the first dead daemon while the
+     * shell is still running -- the boot sequence concluded ("all
+     * tests ended") and powered the machine off mid-benchmark. */
+    wait4(pid, 0, 0);
+    /* drain reparented orphans so the later per-test wait(0)s are
+     * not satisfied by a leftover daemon instead of the test */
+    while (wait4(-1, 0, WNOHANG) > 0)
+      ;
   }
 #else
 

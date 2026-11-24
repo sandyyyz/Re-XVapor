@@ -421,8 +421,13 @@ copyout(pagetable_t pagetable, uint64 dstva, char *src, uint64 len)
   while(len > 0){
     va0 = PGROUNDDOWN(dstva);
     pa0 = walkaddr(pagetable, va0);
-    if(pa0 == 0)
-      return -1;
+    if(pa0 == 0){
+      /* kernel write to a lazily-mapped user page (e.g. a valloc'd
+       * buffer never touched before read()/recvfrom()): materialize
+       * it exactly as a user-mode fault would, then retry */
+      if(resolve_user_fault(va0, 15) < 0 || (pa0 = walkaddr(pagetable, va0)) == 0)
+        return -1;
+    }
     n = PGSIZE - (dstva - va0);
     if(n > len)
       n = len;
@@ -448,8 +453,11 @@ copyin(pagetable_t pagetable, char *dst, uint64 srcva, uint64 len)
   while(len > 0){
     va0 = PGROUNDDOWN(srcva);
     pa0 = walkaddr(pagetable, va0);
-    if(pa0 == 0)
-      return -1;
+    if(pa0 == 0){
+      /* see copyout: lazily-mapped user page, materialize + retry */
+      if(resolve_user_fault(va0, 13) < 0 || (pa0 = walkaddr(pagetable, va0)) == 0)
+        return -1;
+    }
     n = PGSIZE - (srcva - va0);
     if(n > len)
       n = len;

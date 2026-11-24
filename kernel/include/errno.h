@@ -126,5 +126,53 @@
 #define	EDOM		33	/* Math argument out of domain of func */
 #define	ERANGE		34	/* Math result not representable */
 
+/* socket errors (Linux asm-generic values, used by the loopback
+ * AF_INET stack) */
+#ifndef EAGAIN
+#define EAGAIN		11	/* Try again */
+#endif
+#ifndef ENOMEM
+#define ENOMEM		12	/* Out of memory */
+#endif
+#ifndef ECONNREFUSED
+#define ECONNREFUSED	111	/* Connection refused */
+#endif
+#ifndef EADDRINUSE
+#define EADDRINUSE	98	/* Address already in use */
+#endif
+#ifndef EADDRNOTAVAIL
+#define EADDRNOTAVAIL	99	/* Cannot assign requested address */
+#endif
+#ifndef ENOTCONN
+#define ENOTCONN	107	/* Transport endpoint is not connected */
+#endif
+#ifndef EISCONN
+#define EISCONN		106	/* Transport endpoint is already connected */
+#endif
+#ifndef EAFNOSUPPORT
+#define EAFNOSUPPORT	97	/* Address family not supported */
+#endif
+#ifndef ENETUNREACH
+#define ENETUNREACH	101	/* Network is unreachable */
+#endif
+#ifndef EDESTADDRREQ
+#define EDESTADDRREQ	89	/* Destination address required */
+#endif
+#ifndef EMSGSIZE
+#define EMSGSIZE	90	/* Message too long */
+#endif
+#ifndef EPROTONOSUPPORT
+#define EPROTONOSUPPORT	93	/* Protocol not supported */
+#endif
+#ifndef ENOPROTOOPT
+#define ENOPROTOOPT	92	/* Protocol not available */
+#endif
+#ifndef EOPNOTSUPP
+#define EOPNOTSUPP	95	/* Operation not supported */
+#endif
+#ifndef ENOTSOCK
+#define ENOTSOCK	88	/* Socket operation on non-socket */
+#endif
+
 
 #endif

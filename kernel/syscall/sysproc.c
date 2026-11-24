@@ -181,21 +181,34 @@ sys_setitimer(void)
   argaddr(1, &newa);
   argaddr(2, &olda);
 
-  if(which != ITIMER_REAL)
-    return -EINVAL; /* ITIMER_VIRTUAL/PROF: no CPU-time accounting */
+  if(which < ITIMER_REAL || which > ITIMER_PROF)
+    return -EINVAL;
 
   if(olda) {
     struct itimerval old;
-    uint deadline, interval, left = 0, now;
+    uint left = 0, interval = 0, now;
     acquire(&tickslock);
     now = ticks;
     release(&tickslock);
     acquire(&p->itimer_lock);
-    deadline = p->it_real_deadline;
-    interval = p->it_real_interval;
+    switch(which) {
+    case ITIMER_REAL:
+      interval = p->it_real_interval;
+      if(p->it_real_deadline && p->it_real_deadline > now)
+        left = p->it_real_deadline - now;
+      else if(p->it_real_deadline)
+        left = 1; /* expires on the next tick */
+      break;
+    case ITIMER_VIRTUAL:
+      left = p->it_virt_left;
+      interval = p->it_virt_iv;
+      break;
+    case ITIMER_PROF:
+      left = p->it_prof_left;
+      interval = p->it_prof_iv;
+      break;
+    }
     release(&p->itimer_lock);
-    if(deadline && deadline > now)
-      left = deadline - now;
     iticks2timeval(left, &old.it_value);
     iticks2timeval(interval, &old.it_interval);
     if(copyout(p->mm.pagetable, olda, (char *)&old, sizeof(old)) < 0)
@@ -219,8 +232,20 @@ sys_setitimer(void)
     now = ticks;
     release(&tickslock);
     acquire(&p->itimer_lock);
-    p->it_real_deadline = vt ? now + vt : 0;
-    p->it_real_interval = iv;
+    switch(which) {
+    case ITIMER_REAL:
+      p->it_real_deadline = vt ? now + vt : 0;
+      p->it_real_interval = iv;
+      break;
+    case ITIMER_VIRTUAL:
+      p->it_virt_left = vt;
+      p->it_virt_iv = iv;
+      break;
+    case ITIMER_PROF:
+      p->it_prof_left = vt;
+      p->it_prof_iv = iv;
+      break;
+    }
     release(&p->itimer_lock);
   }
   return 0;
@@ -233,12 +258,12 @@ sys_getitimer(void)
   int which;
   uint64 curra;
   struct itimerval curr;
-  uint deadline, interval, left = 0, now;
+  uint left = 0, interval = 0, now;
 
   argint(0, &which);
   argaddr(1, &curra);
 
-  if(which != ITIMER_REAL)
+  if(which < ITIMER_REAL || which > ITIMER_PROF)
     return -EINVAL;
   if(curra == 0)
     return -EFAULT;
@@ -247,11 +272,24 @@ sys_getitimer(void)
   now = ticks;
   release(&tickslock);
   acquire(&p->itimer_lock);
-  deadline = p->it_real_deadline;
-  interval = p->it_real_interval;
+  switch(which) {
+  case ITIMER_REAL:
+    interval = p->it_real_interval;
+    if(p->it_real_deadline && p->it_real_deadline > now)
+      left = p->it_real_deadline - now;
+    else if(p->it_real_deadline)
+      left = 1;
+    break;
+  case ITIMER_VIRTUAL:
+    left = p->it_virt_left;
+    interval = p->it_virt_iv;
+    break;
+  case ITIMER_PROF:
+    left = p->it_prof_left;
+    interval = p->it_prof_iv;
+    break;
+  }
   release(&p->itimer_lock);
-  if(deadline && deadline > now)
-    left = deadline - now;
   iticks2timeval(left, &curr.it_value);
   iticks2timeval(interval, &curr.it_interval);
   if(copyout(p->mm.pagetable, curra, (char *)&curr, sizeof(curr)) < 0)

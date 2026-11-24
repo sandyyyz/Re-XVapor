@@ -50,18 +50,8 @@ fd_revents(struct file *f, short events)
     switch (f->type) {
     case FD_PIPE:
         return pipeready(f->pipe, events);
-    case FD_SOCKET: {
-        /* socketpair end: read side is the peer pipe (private_data),
-         * write side is f->pipe. POLLIN/POLLHUP from the read pipe
-         * (HUP = the peer closed its write side), POLLOUT/POLLERR
-         * from the write pipe (ERR = the peer closed its read side,
-         * writes would fail). */
-        short re;
-
-        re = pipeready((struct pipe *)f->private_data, events);
-        re |= pipeready(f->pipe, events) & (POLLOUT | POLLWRNORM | POLLERR);
-        return re;
-    }
+    case FD_SOCKET:
+        return sock_ready(f, events);
     case FD_DEVICE:
         /* console input may still block inside read(); reporting it
          * ready keeps shell-style poll-then-read loops working (the
@@ -249,10 +239,9 @@ uint64 sys_geteuid() {
  *
  * Sleepers all share one global wait channel that every pipe state
        change wakes (thundering herd, but the fd sets are tiny and it
-       keeps the wait correct without per-fd wait queues). The sleep
-       runs in one-tick slices so a pending signal gets a delivery
-       window: signallers cannot wake arbitrary kernel sleepers (see
-       signal.c); pipes DO wake us directly via poll_wake().
+       keeps the wait correct without per-fd wait queues). A signal
+       wakes the sleeper immediately (proc_sendsignal_all_thread ->
+       thread_try_wakeup); the one-tick slice timeout is a backstop.
  */
 uint64 sys_ppoll() {
     uint64 fds_addr;
@@ -324,10 +313,10 @@ uint64 sys_ppoll() {
         masked = 1;
     }
 
-    /* sleep in one-tick slices: this bounds the EINTR latency (a
-     * signaller cannot wake us; a pending signal is picked up at the
-     * next slice), while pipe events wake us immediately through
-     * poll_wake() */
+    /* sleep in one-tick slices: a signal wakes us immediately
+     * (proc_sendsignal_all_thread -> thread_try_wakeup), and pipe
+     * events through poll_wake(); the slice timeout is only a
+     * backstop against a missed wakeup */
     struct timespec slice = {
         .tv_sec = 0,
         .tv_nsec = 1000000000 / TICKS_PER_SECOND};
@@ -418,7 +407,7 @@ uint64 sys_syslog(void) {
  * so the delivery -- which happens on the user-return path -- sees
  * the original mask and the handler runs with the pre-suspend mask
  * instead of the suspend mask. Sleeps in one-tick slices (same
- * signaller limitation as ppoll/sigtimedwait). */
+ * one-tick-slice backstop as ppoll). */
 uint64 sys_rt_sigsuspend(void)
 {
     uint64 mask_addr;

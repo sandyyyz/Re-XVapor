@@ -2,6 +2,7 @@
 #define __MMAP_H
 
 #include "types.h"
+#include "riscv.h"
 #include "memlayout.h"
 #include "list.h"
 #include "file.h"
@@ -54,11 +55,31 @@ typedef enum {
  * limit -- lat_ctx-scale usage; larger mappings fail with ENOMEM.
  * Partial munmap only drops PTEs; the pages live until the whole
  * object dies (documented deviation). */
+/* shared page set for MAP_SHARED|MAP_ANONYMOUS VMAs. The page
+ * pointers live in a two-level array (dir of pointer pages) so the
+ * set is not capped by the one-page kmalloc limit: up to 2^20 pages
+ * (4GB of address space; RAM is the real limit). Whole-object
+ * lifetime: pages die when the last VMA dies, partial munmap only
+ * drops PTEs. */
+#define SHMEM_MAX_PAGES (1u << 20)
+#define SHMEM_PPG (PGSIZE / sizeof(void *))
+
 struct shmem {
     int ref;             /* number of live VMAs mapping the set */
-    uint64 npages;
-    void *pages[];
+    uint64 npages;       /* pages in the set */
+    uint64 ndir;         /* pointer pages: ceil(npages / SHMEM_PPG) */
+    void **ppdir[];      /* ppdir[d] covers pages [d*SHMEM_PPG, ...) */
 };
+
+static inline void *shmem_page(struct shmem *s, uint64 i)
+{
+    return ((void **)s->ppdir[i / SHMEM_PPG])[i % SHMEM_PPG];
+}
+
+static inline void shmem_page_set(struct shmem *s, uint64 i, void *pg)
+{
+    ((void **)s->ppdir[i / SHMEM_PPG])[i % SHMEM_PPG] = pg;
+}
 
 struct vma_struct {
     int valid; // 0: invalid, 1: valid

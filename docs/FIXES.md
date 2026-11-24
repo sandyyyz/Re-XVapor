@@ -779,3 +779,111 @@ data drains after peer close then EOF, write after peer close fails,
 ppoll POLLIN/POLLOUT/HUP/ERR transitions. Suite now 16 tests /
 131 checks, green on smp=1 and smp=2. lat_unix 258us (lat_pipe 256us:
 the same two pipe crossings), bw_unix 0.97 MB/sec (bw_pipe 0.95).
+
+# Backlog batch 9, part 4 (`fix/backlog-9`)
+Loopback AF_INET socket stack (socket/bind/listen/accept(4)/connect/
+sendto/recvfrom/setsockopt/getsockopt/shutdown/getsockname/
+getpeername, syscalls 198-210 and 242) plus the remaining documented
+deviations from earlier batches. Suite grows to 21 tests / 204 checks,
+green on smp=1 and smp=2.
+
+## Loopback AF_INET socket stack
+kernel/ipc/socket.c: a `struct sock` per socket -- kinds SK_UDP,
+SK_TCP_LISTEN, SK_TCP_CONN -- over the existing pipe machinery for
+streams (an accepted/connected pair is exactly a socketpair: two pipes
+cross-connected, so all pipe semantics -- blocking read/write, EOF,
+POLLHUP, EPIPE -- come for free). UDP is a per-socket queue of
+`struct dgram` (SOCK_MAXDG 4064 = one-page kmalloc cap, SOCK_QLEN 16;
+a full queue blocks the sender -- flow control, real UDP would drop,
+documented). Per-protocol port registries (hash by port, NPORTSLOTS
+64), ephemeral autobind from 30000 up, INADDR_LOOPBACK/INADDR_ANY
+only. Latency results: lat_tcp 265us, lat_udp 271us (lat_pipe 256us:
+same two pipe crossings plus addr plumbing), lat_connect 155us,
+bw_udp 20.3 MB/sec (bw_pipe 0.95: UDP needs no reader round-trip
+per message).
+
+Bugs found and fixed while bringing the benchmarks up:
+- accept4 is syscall **242** on riscv64 (asm-generic), not x86's 288;
+  the first registration silently aliased sendto's entry.
+- UDP sendto returned 0 instead of the datagram length on success.
+- SIGCHLD (default action: ignore) woke blocked syscalls as a fake
+  EINTR: signal_intr_pending now skips signals whose disposition is
+  SIG_DFL with default-ignore semantics (SIGCHLD, SIGURG, SIGWINCH).
+- UDP send/connect autobind an ephemeral source port, or replies (and
+  the receiver's recvfrom address) had no source to name.
+- shutdown(2) on a stream double-closed the underlying pipes (UAF):
+  rd_shut/wr_shut flags gate the release side.
+
+## Kernel copies onto lazily-mapped user pages
+copyout/copyin returned EFAULT for a user address inside a
+never-touched anonymous VMA (no PTE yet). User mode grows the mapping
+via the page-fault path, so `read()` into a fresh valloc() buffer
+worked but `recvfrom()` into it failed -- and lmbench's udp/tcp
+servers valloc their 10MB buffer and block in recvfrom before ever
+touching it. New resolve_user_fault(va, cause) extracts the
+materialization half of pgfault_handler (anonymous zero page, file
+read-in, shmem remap; returns -1 instead of signalling); the trap path
+calls it and converts -1 to SIGSEGV, copyout/copyin call it and retry
+once before failing. (max-size UDP datagram + untouched buffer +
+EOF copyout all covered by tcp_test/udp_test/shmem_test.)
+
+## wait(2) no longer loses the exit status under a non-init parent
+An instrumentation printf deletion left an orphaned `if(p ==
+initproc)` swallowing wait_one's status copyout: every non-init waiter
+got its child reaped but the status word was never written (glibc
+`wait()` returned the right pid with the user variable untouched --
+status stayed at its -1 initializer; fp_concur/ppoll/dynamic tests
+caught it as 4 red checks). The 204-check suite is green again on
+both configs.
+
+## init(8) waits for THE shell, not any child
+init's boot loop did a bare wait(0) around the console shell. The
+socket benchmarks double-fork daemons (lat_tcp -s etc.) and their
+benchmp workers can outlive their parent; they reparent to init, and
+the bare wait(0) returned on the first dead daemon while the shell
+was still running -- init then declared "all tests ended" and powered
+the machine off mid-benchmark. init now wait4(shell_pid)s and drains
+reparented orphans with WNOHANG after the shell exits.
+
+## ITIMER_VIRTUAL / ITIMER_PROF
+setitimer/getitimer cover all three itimers. VIRTUAL counts
+user-mode ticks (usertrap), PROF counts user+kernel (kerneltrap too)
+via itimer_cpu_tick(p, in_user); both signal the group leader
+(SIGVTALRM/SIGPROF, default action terminate, in the terminate set).
+Real timers were already there. itimer_test burns user-mode loops to
+prove VIRTUAL fires while a 4-second nanosleep does not, and that PROF
+fires under kernel-mode load.
+
+## POSIX record-lock split/merge
+carve_own_locks/merge_own_locks replace the old drop-own-locks:
+F_SETLK/F_SETLKW now split and merge byte ranges like POSIX (a re-lock
+can extend one side, punch a hole, or split into three), observed via
+F_GETLK in fcntl_test. Plus: whence resolution for l_start
+(SEEK_CUR/SEEK_END, negative past 0 clamps), negative l_len (to EOF),
+and the test suite for locks.
+
+## Shared anonymous mappings beyond one page of pointers
+The shmem object's page array was a single one-page kmalloc block,
+capping shared mappings at ~2MB; it now uses two-level pointer arrays
+(SHMEM_MAX_PAGES 1<<20 = 4GB of shared pages), shmem_test extended
+with a 600-page case that walks across directory pages.
+
+## Blocked pipe I/O returns EINTR on signals
+piperead/pipewrite checked signals only between slice sleeps; they
+now return -EINTR (write: partial count) when a catchable, non-ignored
+signal is pending. Stale "signaller cannot wake the sleeper" comments
+corrected everywhere (proc_sendsignal_all_thread always called
+thread_try_wakeup): sigwake_test proves ppoll, pipe read/write,
+sigsuspend, sigtimedwait and F_SETLKW all wake under 3 seconds.
+
+## Suite additions
+itimer_test (REAL single-shot/interval/disarm, VIRTUAL burn, PROF
+under kernel load), fcntl_test (conflict, GETLK report, split/merge,
+whence, negative len, F_SETLKW blocking, release-on-close),
+sigwake_test (7 direct-wakeup checks), tcp_test (50 variable-length
+round-trips, half-close, EOF, EPIPE, accept4, EADDRINUSE,
+ECONNREFUSED), udp_test (datagram boundaries, truncation, connected
+send/recv, dead port, EMSGSIZE). run-regression.sh drives the suite
+from an on-image /reg.sh (the serial input buffer drops queued lines
+while a slow test still runs -- /udp_test once silently vanished) and
+mhz retries up to 5 times in run-bench.sh.

@@ -103,6 +103,8 @@ struct flock {
 
 int fcntl_release_locks(pid_t pid, const char *path);
 int do_record_fcntl(struct file *f, int cmd, uint64 arg);
+#include "stat.h"
+uint64 generic_fstat(char *path, __kernel_space struct kstat *buf);
 
 int do_fcntl(struct file *f, int cmd, uint64 arg);
 

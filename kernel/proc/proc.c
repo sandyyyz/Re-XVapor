@@ -165,6 +165,45 @@ itimer_tick(uint now)
   }
 }
 
+/* ITIMER_VIRTUAL/PROF expiry, called from the trap path on every
+ * accounted CPU-time tick of p (usertrap with in_user=1 after
+ * p->utime++, kerneltrap with in_user=0 after ktime++). VIRTUAL
+ * counts only user-mode ticks and raises SIGVTALRM; PROF counts any
+ * tick while running and raises SIGPROF. At most one of them fires
+ * per tick (VIRTUAL wins; PROF's countdown waits for the next tick).
+ * Same leader-capture pattern as itimer_tick above. */
+void
+itimer_cpu_tick(struct proc *p, int in_user)
+{
+  struct tcb *leader = 0;
+  int sig = 0;
+
+  if(p == 0)
+    return;
+  acquire(&p->itimer_lock);
+  if(p->state != UNUSED && p->state != ZOMBIE) {
+    if(in_user && p->it_virt_left && --p->it_virt_left == 0) {
+      sig = SIGVTALRM;
+      p->it_virt_left = p->it_virt_iv; /* rearm; 0 disarms */
+      leader = p->tg.group_leader;
+    }
+    if(!sig && p->it_prof_left && --p->it_prof_left == 0) {
+      sig = SIGPROF;
+      p->it_prof_left = p->it_prof_iv;
+      leader = p->tg.group_leader;
+    }
+  }
+  release(&p->itimer_lock);
+  if(sig && leader) {
+    siginfo_t info;
+    signal_info_init(sig, &info, 1);
+    acquire(&leader->lock);
+    thread_send_signal(leader, &info);
+    release(&leader->lock);
+    thread_try_wakeup(leader);
+  }
+}
+
 extern tcb_t tcb_pool[NTHREADS];
 
 struct proc *initproc;
@@ -212,6 +251,10 @@ procinit(void)
       p->utime = 0;
       p->it_real_deadline = 0;
       p->it_real_interval = 0;
+      p->it_virt_left = 0;
+      p->it_virt_iv = 0;
+      p->it_prof_left = 0;
+      p->it_prof_iv = 0;
       p->state = UNUSED;
       INIT_LIST_HEAD(&p->state_list);
       INIT_LIST_HEAD(&p->sibling_list);
@@ -451,6 +494,10 @@ void freeproc(struct proc *p)
   p->ktime = 0;
   p->it_real_deadline = 0;
   p->it_real_interval = 0;
+  p->it_virt_left = 0;
+  p->it_virt_iv = 0;
+  p->it_prof_left = 0;
+  p->it_prof_iv = 0;
   p->ofile_cnt = 0;
   memset(p->rlim, 0, sizeof(p->rlim));
   // p->state = UNUSED;

@@ -114,7 +114,7 @@ int do_fcntl(struct file *f, int cmd, uint64 arg) {
  *   - hard links to the same inode lock independently
  * Locks are dropped when the process closes any fd of the file
  * (sys_close) or exits (proc_exit's ofile loop). F_SETLKW sleeps
- * in one-tick slices -- the same signaller limitation as ppoll. */
+ * in one-tick slices (backstop: a signal wakes the waiter immediately). */
 
 struct filelock {
     struct list_head list;
@@ -161,22 +161,67 @@ find_conflict(pid_t pid, const char *path, int type, uint64 start, uint64 end)
     return 0;
 }
 
-/* drop every own lock on path overlapping [start, end). Returns 1
- * if any waiter might now proceed. Caller holds fcntl_locks_lock */
-static int drop_own_locks(pid_t pid, const char *path, uint64 start, uint64 end)
+/* POSIX interval surgery on the caller's own locks on path: carve
+ * [start, end) out of every own overlapping lock, keeping up to two
+ * residual pieces per lock (split). Returns 1 if any lock went away
+ * (waiters might proceed). Caller holds fcntl_locks_lock */
+static int carve_own_locks(pid_t pid, const char *path, uint64 start, uint64 end)
 {
     struct filelock *l, *tmp;
     int dropped = 0;
+
     list_for_each_entry_safe(l, tmp, &fcntl_locks, list) {
         if (l->pid != pid || strncmp(l->path, path, MAXPATH) != 0)
             continue;
         if (!range_overlap(l->start, l->end, start, end))
             continue;
+        /* residual pieces of l minus [start, end) */
+        if (l->start < start) {          /* [l->start, start) */
+            struct filelock *r = kmalloc(sizeof(*r));
+            if (r) {
+                *r = *l;
+                r->end = start;
+                list_add_tail(&r->list, &fcntl_locks);
+            }
+        }
+        if (l->end > end) {              /* [end, l->end) */
+            struct filelock *r = kmalloc(sizeof(*r));
+            if (r) {
+                *r = *l;
+                r->start = end;
+                list_add_tail(&r->list, &fcntl_locks);
+            }
+        }
         list_del_reinit(&l->list);
         kfree(l);
         dropped = 1;
     }
     return dropped;
+}
+
+/* coalesce [start, end) with the caller's adjacent own locks of the
+ * same type on path (POSIX merge: byte-adjacent regions of one
+ * process form a single lock). Overlap is impossible (carved away
+ * first); end is exclusive and (uint64)-1 means to-EOF, which
+ * compares as the largest value. Caller holds fcntl_locks_lock */
+static void merge_own_locks(pid_t pid, const char *path, int type,
+                            uint64 *start, uint64 *end)
+{
+    struct filelock *l, *tmp;
+
+    list_for_each_entry_safe(l, tmp, &fcntl_locks, list) {
+        if (l->pid != pid || l->type != type ||
+            strncmp(l->path, path, MAXPATH) != 0)
+            continue;
+        if (l->end >= *start && l->start <= *end) {
+            if (l->start < *start)
+                *start = l->start;
+            if (l->end > *end)
+                *end = l->end;
+            list_del_reinit(&l->list);
+            kfree(l);
+        }
+    }
 }
 
 /* F_SETLK body. Returns 0, -EAGAIN (conflict), -EINVAL, -ENOMEM. */
@@ -188,20 +233,46 @@ static int set_record_lock(struct file *f, struct flock *fl, int wait)
     uint64 start, end;
     int r;
 
-    if (fl->l_whence != SEEK_SET)
-        return -EINVAL;
-    start = fl->l_start < 0 ? 0 : (uint64)fl->l_start;
-    if (start < (uint64)fl->l_start)
-        return -EINVAL; /* negative start below 0 */
-    if (fl->l_len == 0)
-        end = (uint64)-1; /* to EOF */
-    else if (fl->l_len < 0)
-        return -EINVAL; /* negative lengths (backwards) unsupported */
-    else {
-        if (fl->l_len - 1 >= (uint64)-1 - start)
-            end = (uint64)-1;
-        else
-            end = start + (uint64)fl->l_len;
+    /* resolve whence (SEEK_SET/CUR/END) and length (0 = to EOF,
+     * negative = range [start+len, start)) to absolute [start, end) */
+    {
+        struct kstat ks;
+        uint64 base;
+
+        switch (fl->l_whence) {
+        case SEEK_SET:
+            base = 0;
+            break;
+        case SEEK_CUR:
+            base = (uint64)f->fpos;
+            break;
+        case SEEK_END:
+            if (f->type != FD_INODE || generic_fstat(f->info.path, &ks) != 0)
+                return -EINVAL;
+            base = (uint64)ks.st_size;
+            break;
+        default:
+            return -EINVAL;
+        }
+        {
+            int64_t abs = (int64_t)base + fl->l_start;
+            if (abs < 0)
+                return -EINVAL; /* before start of file */
+            start = (uint64)abs;
+            if (fl->l_len == 0) {
+                end = (uint64)-1; /* to EOF */
+            } else if (fl->l_len < 0) {
+                int64_t lo = abs + fl->l_len;
+                if (lo < 0)
+                    return -EINVAL;
+                start = (uint64)lo;
+                end = (uint64)abs;
+            } else {
+                end = start + (uint64)fl->l_len;
+                if (end < start)
+                    end = (uint64)-1; /* overflow: to EOF */
+            }
+        }
     }
 
     if (fl->l_type == F_RDLCK && !IS_READABLE(f->flags))
@@ -215,7 +286,7 @@ static int set_record_lock(struct file *f, struct flock *fl, int wait)
         r = 0;
         acquire(&fcntl_locks_lock);
         if (fl->l_type == F_UNLCK) {
-            if (drop_own_locks(p->pid, f->info.path, start, end)) {
+            if (carve_own_locks(p->pid, f->info.path, start, end)) {
                 release(&fcntl_locks_lock);
                 thread_wakeup_chan((void *)&fcntl_locks);
             } else {
@@ -237,8 +308,11 @@ static int set_record_lock(struct file *f, struct flock *fl, int wait)
             }
             continue;
         }
-        /* re-lock semantics: our own overlapping locks are replaced */
-        drop_own_locks(p->pid, f->info.path, start, end);
+        /* POSIX semantics: carve [start, end) out of our own locks
+         * (split), coalesce with adjacent same-type locks (merge),
+         * then add the resulting single lock */
+        carve_own_locks(p->pid, f->info.path, start, end);
+        merge_own_locks(p->pid, f->info.path, fl->l_type, &start, &end);
         if ((l = kmalloc(sizeof(*l))) == 0) {
             release(&fcntl_locks_lock);
             return -ENOMEM;
@@ -265,7 +339,7 @@ int fcntl_release_locks(pid_t pid, const char *path)
     if (!fcntl_locks_inited)
         return 0;
     acquire(&fcntl_locks_lock);
-    dropped = drop_own_locks(pid, path, 0, (uint64)-1);
+    dropped = carve_own_locks(pid, path, 0, (uint64)-1);
     release(&fcntl_locks_lock);
     if (dropped)
         thread_wakeup_chan((void *)&fcntl_locks);
@@ -285,10 +359,46 @@ int do_record_fcntl(struct file *f, int cmd, uint64 arg)
             return -EFAULT;
         if (fl.l_type != F_RDLCK && fl.l_type != F_WRLCK)
             return -EINVAL;
-        if (fl.l_whence != SEEK_SET)
-            return -EINVAL;
-        uint64 start = fl.l_start < 0 ? 0 : (uint64)fl.l_start;
-        uint64 end = fl.l_len == 0 ? (uint64)-1 : start + (uint64)fl.l_len;
+        uint64 start, end;
+        {
+            struct kstat ks;
+            uint64 base;
+
+            switch (fl.l_whence) {
+            case SEEK_SET:
+                base = 0;
+                break;
+            case SEEK_CUR:
+                base = (uint64)f->fpos;
+                break;
+            case SEEK_END:
+                if (f->type != FD_INODE || generic_fstat(f->info.path, &ks) != 0)
+                    return -EINVAL;
+                base = (uint64)ks.st_size;
+                break;
+            default:
+                return -EINVAL;
+            }
+            {
+                int64_t abs = (int64_t)base + fl.l_start;
+                if (abs < 0)
+                    return -EINVAL;
+                start = (uint64)abs;
+                if (fl.l_len == 0) {
+                    end = (uint64)-1;
+                } else if (fl.l_len < 0) {
+                    int64_t lo = abs + fl.l_len;
+                    if (lo < 0)
+                        return -EINVAL;
+                    start = (uint64)lo;
+                    end = (uint64)abs;
+                } else {
+                    end = start + (uint64)fl.l_len;
+                    if (end < start)
+                        end = (uint64)-1;
+                }
+            }
+        }
         acquire(&fcntl_locks_lock);
         l = find_conflict(p->pid, f->info.path, fl.l_type, start, end);
         if (l) {

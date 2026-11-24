@@ -79,17 +79,23 @@ pgfault_signal(void)
   thread_send_signal(mythread(), &info);
 }
 
-static void pgfault_handler() {
-  uint64 va = PGROUNDDOWN(r_stval());
-  uint64 cause = r_scause();
+/* Materialize the page for a user address on behalf of a KERNEL
+ * copy (copyout/copyin hitting a lazily-mapped page: user code that
+ * never touched its valloc/malloc buffer before handing it to
+ * read()/recvfrom()/sendto()). cause: 13 = read, 15 = write (the
+ * scause encoding). Returns 0 if the page is now present, -1 if no
+ * VMA covers va or the access violates it (callers turn that into
+ * EFAULT, the trap path into SIGSEGV). */
+int
+resolve_user_fault(uint64 va, int cause)
+{
   struct vma_struct *vma;
   struct proc *p = myproc();
 
   acquire(&p->mm.lock);
   if(!(vma = find_vma(p, va))) {
     release(&p->mm.lock);
-    pgfault_signal(); /* SEGV_MAPERR: bad address */
-    return;
+    return -1;
   }
   /* access-type check against the VMA's permissions: a permission
    * violation (write to a read-only mapping, any access to
@@ -101,8 +107,7 @@ static void pgfault_handler() {
      (cause == 13 && !(vma->prot & PROT_READ)) ||
      (cause == 12 && !(vma->prot & PROT_EXEC))) {
     release(&p->mm.lock);
-    pgfault_signal();
-    return;
+    return -1;
   }
   /* page already present + access allowed by the VMA: a permission
    * fault on a mapped page (PTE disagrees with the VMA, e.g. after
@@ -111,8 +116,7 @@ static void pgfault_handler() {
     pte_t *pte = walk(p->mm.pagetable, va, 0);
     if(pte != 0 && (*pte & PTE_V)) {
       release(&p->mm.lock);
-      pgfault_signal();
-      return;
+      return -1;
     }
   }
   /* shared anonymous mapping with a dropped PTE (e.g. mprotect
@@ -122,13 +126,13 @@ static void pgfault_handler() {
     uint64 idx = (va - vma->vm_start) / PGSIZE;
     if(idx < vma->shmem->npages) {
       if(mappages(p->mm.pagetable, va, PGSIZE,
-                  (uint64)vma->shmem->pages[idx],
+                  (uint64)shmem_page(vma->shmem, idx),
                   PROT2PTE_FLAGS(vma->prot) | PTE_U) < 0) {
         release(&p->mm.lock);
         pgfault_kill(p, "shmem remap failed");
       }
       release(&p->mm.lock);
-      return;
+      return 0;
     }
   }
   char* mem;
@@ -158,7 +162,7 @@ static void pgfault_handler() {
   release(&p->mm.lock);
   if(!is_file) {
     // anonymous vma, just return
-    return;
+    return 0;
   }
   size_t rcnt = 0;
   if(fp->fops->read(fp, 1, va, fileoff, PGSIZE, &rcnt) != 0) {
@@ -167,6 +171,13 @@ static void pgfault_handler() {
   }
   fileclose(fp, 0);
   // release(&p->mm.lock);
+  return 0;
+}
+
+/* trap-path page fault: resolve, or SIGSEGV */
+static void pgfault_handler() {
+  if (resolve_user_fault(PGROUNDDOWN(r_stval()), r_scause()) < 0)
+    pgfault_signal();
 }
 
 // trampoline已经换栈和页表
@@ -246,6 +257,7 @@ usertrap(void)
   // give up the CPU if this is a timer interrupt.
   if(which_dev == 2) {
     p->utime++;
+    itimer_cpu_tick(p, 1); /* ITIMER_VIRTUAL/PROF on user-mode ticks */
     thread_yield();
   }
 
@@ -350,7 +362,8 @@ kerneltrap()
   // give up the CPU if this is a timer interrupt.
   // and if there is a thread running on cpu
   if(which_dev == 2 && mythread() != 0 && mythread()->state == TCB_RUNNING) {
-    myproc()->ktime++;  
+    myproc()->ktime++;
+    itimer_cpu_tick(myproc(), 0); /* ITIMER_PROF on kernel-mode ticks */
     thread_yield();
   }
 

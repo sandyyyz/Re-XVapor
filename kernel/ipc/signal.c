@@ -101,6 +101,8 @@ static void signal_default(struct tcb *t, int sig_no) {
         case SIGUSR2:
         case SIGPIPE:
         case SIGALRM:
+        case SIGVTALRM:
+        case SIGPROF:
         case SIGTERM:
             /* terminate (default action): raw flag stores only -- we
              * run with the sig_pending lock held, and taking
@@ -145,6 +147,11 @@ int signal_intr_pending(struct tcb *t)
             continue; /* blocked: stays pending, no EINTR */
         if (sig_action(t, s).sa_handler == SIG_IGN)
             continue; /* ignored: dropped at delivery, no EINTR */
+        if (sig_action(t, s).sa_handler == SIG_DFL &&
+            (s == SIGCHLD || s == SIGURG || s == SIGWINCH))
+            continue; /* default action is to ignore: no EINTR (a
+                       * dying child's SIGCHLD must not abort
+                       * blocked reads and recvfroms) */
         ret = 1;
         break;
     }

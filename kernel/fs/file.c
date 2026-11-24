@@ -119,11 +119,10 @@ void fileclose(struct file *f, int drop_ofile_cnt)
   release(&ftable.lock);
 
   if(ff.type == FD_SOCKET){
-    /* socketpair end: one write ref on f->pipe, one read ref on the
-     * peer pipe stashed in private_data. Detach private_data first so
+    /* socket end (socketpair / AF_INET): the struct sock in
+     * private_data owns the pipe refs and the port. Detach it so
      * the fops block below does not dereference a NULL fops. */
-    pipeclose(ff.pipe, 1);
-    pipeclose((struct pipe*)ff.private_data, 0);
+    sock_close(&ff);
     ff.private_data = 0;
   }
 
@@ -149,8 +148,7 @@ int fileread(struct file *f, int user_dst, uint64 addr, size_t n, int64_t off)
   if(f->type == FD_PIPE){
     r = piperead(f->pipe, user_dst, addr, n);
   } else if(f->type == FD_SOCKET){
-    /* read side: the peer pipe lives in private_data */
-    r = piperead((struct pipe*)f->private_data, user_dst, addr, n);
+    r = sock_read(f, user_dst, addr, n);
   } else if(f->type == FD_DEVICE){
     if(f->major < 0 || f->major >= NDEV || !devsw[f->major].read)
       return -1;
@@ -189,8 +187,7 @@ int filewrite(struct file *f, int user_src, uint64 addr, size_t n, int64_t off)
   if(f->type == FD_PIPE){
     ret = pipewrite(f->pipe, user_src, addr, n);
   } else if(f->type == FD_SOCKET){
-    /* write side: this file's own pipe */
-    ret = pipewrite(f->pipe, user_src, addr, n);
+    ret = sock_write(f, user_src, addr, n);
   } else if(f->type == FD_DEVICE){
     if(f->major < 0 || f->major >= NDEV || !devsw[f->major].write)
       return -1;

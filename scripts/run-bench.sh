@@ -40,7 +40,7 @@ SCRIPT="$(mktemp /tmp/opencode/bench-script.XXXXXX)"
     echo "#!/bin/sh"
     echo "export ENOUGH=$ENOUGH"
     echo 'export PATH=/bench:$PATH'
-    echo 'mhz'
+    echo 'i=0; while [ $i -lt 5 ]; do mhz && break; i=$((i+1)); done'
     echo 'lat_syscall null'
     echo 'lat_syscall read'
     echo 'lat_syscall write'
@@ -65,6 +65,29 @@ SCRIPT="$(mktemp /tmp/opencode/bench-script.XXXXXX)"
     echo 'bw_mem 1m bcopy'
     echo 'bw_pipe'
     echo 'bw_unix'
+    echo 'lat_tcp -s'
+    echo 'sleep 1'
+    echo 'lat_tcp localhost'
+    echo 'lat_tcp -S localhost'
+    echo 'lat_udp -s'
+    echo 'sleep 1'
+    echo 'lat_udp localhost'
+    echo 'lat_udp -S localhost'
+    echo 'lat_connect -s'
+    echo 'sleep 1'
+    echo 'lat_connect localhost'
+    echo 'lat_connect -S localhost'
+    echo 'bw_tcp -s'
+    echo 'sleep 1'
+    echo 'bw_tcp localhost'
+    echo 'bw_tcp -S localhost'
+    # bw_udp -m is a plain atoi() number (NOT a bytes() suffix string:
+    # "-m 2k" parses as 2 bytes and 5M+ micro-datagrams never finish);
+    # 2048 stays under the kernel's 4064-byte datagram cap
+    echo 'bw_udp -s'
+    echo 'sleep 1'
+    echo 'bw_udp -m 2048 localhost'
+    echo 'bw_udp -S localhost'
     echo 'bw_file_rd 16m io_only /benchdata'
     echo 'lat_fs'
     echo 'poweroff -f'
@@ -80,7 +103,7 @@ SCRIPT="$(mktemp /tmp/opencode/bench-script.XXXXXX)"
     echo "write $SCRIPT /bench/run.sh"
     for b in lat_syscall lat_pipe lat_proc lat_sig lat_pagefault lat_mmap \
              lat_mem_rd bw_mem bw_pipe bw_file_rd lat_fs mhz lat_ctx lat_fcntl \
-             lat_unix bw_unix; do
+             lat_unix bw_unix lat_tcp lat_udp lat_connect bw_tcp bw_udp; do
         echo "write $BENCH_DIR/$b /bench/$b"
     done
 } > "$INJ"
@@ -106,4 +129,4 @@ rm -f "$OUT"
 rm -f "$SCRIPT" "$DDATA" /tmp/opencode/bench-cmd.txt
 echo "--- benchmarks done (log: $OUT) ---"
 echo "results:"
-grep -aE 'Simple|Process|Signal handler|Protection|Pagefaults|Pipe bandwidth|Pipe latency|MHz|^[0-9.]+ +[0-9.]+$' "$OUT" | head -40
+grep -aE 'Simple|Process|Signal handler|Protection|Pagefaults|Pipe bandwidth|Pipe latency|MHz|^[0-9.]+ +[0-9.]+$|latency using|connection cost|bandwidth using|MB/sec' "$OUT" | head -50

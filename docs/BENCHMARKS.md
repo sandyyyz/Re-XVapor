@@ -54,6 +54,11 @@ settings under TCG on one CPU.
 | bw_mem bcopy                  | 8.1 GB/sec        | 8.2 GB/sec        |
 | bw_pipe                       | 0.95 MB/sec       | 0.99 MB/sec       |
 | bw_unix                       | 0.97 MB/sec       | 0.95 MB/sec       |
+| lat_tcp (localhost)           | 265.2 usec        | 271.8 usec        |
+| lat_udp (localhost)           | 271.0 usec        | 171.6 usec        |
+| lat_connect (localhost)       | 154.7 usec        | 85.2 usec         |
+| bw_tcp (localhost)            | 0.84 MB/sec       | 0.21 MB/sec       |
+| bw_udp (localhost, 2k msgs)   | 20.3 MB/sec       | 19.6 MB/sec       |
 | bw_file_rd (16MB, io_only)    | 16.78 MB/sec      | 16.78 MB/sec      |
 | lat_fs (0k create/del/ucov)   | 83/73/96 usec     | 80/70/87 usec     |
 | mhz                           | 5607 MHz          | 5483 MHz          |
@@ -64,11 +69,11 @@ first in the suite but is flaky there (a timer tick during its
 calibration loop aborts it with "System too busy"); the values above
 come from back-to-back standalone runs directly after boot.
 
-lat_unix/bw_unix need only socketpair(AF_UNIX, SOCK_STREAM, 0) plus
-read/write/close/kill semantics, all of which the kernel implements
-(see docs/FIXES.md, backlog batch 9). No TCP/UDP, connect(2),
-shutdown(2) or socket options exist -- the rest of the socket suite
-stays skipped.
+lat_unix/bw_unix need only socketpair(AF_UNIX, SOCK_STREAM, 0); the
+AF_INET localhost benchmarks run on the loopback socket stack added in
+backlog batch 9 part 4 (socket/bind/listen/accept/connect, UDP
+datagrams, all 127.0.0.1-only -- see docs/FIXES.md). lat_rpc stays
+skipped: it needs sunrpc's clnt_create.
 
 ## Port changes (vs. lmbench 3.0-a9 sources)
 
@@ -90,15 +95,40 @@ stays skipped.
   and `micro()` printed nothing. The two catch benchmp passes are
   skipped accordingly (this also cuts the benchmark's runtime to a
   third).
+- **lib_tcp.c / lib_udp.c**: the portmapper (pmap) calls are gone
+  (direct ports via negative XACT/DATA/CONNECT constants, which
+  lmbench uses to bypass the portmapper); `gethostbyname("localhost")`
+  is replaced by a direct loopback `sockaddr_in`. `udp_done()` was
+  patched to return `int`.
+- **bw_udp.c**: two upstream bugs fixed for the loopback kernel.
+  (1) The client sent the control words in host byte order while the
+  server read them with `ntohl`, so on little-endian the server
+  computed a garbage msize (2048 read as 524288) and `sendto` failed
+  with EMSGSIZE; the port sends the control in network order.
+  (2) `nbytes = state->move` ran once per call, not per iteration --
+  from iteration 2 on the client spammed control datagrams without
+  reading any data. On real UDP that only skews the result (the
+  unreceived datagrams are dropped); against a loopback socket with
+  flow control it deadlocks both sides (each receive queue full, each
+  peer blocked in sendto). The port resets `nbytes` per iteration.
+  Also: a short (<16-byte) datagram (the `-S` shutdown probe) makes
+  the server exit cleanly instead of decoding it as a garbage control
+  and looping forever on a bogus msize.
+- **bw_udp `-m` is a plain `atoi()` number**: `-m 2k` parses as 2
+  BYTES (not 2KB!) and with the default 10MB move degenerates into 5
+  million micro-datagrams that never finish. The suite runs
+  `bw_udp -m 2048` (also under the kernel's 4064-byte datagram cap).
 - `getopt.c` from lmbench's own lib is linked in.
 
 ## Skipped components and why
 
-- **Network socket benchmarks** (lat_tcp, lat_udp, bw_tcp,
-  lat_connect, lat_rpc, ...): no network stack or socket()/connect()
-  syscalls. lat_unix/bw_unix are in the suite: they only need
-  socketpair(AF_UNIX, SOCK_STREAM) (implemented as a pair of
-  cross-connected pipes).
+- **lat_rpc** alone stays skipped from the socket suite: it needs
+  sunrpc (`clnt_create`). lat_tcp, lat_udp, bw_tcp, bw_udp and
+  lat_connect are in the suite since backlog batch 9 part 4 (loopback
+  AF_INET: socket/bind/listen/accept(4)/connect/sendto/recvfrom/
+  shutdown; UDP datagrams capped at 4064 bytes with a 16-deep receive
+  queue -- a full queue blocks the sender instead of dropping, a
+  documented deviation from real UDP).
 - **lat_ctx**: in the suite. (It needs only pipes -- the earlier
   "needs shared anonymous memory" note was a misread; this lmbench
   release's lat_ctx is a pipe ring, not a shared-memory ring.)

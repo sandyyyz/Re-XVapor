@@ -75,6 +75,31 @@ int main(void) {
   waitpid(pid, &status, 0);
   CHECK(WIFEXITED(status) && WEXITSTATUS(status) == 0, "private anon stays private");
 
+  /* large shared mapping: more pages than fit in one pointer page
+   * (512), so the second-level dir spans several pointer pages */
+  {
+    enum { BIG = 600 };
+    char *big = mmap(NULL, BIG * 4096, PROT_READ | PROT_WRITE,
+                     MAP_SHARED | MAP_ANONYMOUS, -1, 0);
+    if (big == MAP_FAILED) { printf("FAIL mmap big\n"); return 1; }
+    strcpy(big, "big");
+    strcpy(big + 511 * 4096, "last-in-dir0");
+    strcpy(big + 512 * 4096, "first-in-dir1");
+    strcpy(big + (BIG - 1) * 4096, "big-edge");
+    pid = fork();
+    if (pid == 0) {
+      if (strcmp(big, "big") != 0 || strcmp(big + 511 * 4096, "last-in-dir0") != 0 ||
+          strcmp(big + 512 * 4096, "first-in-dir1") != 0 ||
+          strcmp(big + (BIG - 1) * 4096, "big-edge") != 0) { printf("FAIL big child read\n"); _exit(1); }
+      strcpy(big + (BIG - 1) * 4096, "child-big");
+      _exit(0);
+    }
+    waitpid(pid, &status, 0);
+    if (!WIFEXITED(status) || WEXITSTATUS(status) != 0) { printf("FAIL big child status\n"); return 1; }
+    CHECK(strcmp(big + (BIG - 1) * 4096, "child-big") == 0, "600-page shared mapping works across dir pages");
+    CHECK(munmap(big, BIG * 4096) == 0, "big munmap");
+  }
+
   CHECK(munmap(sh, NPAGES * 4096) == 0, "final munmap");
   if (bad) { printf("SHMEM TESTS FAILED\n"); return 1; }
   printf("ALL SHMEM TESTS PASSED\n");

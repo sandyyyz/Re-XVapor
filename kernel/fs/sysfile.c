@@ -758,6 +758,332 @@ sys_socketpair(void)
   return 0;
 }
 
+/* ---- AF_INET loopback sockets (kernel/ipc/socket.c) --------------- */
+
+static int
+sockaddr_in_copyin(struct proc *p, uint64 uaddr, int len,
+                   struct ksockaddr_in *sa)
+{
+  if(uaddr == 0)
+    return -EFAULT;
+  if(len < (int)sizeof(*sa))
+    return -EINVAL;
+  if(copyin(p->mm.pagetable, (char *)sa, uaddr, sizeof(*sa)) < 0)
+    return -EFAULT;
+  return 0;
+}
+
+/* socket(2): AF_INET SOCK_STREAM/SOCK_DGRAM (loopback only) */
+uint64
+sys_socket(void)
+{
+  int domain, type, protocol;
+  struct file *f;
+  int fd;
+
+  argint(0, &domain);
+  argint(1, &type);
+  argint(2, &protocol);
+  if(domain != AF_INET)
+    return -EAFNOSUPPORT;
+  type &= 0xf; /* SOCK_CLOEXEC/SOCK_NONBLOCK ignored: no exec, no async */
+  if(type == SOCK_STREAM && protocol != 0 && protocol != IPPROTO_TCP)
+    return -EPROTONOSUPPORT;
+  if(type == SOCK_DGRAM && protocol != 0 && protocol != IPPROTO_UDP)
+    return -EPROTONOSUPPORT;
+  if(sock_alloc(type, &f) < 0)
+    return -EPROTONOSUPPORT;
+  if((fd = fdalloc(f)) < 0)
+    return -EMFILE;
+  return fd;
+}
+
+/* bind(2) */
+uint64
+sys_bind(void)
+{
+  struct proc *p = myproc();
+  struct file *f;
+  uint64 uaddr;
+  int len;
+  struct ksockaddr_in sa;
+
+  if(argfd(0, 0, &f) < 0)
+    return -EBADF;
+  argaddr(1, &uaddr);
+  argint(2, &len);
+  {
+    int r = sockaddr_in_copyin(p, uaddr, len, &sa);
+    if(r < 0)
+      return r;
+  }
+  return sock_bind(f, &sa);
+}
+
+/* listen(2) */
+uint64
+sys_listen(void)
+{
+  struct file *f;
+  int fd, backlog;
+
+  argint(0, &fd);
+  argint(1, &backlog);
+  if(argfd(0, 0, &f) < 0)
+    return -EBADF;
+  return sock_listen(f, backlog);
+}
+
+/* accept(2)/accept4(2): is4 gates the extra flags argument */
+static uint64
+do_accept(int is4)
+{
+  struct proc *p = myproc();
+  struct file *f, *nf;
+  uint64 uaddr, ulen;
+  int fd, flags = 0;
+  struct ksockaddr_in peer;
+  int r;
+
+  if(argfd(0, 0, &f) < 0)
+    return -EBADF;
+  argaddr(1, &uaddr);
+  argaddr(2, &ulen);
+  if(is4)
+    argint(3, &flags);
+  if((r = sock_accept(f, &nf, &peer)) < 0)
+    return r;
+  if((fd = fdalloc(nf)) < 0) {
+    fileclose(nf, 0);
+    return -EMFILE;
+  }
+  if(uaddr && ulen) {
+    if(copyout(p->mm.pagetable, uaddr, (char *)&peer, sizeof(peer)) < 0) {
+      p->ofile[fd] = 0;
+      fileclose(nf, 1);
+      return -EFAULT;
+    }
+    if(copyout(p->mm.pagetable, ulen, (char *)&(int){sizeof(peer)}, sizeof(int)) < 0) {
+      p->ofile[fd] = 0;
+      fileclose(nf, 1);
+      return -EFAULT;
+    }
+  }
+  return fd;
+}
+
+uint64
+sys_accept(void)
+{
+  return do_accept(0);
+}
+
+uint64
+sys_accept4(void)
+{
+  return do_accept(1);
+}
+
+/* connect(2) */
+uint64
+sys_connect(void)
+{
+  struct proc *p = myproc();
+  struct file *f;
+  uint64 uaddr;
+  int fd, len;
+  struct ksockaddr_in sa;
+
+  argint(0, &fd);
+  argint(2, &len);
+  if(argfd(0, 0, &f) < 0)
+    return -EBADF;
+  argaddr(1, &uaddr);
+  {
+    int r = sockaddr_in_copyin(p, uaddr, len, &sa);
+    if(r < 0)
+      return r;
+  }
+  return sock_connect(f, &sa);
+}
+
+/* getsockname(2)/getpeername(2) */
+static uint64
+do_sockname(int peer)
+{
+  struct proc *p = myproc();
+  struct file *f;
+  uint64 uaddr, ulen;
+  struct ksockaddr_in sa;
+  int r;
+
+  if(argfd(0, 0, &f) < 0)
+    return -EBADF;
+  argaddr(1, &uaddr);
+  argaddr(2, &ulen);
+  if(uaddr == 0 || ulen == 0)
+    return -EFAULT;
+  r = peer ? sock_getpeer(f, &sa) : sock_getname(f, &sa);
+  if(r < 0)
+    return r;
+  if(copyout(p->mm.pagetable, uaddr, (char *)&sa, sizeof(sa)) < 0)
+    return -EFAULT;
+  if(copyout(p->mm.pagetable, ulen, (char *)&(int){sizeof(sa)}, sizeof(int)) < 0)
+    return -EFAULT;
+  return 0;
+}
+
+uint64
+sys_getsockname(void)
+{
+  return do_sockname(0);
+}
+
+uint64
+sys_getpeername(void)
+{
+  return do_sockname(1);
+}
+
+/* sendto(2) (send(2) is glibc sendto with a NULL address) */
+uint64
+sys_sendto(void)
+{
+  struct proc *p = myproc();
+  struct file *f;
+  uint64 buf, uaddr;
+  int fd, len, flags, addrlen;
+  struct ksockaddr_in sa, *sap = 0;
+
+  argint(0, &fd);
+  argint(2, &len);
+  argint(3, &flags);
+  argint(5, &addrlen);
+  if(argfd(0, 0, &f) < 0)
+    return -EBADF;
+  argaddr(1, &buf);
+  argaddr(4, &uaddr);
+  if(flags & ~0x40) /* allow MSG_DONTWAIT, reject the rest */
+    return -EOPNOTSUPP;
+  if(uaddr) {
+    int r = sockaddr_in_copyin(p, uaddr, addrlen, &sa);
+    if(r < 0)
+      return r;
+    sap = &sa;
+  }
+  return sock_sendto(f, 1, buf, len, sap);
+}
+
+/* recvfrom(2) (recv(2) is glibc recvfrom with NULL addresses) */
+uint64
+sys_recvfrom(void)
+{
+  struct proc *p = myproc();
+  struct file *f;
+  uint64 buf, uaddr, ulen;
+  int fd, len, flags;
+  struct ksockaddr_in from, *fromp = 0;
+  int r;
+
+  argint(0, &fd);
+  argint(2, &len);
+  argint(3, &flags);
+  if(argfd(0, 0, &f) < 0)
+    return -EBADF;
+  argaddr(1, &buf);
+  argaddr(4, &uaddr);
+  argaddr(5, &ulen);
+  if(flags & ~0x40)
+    return -EOPNOTSUPP;
+  if(uaddr)
+    fromp = &from;
+  r = sock_recvfrom(f, 1, buf, len, fromp);
+  if(r < 0)
+    return r;
+  if(uaddr && ulen) {
+    if(copyout(p->mm.pagetable, uaddr, (char *)&from, sizeof(from)) < 0)
+      return -EFAULT;
+    if(copyout(p->mm.pagetable, ulen, (char *)&(int){sizeof(from)}, sizeof(int)) < 0)
+      return -EFAULT;
+  }
+  return r;
+}
+
+/* setsockopt(2): accept the common options, store nothing (there is
+ * no Nagle algorithm, no buffers to resize and no address reuse
+ * policy on this stack) */
+uint64
+sys_setsockopt(void)
+{
+  struct file *f;
+  int fd, level, optname;
+  uint64 optval;
+  int optlen;
+
+  argint(0, &fd);
+  argint(1, &level);
+  argint(2, &optname);
+  argint(4, &optlen);
+  if(argfd(0, 0, &f) < 0)
+    return -EBADF;
+  argaddr(3, &optval);
+  if(f->type != FD_SOCKET)
+    return -ENOTSOCK;
+  if((level == SOL_SOCKET &&
+      (optname == SO_REUSEADDR || optname == SO_RCVBUF ||
+       optname == SO_SNDBUF || optname == SO_KEEPALIVE)) ||
+     (level == IPPROTO_TCP && optname == TCP_NODELAY))
+    return 0;
+  return -ENOPROTOOPT;
+}
+
+/* getsockopt(2): SO_TYPE and SO_ERROR are answerable */
+uint64
+sys_getsockopt(void)
+{
+  struct proc *p = myproc();
+  struct file *f;
+  int fd, level, optname, val;
+  uint64 optval, optlen;
+
+  argint(0, &fd);
+  argint(1, &level);
+  argint(2, &optname);
+  if(argfd(0, 0, &f) < 0)
+    return -EBADF;
+  argaddr(3, &optval);
+  argaddr(4, &optlen);
+  if(f->type != FD_SOCKET)
+    return -ENOTSOCK;
+  if(level == SOL_SOCKET && optname == SO_TYPE) {
+    val = sock_type(f);
+  } else if(level == SOL_SOCKET && optname == SO_ERROR) {
+    val = 0;
+  } else {
+    return -ENOPROTOOPT;
+  }
+  if(optval == 0 || optlen == 0)
+    return -EFAULT;
+  if(copyout(p->mm.pagetable, optval, (char *)&val, sizeof(val)) < 0 ||
+     copyout(p->mm.pagetable, optlen, (char *)&(int){sizeof(val)}, sizeof(int)) < 0)
+    return -EFAULT;
+  return 0;
+}
+
+/* shutdown(2) */
+uint64
+sys_shutdown(void)
+{
+  struct file *f;
+  int fd, how;
+
+  argint(0, &fd);
+  argint(1, &how);
+  if(argfd(0, 0, &f) < 0)
+    return -EBADF;
+  return sock_shutdown(f, how);
+}
+
 
 /* mounting is not supported: return a real error instead of fake
  * success, so callers (busybox mount et al.) fail loudly */

@@ -6,12 +6,12 @@
 set -euo pipefail
 
 IMAGE="${1:-sdcard-rv.img}"
-TIMEOUT="${2:-300}"
+TIMEOUT="${2:-420}"
 # SMP mode: SMP=2 builds with secondary-hart support and runs QEMU with
 # 2 CPUs (regression on the multi-core scheduling path)
 SMPN="${SMP:-1}"
 ROOT="$(git rev-parse --show-toplevel)"
-TESTS=(futex_test lifecycle_test panic_test iovec_test dirent_test backlog2_test sigwait_test exec_overlap_test stress_test fault_test pthread_test fp_concur_test ppoll_test shmem_test dynamic_test socketpair_test)
+TESTS=(futex_test lifecycle_test panic_test iovec_test dirent_test backlog2_test sigwait_test exec_overlap_test stress_test fault_test pthread_test fp_concur_test ppoll_test shmem_test dynamic_test socketpair_test itimer_test fcntl_test sigwake_test tcp_test udp_test)
 BUILD_DIR="$ROOT/user/test/regression/build"
 BACKUP="$ROOT/scripts/sdcard-rv.img.pristine"
 CMD="$(mktemp /tmp/opencode/cmd-reg.XXXXXX)"
@@ -76,8 +76,21 @@ for t in "${TESTS[@]}"; do
     debugfs -w -R "write $BUILD_DIR/$t $t" "$IMAGE" >/dev/null
 done
 
-printf '%s\n' "/${TESTS[0]}" > "$CMD"
-for t in "${TESTS[@]:1}"; do printf '%s\n' "/$t" >> "$CMD"; done
+# Drive the suite from an on-image script, one typed line only: the
+# serial input buffer drops queued lines when a slow test (the
+# signal/socket suites block for seconds) still runs in the
+# foreground -- /udp_test silently vanished until the driver moved
+# on-image (the same lesson as run-bench.sh)
+REGSH="$(mktemp /tmp/opencode/regsh.XXXXXX)"
+{
+    echo "#!/bin/sh"
+    for t in "${TESTS[@]}"; do echo "/$t"; done
+} > "$REGSH"
+debugfs -w -R "rm /reg.sh" "$IMAGE" >/dev/null 2>&1
+debugfs -w -R "write $REGSH reg.sh" "$IMAGE" >/dev/null
+rm -f "$REGSH"
+
+printf 'sh /reg.sh\n' > "$CMD"
 # /dev/null sanity: every backgrounded busybox job redirects here
 printf 'echo hi > /dev/null\nwc -c < /dev/null\n' >> "$CMD"
 printf 'uname -a\nls /\n' >> "$CMD"
@@ -104,6 +117,11 @@ declare -A MARKERS=(
     [shmem_test]="ALL SHMEM TESTS PASSED"
     [dynamic_test]="ALL DYNAMIC TESTS PASSED"
     [socketpair_test]="ALL SOCKETPAIR TESTS PASSED"
+    [itimer_test]="ALL ITIMER TESTS PASSED"
+    [fcntl_test]="ALL FCNTL TESTS PASSED"
+    [sigwake_test]="ALL SIGWAKE TESTS PASSED"
+    [tcp_test]="ALL TCP TESTS PASSED"
+    [udp_test]="ALL UDP TESTS PASSED"
 )
 rc=0
 for t in "${TESTS[@]}"; do
