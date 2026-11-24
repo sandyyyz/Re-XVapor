@@ -1,21 +1,48 @@
 KERNEL_DIR=kernel
 USER_DIR := user
 BUILD_DIR=build
-UPROGS_LIST = $(BUILD_DIR)/user/uprogs-list.mk
 UTEST_DIR = user/test
+UPROGS_LIST = $(BUILD_DIR)/user/uprogs-list.mk
+
+# ---- architecture selection ---------------------------------------------
+# ARCH=riscv      (default) full system: kernel + userland + sdcard image
+# ARCH=loongarch  bring-up (b10): only the arch skeleton links -- the
+#                 generic kernel layer (mm/trap/proc) still carries riscv
+#                 assumptions; it migrates onto the arch interface batch
+#                 by batch (b10-2..b10-4). `make kernel ARCH=loongarch`
+#                 builds the skeleton, `make qemu ARCH=loongarch` boots it.
+ARCH ?= riscv
+
+ifeq ($(ARCH),riscv)
+CFLAGS_ARCH = -mcmodel=medany -mno-relax
+QEMU = qemu-system-riscv64
+QEMU_MACHINE = -machine virt -bios default
+QEMU_EXTRA = -device virtio-blk-device,drive=x0,bus=virtio-mmio-bus.0
+FSIMG = sdcard-rv.img
+else ifeq ($(ARCH),loongarch)
+CFLAGS_ARCH = -march=la464 -mabi=lp64 -fno-pic
+QEMU = qemu-system-loongarch64
+# QEMU 8.2 'virt' (Loongson-3A5000/LS7A1000): no SBI/UEFI payload for
+# direct kernel boot; -kernel is loaded by the built-in loader and the
+# CPU enters in direct address mode. virtio-mmio attaches to the
+# platform bus at 0x16000000 (per the machine DTB).
+QEMU_MACHINE = -machine virt
+QEMU_EXTRA = -device virtio-blk-device,drive=x0,bus=virtio-mmio-bus.0
+FSIMG = sdcard-loong.img
+else
+$(error unknown ARCH '$(ARCH)': expected riscv or loongarch)
+endif
+
 CFLAGS = -Wall -Werror -O -fno-omit-frame-pointer -ggdb -gdwarf-2 -Wno-error=unused-but-set-variable -Wno-error=format -Wno-error=address
 CFLAGS += -MD
-CFLAGS += -mcmodel=medany
-CFLAGS += -ffreestanding -fno-common -nostdlib -mno-relax
-CFLAGS += -Iinclude 
+CFLAGS += $(CFLAGS_ARCH)
+CFLAGS += -ffreestanding -fno-common -nostdlib
+CFLAGS += -Iinclude
 CFLAGS += $(shell $(CC) -fno-stack-protector -E -x c /dev/null >/dev/null 2>&1 && echo -fno-stack-protector)
-QEMU = qemu-system-riscv64
 
 # FS_XV6FS = 1
 ifdef FS_XV6FS
 FSIMG := $(BUILD_DIR)/fs/fs.img
-else
-FSIMG := sdcard-rv.img
 endif
 UPROGS =
 
@@ -27,12 +54,11 @@ test: $(UPROGS_TEST)
 	@echo "KERNEL_DIR: $(KERNEL_DIR)"
 	@echo "UEXTRA: $(UEXTRA)"
 	@echo "UTEST_DIR: $(UTEST_DIR)"
-# riscv64-unknown-elf- or riscv64-linux-gnu-
-# perhaps in /opt/riscv/bin
-#TOOLPREFIX = 
+	@echo "ARCH: $(ARCH)"
 
 # Try to infer the correct TOOLPREFIX if not set
 ifndef TOOLPREFIX
+ifeq ($(ARCH),riscv)
 TOOLPREFIX := $(shell if riscv64-unknown-elf-objdump -i 2>&1 | grep 'elf64-big' >/dev/null 2>&1; \
 	then echo 'riscv64-unknown-elf-'; \
 	elif riscv64-linux-gnu-objdump -i 2>&1 | grep 'elf64-big' >/dev/null 2>&1; \
@@ -43,6 +69,14 @@ TOOLPREFIX := $(shell if riscv64-unknown-elf-objdump -i 2>&1 | grep 'elf64-big' 
 	echo "*** Error: Couldn't find a riscv64 version of GCC/binutils." 1>&2; \
 	echo "*** To turn off this error, run 'gmake TOOLPREFIX= ...'." 1>&2; \
 	echo "***" 1>&2; exit 1; fi)
+else ifeq ($(ARCH),loongarch)
+TOOLPREFIX := $(shell if loongarch64-linux-gnu-gcc --version >/dev/null 2>&1; \
+	then echo 'loongarch64-linux-gnu-'; \
+	else echo "***" 1>&2; \
+	echo "*** Error: Couldn't find loongarch64-linux-gnu-gcc." 1>&2; \
+	echo "*** Try: sudo apt-get install gcc-14-loongarch64-linux-gnu" 1>&2; \
+	echo "***" 1>&2; exit 1; fi)
+endif
 endif
 
 CC = $(TOOLPREFIX)gcc
@@ -50,8 +84,6 @@ AS = $(TOOLPREFIX)gas
 LD = $(TOOLPREFIX)ld
 OBJCOPY = $(TOOLPREFIX)objcopy
 OBJDUMP = $(TOOLPREFIX)objdump
-
-# include $(UPROGS_LIST)
 
 export TOOLPREFIX
 export CC
@@ -61,11 +93,18 @@ export OBJCOPY
 export OBJDUMP
 export CFLAGS
 export UPROGS
+export ARCH
 
 .PHONY: all user kernel qemu qemu-gdb clean
 .default: kernel
 
+ifeq ($(ARCH),riscv)
+# the full system: generic kernel layer + userland + syscall plumbing
 all: kernel user syscall_gen
+else
+# loongarch bring-up: arch skeleton only (no userland yet)
+all: kernel
+endif
 
 SYSTBL=scripts/syscall.tbl
 SYSDECL=kernel/include/sysdecl.h
@@ -78,21 +117,38 @@ syscall_gen:
 	@echo "Generating syscall files..."
 	./scripts/sysgen.sh $(SYSTBL) $(SYSNUM) $(SYSFUNC) $(SYSDECL) $(USYSPL) $(SYSNAME)
 	@echo "Generating syscall files done."
-kernel:	user syscall_gen
+ifeq ($(ARCH),riscv)
+# the kernel link embeds build/user/initcode (the first-process blob),
+# so the user tree builds first; loongarch links without it (b10)
+kernel: user syscall_gen
+else
+kernel:	syscall_gen
+endif
 	if [ ! -d $(BUILD_DIR) ]; then mkdir $(BUILD_DIR); fi
+ifeq ($(ARCH),riscv)
 	$(MAKE) -C $(KERNEL_DIR)
+else
+	$(MAKE) -C $(KERNEL_DIR) ARCH=$(ARCH)
+endif
 
+# userland is riscv-only until the loongarch syscall/trampoline layers
+# exist (b10-2+): plain-C user programs would compile, but usys.S and
+# the initcode blob are riscv asm
+ifeq ($(ARCH),riscv)
 user: syscall_gen
 	if [ ! -d $(BUILD_DIR) ]; then mkdir $(BUILD_DIR); fi
 	$(MAKE) -C $(USER_DIR)
+endif
 
 clean:
-	$(MAKE) -C $(KERNEL_DIR) clean
+	$(MAKE) -C $(KERNEL_DIR) clean ARCH=$(ARCH)
+ifneq ($(ARCH),loongarch)
 	$(MAKE) -C $(USER_DIR) clean
+endif
 	@if [ -d $(BUILD_DIR) ]; then rm -r $(BUILD_DIR); fi
 
 
-fs.img: $(UPROGS_TEST) $(UEXTRA) $(UPROGS) README  
+fs.img: $(UPROGS_TEST) $(UEXTRA) $(UPROGS) README
 	$(MAKE) -C $(USER_DIR) all
 	@mkdir -p build/fs
 
@@ -113,17 +169,17 @@ endif
 # after the boot hart finishes initialization it starts the remaining
 # harts via the SBI HSM extension. Pair with CPUS=<n> for QEMU.
 ifdef SMP
+ifeq ($(ARCH),riscv)
 CFLAGS += -D__START_HARTS
+endif
 endif
 
 
-QEMUOPTS = -machine virt -bios default -kernel $(BUILD_DIR)/kernel/kernel -m 1G -smp $(CPUS) -nographic
-# QEMUOPTS += -global virtio-mmio.force-legacy=false
+QEMUOPTS = $(QEMU_MACHINE) -kernel $(BUILD_DIR)/kernel/kernel -m 1G -smp $(CPUS) -nographic
 QEMUOPTS += -drive file=$(FSIMG),if=none,format=raw,id=x0
-QEMUOPTS += -device virtio-blk-device,drive=x0,bus=virtio-mmio-bus.0 -no-reboot 
-# QEMUOPTS += -device virtio-net-device,netdev=net -netdev user,id=net -rtc base=utc
+QEMUOPTS += $(QEMU_EXTRA) -no-reboot
 
-qemu: user kernel 
+qemu:
 	$(QEMU) $(QEMUOPTS)
 
 .gdbinit: .gdbinit.tmpl-riscv
@@ -132,5 +188,3 @@ qemu: user kernel
 qemu-gdb: kernel .gdbinit $(FSIMG)
 	@echo "*** Now run 'gdb' in another window." 1>&2
 	$(QEMU) $(QEMUOPTS) -S $(QEMUGDB)
-
-
