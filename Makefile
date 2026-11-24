@@ -20,7 +20,7 @@ QEMU_MACHINE = -machine virt -bios default
 QEMU_EXTRA = -device virtio-blk-device,drive=x0,bus=virtio-mmio-bus.0
 FSIMG = sdcard-rv.img
 else ifeq ($(ARCH),loongarch)
-CFLAGS_ARCH = -march=la464 -mabi=lp64 -fno-pic
+CFLAGS_ARCH = -march=la464 -mabi=lp64d -fno-pic -fno-asynchronous-unwind-tables -fno-unwind-tables
 QEMU = qemu-system-loongarch64
 # QEMU 8.2 'virt' (Loongson-3A5000/LS7A1000): no SBI/UEFI payload for
 # direct kernel boot; -kernel is loaded by the built-in loader and the
@@ -70,16 +70,22 @@ TOOLPREFIX := $(shell if riscv64-unknown-elf-objdump -i 2>&1 | grep 'elf64-big' 
 	echo "*** To turn off this error, run 'gmake TOOLPREFIX= ...'." 1>&2; \
 	echo "***" 1>&2; exit 1; fi)
 else ifeq ($(ARCH),loongarch)
-TOOLPREFIX := $(shell if loongarch64-linux-gnu-gcc --version >/dev/null 2>&1; \
-	then echo 'loongarch64-linux-gnu-'; \
-	else echo "***" 1>&2; \
-	echo "*** Error: Couldn't find loongarch64-linux-gnu-gcc." 1>&2; \
-	echo "*** Try: sudo apt-get install gcc-14-loongarch64-linux-gnu" 1>&2; \
-	echo "***" 1>&2; exit 1; fi)
+# Debian/Ubuntu cross toolchains often ship only the versioned driver
+# (loongarch64-linux-gnu-gcc-14, no unversioned alias): probe both
+TOOLPREFIX := loongarch64-linux-gnu-
+LOONG_CC := $(firstword $(foreach c,loongarch64-linux-gnu-gcc loongarch64-linux-gnu-gcc-14 loongarch64-linux-gnu-gcc-13,\
+	$(if $(shell command -v $(c) 2>/dev/null),$(c),)))
+ifeq ($(LOONG_CC),)
+$(error no loongarch64 cross gcc found -- try: sudo apt-get install gcc-14-loongarch64-linux-gnu)
+endif
 endif
 endif
 
+ifeq ($(ARCH),loongarch)
+CC = $(LOONG_CC)
+else
 CC = $(TOOLPREFIX)gcc
+endif
 AS = $(TOOLPREFIX)gas
 LD = $(TOOLPREFIX)ld
 OBJCOPY = $(TOOLPREFIX)objcopy

@@ -35,7 +35,7 @@ SECTIONS
     *(.data .data.*)
     . = ALIGN(16);
     *(.sdata .sdata.*)
-    . = ALIGN(16)
+    . = ALIGN(16);
     *(.sbss .sbss.*)
     *(.bss .bss.*)
     . = ALIGN(16);

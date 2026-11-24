@@ -1,25 +1,31 @@
 # LoongArch kernel entry (b10-1: single-hart bring-up skeleton).
 #
-# QEMU's -kernel boot blob enters the ELF entry with the CPU already
-# usable for the windowed link address (Linux-style boot, same ELF
-# layout: entry vaddr 0x9000_0000_0100_0000, paddr 0x0100_0000). We
-# still (re)program the DMW window and CRMD ourselves -- idempotent,
-# and independent of whatever the loader chose:
-#   DMW1 = 0x9000 window, coherent cached, PLV0|PLV3
-#   CRMD = DA=0 PG=0 PLV=0 IE=0 DATF/DATM=coherent
-#         (mapped-without-paging: only the DMW windows translate)
+# QEMU 8.2 -kernel boot (Linux-style, same ELF layout: entry vaddr
+# 0x9000_0000_0100_0000, paddr 0x0100_0000) enters the ELF entry with
+# CRMD = DA=1, PG=0: DIRECT address mode, vaddr -> paddr by masking
+# to the physical-address width -- the 0x9000 window tag simply
+# truncates away, so the whole kernel runs identity-physical. The
+# kernel stays in this mode through bring-up (verified empirically:
+# the boot banner and CSR dump print from the real kernel).
+#
+# DMW1 is preloaded here for the switch that comes with the trap/page
+# machinery (b10-2/b10-4): CRMD goes to DA=0, PG=1 and the kernel
+# window translates through it. IMPORTANT (QEMU 8.2 semantics, from
+# target/loongarch/{cpu.h,tlb_helper.c}): DMW windows are consulted
+# ONLY when PG=1 -- with PG=0, cpu_mmu_index() returns MMU_IDX_DA(4),
+# plv computes to 0 and NO DMW window ever matches (an access then
+# falls through to the vaddr[63:48] sanity check and raises ADEM).
+# DA=0/PG=0 is NOT a usable "DMW-only" mode on this emulator.
 .section .text
 .global _entry
 _entry:
     li.d    $t0, 0x9000000000000019     # DMW1: window | cached | PLV0|PLV3
     csrwr   $t0, 0x181                  # LOONGARCH_CSR_DMWIN1
-    li.d    $t0, 0xa0                   # CRMD: DA=0 PG=0, DATF/DATM=01b
-    csrwr   $t0, 0x0                    # LOONGARCH_CSR_CRMD
+
 
     # per-hart stack; bring-up runs one hart (SMP lands in b10-2+)
     la.local $sp, stack0
-    li.d    $t0, 4096
-    addi.d  $t1, $zero, 4096
+    li.d    $t0, 4096          # addi.d imm is si12: 4096 overflows
     add.d   $sp, $sp, $t0
 
     bl      bringup

@@ -8,6 +8,7 @@
 
 void uart_init(void);
 void uart_puts(const char *);
+void uartputc_sync(int);
 
 void
 bringup(void)
@@ -28,7 +29,31 @@ bringup(void)
       while(i) uartputc_sync(buf[--i]);
     }
   }
-  uart_puts("\nDMW1 window + CRMD mapped-nopg verified\n");
+  {
+    /* CSR numbers are instruction immediates: one static call per reg */
+    uint64 v;
+#define DUMP_CSR(name, csr) \
+    uart_puts(name); uart_puts(" = 0x"); v = csr_read(csr); \
+    for(int nib = 60; nib >= 0; nib -= 4) { \
+      int d = (v >> nib) & 0xf; \
+      uartputc_sync(d < 10 ? '0' + d : 'a' + d - 10); \
+    } uart_puts("\n")
+    DUMP_CSR("CRMD",  0x0);
+    DUMP_CSR("PRMD",  0x1);
+    DUMP_CSR("ECFG",  0x4);
+    DUMP_CSR("EENTRY",0xc);
+    DUMP_CSR("DMW0",  0x180);
+    DUMP_CSR("DMW1",  0x181);
+    DUMP_CSR("DMW2",  0x182);
+    DUMP_CSR("DMW3",  0x183);
+    DUMP_CSR("ASID",  0x18);
+    DUMP_CSR("PGDL",  0x19);
+    DUMP_CSR("PGDH",  0x1a);
+    DUMP_CSR("PGD",   0x1b);
+#undef DUMP_CSR
+  }
+  uart_puts("boot blob mode: DA=1 direct address (entry.S);\n"
+            "DMW1 preloaded for the PG=1 switch in b10-2+\n");
 
   for(;;)
     __asm__ volatile("idle 0");

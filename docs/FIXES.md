@@ -887,3 +887,58 @@ send/recv, dead port, EMSGSIZE). run-regression.sh drives the suite
 from an on-image /reg.sh (the serial input buffer drops queued lines
 while a slow test still runs -- /udp_test once silently vanished) and
 mhz retries up to 5 times in run-bench.sh.
+
+# LoongArch port, batch 10-1 (`feat/loongarch`): build split + skeleton boot
+Scope decision (user): kernel bring-up first, Linux-style arch layer,
+per-batch commits with the riscv64 204-check regression green at every
+step; the userland port (busybox/musl/glibc, regression suite,
+lmbench) is a later batch.
+
+## Build system
+`ARCH=riscv` (default, full system) or `ARCH=loongarch` (skeleton):
+per-arch toolchain inference, CFLAGS, QEMU binary/machine, FS image.
+kernel.ld moved to arch/riscv/kernel.ld; kernel/Makefile filters
+sources per arch. Toolchain inference hard-fails on a missing cross
+gcc (a `$(shell exit 1)` only kills the subshell: the build silently
+fell back to the HOST x86 gcc and died on -mabi=lp64d instead).
+Debian ships only the versioned loongarch64-linux-gnu-gcc-14 (no
+unversioned alias) -- the inference probes both. loongarch links
+only arch/loongarch until the generic layer is arch-neutral
+(b10-2..b10-4); GCC 14's LoongArch -mabi accepts lp64d/lp64s, NOT
+plain lp64. -fno-asynchronous-unwind-tables: .eh_frame otherwise
+collides with .data in the AT()-staged ld script. riscv path: same
+kernel binary, 204-check regression green.
+
+## Boot chain (QEMU 8.2 'virt', Loongson-3A5000/LS7A1000)
+Machine map from dumpdtb: UART0 ns16550a @ 0x1fe001e0, RAM banks
+0x0-0x10000000 + 0x90000000.., virtio-mmio platform bus @ 0x16000000,
+extioi @ 0x10000000, flash @ 0x1d000000, fw_cfg @ 0x1e020000.
+-kernel boots Linux-style: link vaddr 0x9000000001000000, ELF paddr
+0x1000000 (RAM bank 0); the built-in boot blob enters the ELF entry
+in DIRECT address mode (CRMD=0xa8: DA=1 PG=0, DATF/DATM=01).
+
+## The QEMU 8.2 DMW trap (empirically established, costs a day)
+- In DA=1 direct mode, vaddr -> paddr is identity masked to the
+  physical-address width: the 0x9000 window tag TRUNCATES AWAY, so
+  the whole 0x9000_0000_xxxx_xxxx window is transparent
+  identity-physical. The skeleton runs in this mode.
+- DA=0 + PG=0 ("mapped without paging, DMW windows only") DOES NOT
+  WORK on QEMU 8.2: target/loongarch/cpu.h cpu_mmu_index() returns
+  MMU_IDX_DA(4) for ANY PG=0, so tlb_helper.c's get_physical_address
+  computes plv=0, `(plv & CSR_DMW[i])` is 0 for every window, and
+  the access falls to the vaddr[63:48] sanity check -> ADEM
+  ("Address error for Memory access"). A DMW-windowed kernel must
+  run with CRMD PG=1 (page-table mode): DMW is consulted before the
+  TLB there; that switch comes with the trap/refill machinery
+  (b10-2/b10-4). entry.S preloads DMW1 = 0x9000000000000019 (window,
+  coherent cached, PLV0|PLV3) for that switch.
+- Debugging toolkit that cracked it: -d mmu (per-access
+  tlb_fill verdicts), -d int (exception types), -d in_asm
+  (executed blocks), monitor `info registers`, and CSR read-backs
+  printed from the kernel itself (CSR numbers are instruction
+  immediates -- no runtime-indexed csrrd; one static call per reg).
+
+## Verification
+Skeleton boots: banner, CPUID hart id, CSR dump (DMW1 readback
+0x9000000000000019), then idle. riscv64 untouched: 204-check
+regression green after the build split.

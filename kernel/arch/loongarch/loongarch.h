@@ -68,7 +68,11 @@ csr_write(uint64 reg, uint64 v)
 #define CRMD_PG         (1u << 4)
 #define CRMD_DATF_SHIFT 5
 #define CRMD_DATM_SHIFT 7
-#define CRMD_MAPPED_NPG 0 /* DA=0 PG=0: DMW windows translate */
+/* QEMU 8.2 does NOT implement DA=0/PG=0 as a DMW-only mode: with
+ * PG=0, cpu_mmu_index() returns MMU_IDX_DA (4) and the DMW PLV check
+ * computes plv=0, so no window ever matches (ADEM follows). DMW
+ * windows translate only when PG=1; DA=1 is plain identity. */
+#define CRMD_PG_ON (1u << 4)
 
 /* EUEN bits */
 #define EUEN_FPE (1u << 0) /* FPU enable */

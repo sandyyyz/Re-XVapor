@@ -13,7 +13,7 @@ ARCH ?= riscv
 #       arch-neutral; arch/loongarch/{entry.S,bringup.c,uart.c} link alone
 #       until the migrations (b10-2..b10-4) fold the generic code back in.
 ifeq ($(ARCH),loongarch)
-SRC :=
+SRC := $(shell find arch/$(ARCH) -type f -name "*.c")
 else
 SRC := $(shell find . -path ./arch -prune -o -type f -name "*.c" -print)
 SRC += $(shell find arch/$(ARCH) -type f -name "*.c")
