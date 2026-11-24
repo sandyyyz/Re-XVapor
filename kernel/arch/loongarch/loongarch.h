@@ -1,0 +1,97 @@
+/* LoongArch CSR accessors and register numbers.
+ *
+ * Numbering follows the LoongArch ELF psABI / Linux
+ * arch/loongarch/include/asm/loongarch.h (the spec's chapter-7 CSR
+ * space). Only what the kernel touches is listed.
+ */
+#ifndef __ASSEMBLER__
+#include "types.h"
+
+static inline uint64
+csr_read(uint64 reg)
+{
+  uint64 v;
+  __asm__ volatile("csrrd %0, %1" : "=r"(v) : "i"(reg));
+  return v;
+}
+
+static inline void
+csr_write(uint64 reg, uint64 v)
+{
+  __asm__ volatile("csrwr %0, %1" : : "r"(v), "i"(reg) : "memory");
+}
+#endif
+
+#define LOONGARCH_CSR_CRMD        0x0   /* current mode info */
+#define LOONGARCH_CSR_PRMD        0x1   /* previous mode info */
+#define LOONGARCH_CSR_EUEN        0x2   /* extended unit enable */
+#define LOONGARCH_CSR_ECFG        0x4   /* exception config (int enables) */
+#define LOONGARCH_CSR_ESTAT       0x5   /* exception status */
+#define LOONGARCH_CSR_ERA         0x6   /* exception return address */
+#define LOONGARCH_CSR_BADV        0x7   /* bad vaddr */
+#define LOONGARCH_CSR_EENTRY      0xc   /* exception entry */
+
+#define LOONGARCH_CSR_TLBIDX     0x10  /* tlb index */
+#define LOONGARCH_CSR_TLBRENTRY  0x11  /* tlb refill entry */
+#define LOONGARCH_CSR_TLBRBADV   0x13  /* tlb refill badv */
+#define LOONGARCH_CSR_TLBRERA    0x14  /* tlb refill era */
+#define LOONGARCH_CSR_TLBRSAVE   0x15  /* tlb refill save */
+#define LOONGARCH_CSR_TLBREENTRY 0x16  /* tlb refill eentry */
+#define LOONGARCH_CSR_ASID       0x18  /* address space id */
+
+#define LOONGARCH_CSR_PGDL       0x19  /* low half pgd base */
+#define LOONGARCH_CSR_PGDH       0x1a  /* high half pgd base */
+#define LOONGARCH_CSR_PGD        0x1b  /* current pgd base */
+
+#define LOONGARCH_CSR_CPUID      0x20  /* core id */
+#define LOONGARCH_CSR_SAVE0      0x30  /* scratch regs */
+#define LOONGARCH_CSR_SAVE1      0x31
+#define LOONGARCH_CSR_SAVE2      0x32
+#define LOONGARCH_CSR_SAVE3      0x33
+
+#define LOONGARCH_CSR_TCFG       0x41  /* timer config */
+#define LOONGARCH_CSR_TVAL       0x42  /* timer value */
+#define LOONGARCH_CSR_CNTC       0x43  /* timer count control */
+#define LOONGARCH_CSR_TICLR      0x44  /* timer clear */
+
+#define LOONGARCH_CSR_LLBCTL     0x60  /* llbit control */
+
+#define LOONGARCH_CSR_DMWIN0     0x180 /* direct map windows */
+#define LOONGARCH_CSR_DMWIN1     0x181
+#define LOONGARCH_CSR_DMWIN2     0x182
+#define LOONGARCH_CSR_DMWIN3     0x183
+
+/* CRMD bits */
+#define CRMD_PLV_SHIFT  0
+#define CRMD_IE         (1u << 2)
+#define CRMD_DA         (1u << 3)
+#define CRMD_PG         (1u << 4)
+#define CRMD_DATF_SHIFT 5
+#define CRMD_DATM_SHIFT 7
+#define CRMD_MAPPED_NPG 0 /* DA=0 PG=0: DMW windows translate */
+
+/* EUEN bits */
+#define EUEN_FPE (1u << 0) /* FPU enable */
+#define EUEN_SXE (1u << 1) /* LSX enable */
+
+/* ESTAT: interrupt pending bits [12:0] (IS field) */
+#define ESTAT_IS_TIMER (1u << 11) /* TI: constant timer */
+#define ESTAT_IS_IPI   (1u << 12) /* IPI */
+
+/* ECFG: local interrupt enable bits; INT1=timer, INT2=IPI, INT3..11=ext */
+#define ECFG_LIE_TIMER (1u << 11)
+#define ECFG_LIE_IPI   (1u << 12)
+#define ECFG_LIE_EXT(n) (1u << (n)) /* extioi lines land on 3..11 */
+
+/* TCFG: enable + periodic + initval */
+#define TCFG_EN     (1u << 0)
+#define TCFG_PERIOD (1u << 1)
+
+/* DMW window value: vaddr[63:48] == window tag, paddr == vaddr[47:0];
+ * MAT (bits 5:4) = 1 (coherent cached), PLV bits 0..3 enable per level */
+#define DMW_PLV0 (1u << 0)
+#define DMW_PLV3 (1u << 3)
+#define DMW_CACHED (1u << 4) /* MAT=01b */
+
+#define KERNEL_DMW1_VA  0x9000000000000000ULL
+#define DMW1_KERNEL     (KERNEL_DMW1_VA | DMW_CACHED | DMW_PLV0 | DMW_PLV3)

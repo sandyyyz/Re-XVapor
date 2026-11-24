@@ -27,7 +27,7 @@ QEMU = qemu-system-loongarch64
 # CPU enters in direct address mode. virtio-mmio attaches to the
 # platform bus at 0x16000000 (per the machine DTB).
 QEMU_MACHINE = -machine virt
-QEMU_EXTRA = -device virtio-blk-device,drive=x0,bus=virtio-mmio-bus.0
+QEMU_EXTRA =
 FSIMG = sdcard-loong.img
 else
 $(error unknown ARCH '$(ARCH)': expected riscv or loongarch)
@@ -84,6 +84,21 @@ AS = $(TOOLPREFIX)gas
 LD = $(TOOLPREFIX)ld
 OBJCOPY = $(TOOLPREFIX)objcopy
 OBJDUMP = $(TOOLPREFIX)objdump
+
+# $(shell exit 1) only kills the subshell: a failed inference above
+# silently produced TOOLPREFIX="" and the build ran on the HOST gcc
+# (x86: "unrecognized argument in option -mabi=lp64"). Fail hard on a
+# toolchain that cannot target the selected arch.
+TOOLCHAIN_MACH := $(shell $(CC) -dumpmachine 2>/dev/null)
+ifeq ($(ARCH),riscv)
+  ifeq ($(findstring riscv64,$(TOOLCHAIN_MACH)),)
+    $(error $(CC) does not target riscv64 (dumpmachine: '$(TOOLCHAIN_MACH)') -- install a riscv64 cross gcc)
+  endif
+else ifeq ($(ARCH),loongarch)
+  ifeq ($(findstring loongarch64,$(TOOLCHAIN_MACH)),)
+    $(error $(CC) does not target loongarch64 (dumpmachine: '$(TOOLCHAIN_MACH)') -- try: sudo apt-get install gcc-14-loongarch64-linux-gnu)
+  endif
+endif
 
 export TOOLPREFIX
 export CC
@@ -176,8 +191,11 @@ endif
 
 
 QEMUOPTS = $(QEMU_MACHINE) -kernel $(BUILD_DIR)/kernel/kernel -m 1G -smp $(CPUS) -nographic
+ifeq ($(ARCH),riscv)
 QEMUOPTS += -drive file=$(FSIMG),if=none,format=raw,id=x0
-QEMUOPTS += $(QEMU_EXTRA) -no-reboot
+QEMUOPTS += $(QEMU_EXTRA)
+endif
+QEMUOPTS += -no-reboot
 
 qemu:
 	$(QEMU) $(QEMUOPTS)
