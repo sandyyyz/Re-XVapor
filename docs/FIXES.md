@@ -1021,3 +1021,66 @@ Verified end to end: initcode prints "hello, user mode" via write(2),
 exits 42, the scheduler reaps it, the timer heartbeats once a second
 while idling. riscv64 untouched (all changes under arch/loongarch);
 204-check regression green.
+
+# LoongArch port, batch 10-4 (`feat/loongarch`): page tables + fork/exec/wait
+
+## What landed
+- vm.c: kalloc/kfree free-list over [PGROUNDUP(end), PHYSTOP),
+  3-level page tables (uvmcreate/walkaddr/uvmmap/uvmfree/uvmcopy);
+  PTE format mirrors sv39 (V/W/U), walkaddr returns a PA.
+- proc.c: real lproc {pid, parent, chan, xstate, kstack, tf,
+  pagetable, asid, ctx}; fork (eager copy, no COW), exec-lite
+  (embedded initcode/prog2 table), wait4, getpid; sleep/wakeup;
+  ASID per address space, scheduler rewrites CSR ASID on switch.
+- syscalls (Linux loongarch numbers): write 64, exit 93, getpid 172,
+  clone 220, execve 221, wait4 260.
+- tlb_fill walks the page table; TLBELO now G=0 (entries must not
+  match across address spaces sharing a VPPN).
+
+## Traps hit (each cost a debugging round)
+- _start multiply defined: blob sources (initcode.S/prog2.S) must be
+  excluded from the kernel's ASM_SRC; they are .incbin fodder only.
+- TLBELO PLV bits: 0x17 was PLV=1 (miscounted bit position); user
+  needs 0x1f (V|D|PLV=3|MAT=1). Symptom: Page Privilege error loop,
+  `-d mmu` shows ret 7.
+- exec must `csr_write(ASID, p->asid)` IMMEDIATELY after assigning
+  the new ASID: otherwise refill inserts entries tagged with the old
+  ASID, and a stale old-address-space entry with the same VPPN
+  answers the first fetch of the new image (the old page is already
+  freed -> INE -> kill). fork'd children are safe (never ran).
+- uvmfree forgot to free the leaf pages inside the L0 tables.
+- THE BIG ONE (latent since b10-2, only fired by user-mode
+  preemption): eentry_vec used $t0/$t1 as scratch BEFORE saving them
+  ($t0 held the entry-time sp, $t1 the PPLV test). The interrupted
+  context's real $t0/$t1 were never saved; ertn restored garbage
+  (kernel traps even restored $t1 as plain 0). Every earlier demo
+  survived only because user code re-initialised $t0 after each
+  syscall. First victim: a timer tick landing inside kfree's
+  poison loop (which keeps its walk pointer in $t0, end in $t1)
+  corrupted them and the kernel ADEMed on a store to address 0.
+  tlbrefill_vec had the same hole for $t0. Fix: park the originals
+  in the architecture's scratch CSRs -- SAVE0/1 (0x30/0x31) for
+  eentry, TLBRSAVE (0x8b, the spec's dedicated refill scratch) in the
+  refill vector -- before any other use. The stash window touches
+  only CSRs and DMW kernel data, so it cannot itself fault.
+- TCFG period is 4x the intended one on QEMU 8.2: its constant
+  timer computes the deadline from raw TCFG & ~3 (which still
+  contains the <<2 field shift), not from the InitVal field value.
+  init = freq / (HZ * 4) to actually get HZ. (Verified: 12s of idle
+  -> 110+ ticks at the corrected rate.)
+- Timer preemption smoke test must actually span ticks: a 200M-
+  iteration TCG spin (~0.4s) can finish entirely inside one 400ms
+  tick period and prove nothing. Spin 2G, then read the TICK debug:
+  esp=0x2000 prmd=0x7 era=<spin loop> -- preemption + yield +
+  reschedule + resume round-trips, child still exits(7) and reaps.
+
+## Shared-build-dir footgun (regression procedure)
+build/kernel/kernel is reused across ARCHes: `rm build/kernel/kernel`
+before rebuilding the other arch, or the regression boots a
+LoongArch ELF as riscv and every marker check fails.
+
+## Verification
+init: fork + exec + wait demo -> child execs prog2 ("hello from
+exec", exit 7) -> parent wait4 reaps ("reaped pid 2, status 7") ->
+init exits -> idle heartbeat at 10Hz. User-mode timer preemption
+verified (see smoke test above). riscv64 untouched; 204-check green.

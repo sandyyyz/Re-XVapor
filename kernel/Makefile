@@ -28,6 +28,12 @@ ifeq ($(ARCH),riscv)
 ASM_SRC += $(shell find . -path ./arch -prune -o -type f -name "*.S" -print)
 endif
 ASM_SRC := $(patsubst ./%,%,$(ASM_SRC))
+# loongarch: the user blob sources (initcode.S, prog2.S) build into
+# raw .bin blobs .incbin'd by vectors.S -- they are NOT kernel objects
+ifeq ($(ARCH),loongarch)
+LOONG_BLOB_SRC := initcode.S prog2.S
+ASM_SRC := $(filter-out $(addprefix arch/$(ARCH)/,$(LOONG_BLOB_SRC)),$(ASM_SRC))
+endif
 
 OBJS := $(patsubst %.c, $(BUILD_DIR)/%.o, $(SRC))
 OBJS += $(patsubst %.S, $(BUILD_DIR)/%.o, $(ASM_SRC))
@@ -61,17 +67,18 @@ ifeq ($(ARCH),riscv)
 KERNLINK_DEPS = $(USER_BUILD_DIR)/initcode
 endif
 
-# loongarch initcode: linked at user VA 0, flattened to a raw binary
+# loongarch user blobs: linked at user VA 0, flattened to raw binaries
 ifeq ($(ARCH),loongarch)
-INITCODE_BIN := $(BUILD_DIR)/arch/loongarch/initcode.bin
-$(INITCODE_BIN): $(KERNEL_DIR)/arch/loongarch/initcode.S
+LOONG_PROGS := initcode prog2
+LOONG_BLOBS := $(patsubst %,$(BUILD_DIR)/arch/loongarch/%.bin,$(LOONG_PROGS))
+$(BUILD_DIR)/arch/loongarch/%.bin: $(KERNEL_DIR)/arch/loongarch/%.S
 	@mkdir -p $(dir $@)
-	$(CC) $(CFLAGS) -nostdlib -Wl,-Ttext=0,--build-id=none -o $(INITCODE_BIN:.bin=.elf) $<
-	$(OBJCOPY) -O binary $(INITCODE_BIN:.bin=.elf) $@
+	$(CC) $(CFLAGS) -nostdlib -Wl,-Ttext=0,--build-id=none -o $(@:.bin=.elf) $<
+	$(OBJCOPY) -O binary $(@:.bin=.elf) $@
 
-# vectors.S .incbin's the blob and needs its directory on the
+# vectors.S .incbin's the blobs and needs their directory on the
 # assembler include path
-$(BUILD_DIR)/arch/loongarch/vectors.o: $(INITCODE_BIN)
+$(BUILD_DIR)/arch/loongarch/vectors.o: $(LOONG_BLOBS)
 $(BUILD_DIR)/arch/loongarch/vectors.o: CFLAGS += -I$(BUILD_DIR)/arch/loongarch
 endif
 

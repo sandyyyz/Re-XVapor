@@ -16,6 +16,12 @@
 .global eentry_vec
 .align 12
 eentry_vec:
+    # $t0/$t1 are needed as scratch before a frame exists, so park the
+    # interrupted context's values in the SAVE0/1 scratch CSRs first.
+    # This window touches CSRs and (below) DMW kernel data only, so it
+    # cannot itself fault; CRMD.IE=0 on entry, so nothing nests either.
+    csrwr   $t0, 0x30            # SAVE0 = interrupted $t0
+    csrwr   $t1, 0x31            # SAVE1 = interrupted $t1
     # entry-time sp in $t0: kernel traps keep the kernel stack, traps
     # from PLV3 load trap_ksp (the hardware does not switch stacks)
     or      $t0, $sp, $zero
@@ -26,6 +32,10 @@ eentry_vec:
     ld.d    $sp, $t1, 0
 2:  addi.d  $sp, $sp, -288
     st.d    $t0, $sp, 24            # gpr[2] = true entry-time sp
+    csrrd   $t0, 0x30
+    st.d    $t0, $sp, 96            # gpr[12] = interrupted $t0
+    csrrd   $t1, 0x31
+    st.d    $t1, $sp, 104           # gpr[13] = interrupted $t1
     st.d    $ra,  $sp, 8
     st.d    $tp,  $sp, 16
     st.d    $a0,  $sp, 32
@@ -158,6 +168,7 @@ tlbrefill_vec:
     # vector and loops forever). CRMD.IE=0 on entry, so nothing nests
     # while in here; the walker only touches kernel-VA data (DMW1),
     # so no refill nests either.
+    csrwr   $t0, 0x8b            # TLBRSAVE = interrupted $t0
     la.local $t0, refill_stack
     st.d    $sp, $t0, 24           # save entry sp (user or kernel)
     st.d    $ra, $t0, 0
@@ -171,6 +182,7 @@ tlbrefill_vec:
     ld.d    $a0, $t0, 8
     ld.d    $a1, $t0, 16
     ld.d    $sp, $t0, 24           # restore entry sp
+    csrrd   $t0, 0x8b              # restore interrupted $t0
     ertn                            # uses TLBRERA, clears ISTLBR
 
 # embedded first user program: flat binary built from initcode.S,
@@ -181,3 +193,10 @@ initcode_bin:
     .incbin "initcode.bin"
 .globl initcode_len
 initcode_len:
+
+.section .rodata.prog2
+.globl prog2_bin
+prog2_bin:
+    .incbin "prog2.bin"
+.globl prog2_len
+prog2_len:

@@ -1,9 +1,11 @@
-/* LoongArch bring-up process layer (b10-3): bump allocator, one user
- * process, xv6-style scheduler, Linux syscall ABI (nr in $a7, args
- * $a0-$a5, retval $a0), and the software TLB refill walker.
+/* LoongArch process layer (b10-4): fork/exec/wait/exit with real
+ * page tables (vm.c), sleep/wakeup, timer preemption of user code,
+ * and per-address-space ASIDs (TLB entries are G=0 since two
+ * processes now share user VAs).
  *
- * The user VA map is a flat (va,pa) array for now -- the real
- * multi-level page tables join when the generic vm layer is ported.
+ * Bring-up simplifications, on purpose: no locks (single hart, no
+ * kernel preemption), eager copy in fork (no COW), exec only serves
+ * the embedded program table, zombies of exited parents never reap.
  */
 #include "types.h"
 #include "loongarch.h"
@@ -12,8 +14,19 @@
 void uart_puts(const char *);
 void uartputc_sync(int);
 
-extern char initcode_bin[];
-extern char initcode_len[];
+/* vm.c */
+void kinit(void);
+void *kalloc(void);
+void kfree(void *);
+uint64 *uvmcreate(void);
+uint64 walkaddr(uint64 *pt, uint64 va);   /* returns PA or 0 */
+int uvmmap(uint64 *pt, uint64 va, uint64 pa);
+void uvmfree(uint64 *pt);
+uint64 *uvmcopy(uint64 *old);
+
+/* vectors.S blobs */
+extern char initcode_bin[], initcode_len[];
+extern char prog2_bin[], prog2_len[];
 
 struct trapframe {
   uint64 gpr[32];
@@ -30,22 +43,22 @@ void swtch(struct context *, struct context *);
 void userret(struct trapframe *);
 static void forkret(void);
 
-enum procstate { UNUSED, RUNNABLE, RUNNING, ZOMBIE };
-
-struct umap {
-  int n;
-  struct { uint64 va, pa; } e[8];
-};
+enum procstate { UNUSED, RUNNABLE, RUNNING, SLEEPING, ZOMBIE };
 
 struct lproc {
   enum procstate state;
-  uint64 kstack;          /* page for the kernel stack (kernel VA) */
-  struct trapframe *tf;   /* kstack top - 288: eentry lands here */
+  int pid;
+  struct lproc *parent;
+  void *chan;              /* sleep channel */
+  int xstate;              /* exit status, reaped by wait4 */
+  uint64 kstack;            /* kernel stack page (kernel VA) */
+  struct trapframe *tf;     /* kstack top - 288: eentry lands here */
+  uint64 *pagetable;        /* L2 root (kernel VA) */
+  uint64 asid;              /* TLB ASID for this address space */
   struct context ctx;
-  struct umap map;
 };
 
-#define NPROC 2
+#define NPROC 8
 static struct lproc procs[NPROC];
 static struct lproc *curproc;
 static struct context scheduler_ctx;
@@ -57,52 +70,30 @@ static void print_u64(uint64 v);
 
 volatile uint64 ticks;
 
-/* bump allocator over RAM bank0 behind the kernel image */
-/* end: first free byte of the image (kernel.ld PROVIDE), the bump
- * allocator's origin -- leaving it zero cost a day of trace reading:
- * the first alloc zeroed "pages" at user VA 0 instead */
-extern char end[];
-static char *alloc_top = end;
+/* TLBELO (cpu-csr.h TLBENTRY_64): V|D|PLV=3|MAT=coherent, PPN at
+ * [47:12]. G=0 now: entries match only this address space's ASID. */
+#define TLBELO(pa) (((uint64)(pa) & 0xfffffffff000UL) | 0x1fUL)
 
-static char *
-alloc_page(void)
-{
-  /* bump from `end`, which is not page aligned: round up first, or the
-   * "page" handed out straddles two pages and the user mapping of VA 0
-   * lands at the page base, not the blob */
-  alloc_top = (char *)(((uint64)alloc_top + PGSIZE - 1) & ~(uint64)(PGSIZE - 1));
-  char *p = alloc_top;
-  /* alloc_top is a KERNEL VA (DMW1 window): compare window-relative,
-   * or every page looks out of range and NULL comes back */
-  if((uint64)p >= KERNEL_DMW1_VA + PHYSTOP)
-    return 0;
-  alloc_top += PGSIZE;
-  for(char *q = p; q < p + PGSIZE; q++)
-    *q = 0;
-  return p;
-}
+static uint64 next_asid = 1;
+static int nextpid = 1;
 
-/* TLBELO (cpu-csr.h TLBENTRY_64): V|D|PLV=3|MAT=coherent|G, PPN at
- * [47:12]. G=1 dodges ASID bookkeeping while there is one process. */
-#define TLBELO(pa) (((uint64)(pa) & 0xfffffffff000UL) | 0x5fUL)
-
-/* refill walker: fill the 4K odd/even pair around badv. An unmapped
- * half is filled V=0, which converts a retry into a PIL/PIS/PIF
- * page fault at EENTRY (QEMU tlb_helper.c), never a refill loop. */
+/* refill walker: fill the 4K odd/even pair around badv from the
+ * current process's page table. An unmapped half is filled V=0,
+ * which converts a retry into a PIL/PIS/PIF fault at EENTRY, never
+ * a refill loop. */
 void
 tlb_fill(uint64 badv)
 {
   uint64 base = badv & ~0x1fffUL;
-  struct lproc *p = curproc;
   uint64 e0 = 0, e1 = 0;
 
-  if(p) {
-    for(int i = 0; i < p->map.n; i++) {
-      if(p->map.e[i].va == base)
-        e0 = TLBELO(p->map.e[i].pa);
-      if(p->map.e[i].va == base + 0x1000)
-        e1 = TLBELO(p->map.e[i].pa);
-    }
+  if(curproc && curproc->pagetable) {
+    uint64 pa = walkaddr(curproc->pagetable, base);
+    if(pa)
+      e0 = TLBELO(pa);
+    pa = walkaddr(curproc->pagetable, base + 0x1000);
+    if(pa)
+      e1 = TLBELO(pa);
   }
   csr_write(LOONGARCH_CSR_TLBRELO0, e0);
   csr_write(LOONGARCH_CSR_TLBRELO1, e1);
@@ -113,33 +104,44 @@ tlb_fill(uint64 badv)
   __asm__ volatile("tlbfill");
 }
 
-static void
-umap_add(struct lproc *p, uint64 va, uint64 pa)
+static struct lproc *
+alloc_proc(void)
 {
-  p->map.e[p->map.n].va = va;
-  p->map.e[p->map.n].pa = pa;
-  p->map.n++;
+  for(struct lproc *p = procs; p < &procs[NPROC]; p++) {
+    if(p->state == UNUSED) {
+      p->pid = nextpid++;
+      p->parent = 0;
+      p->chan = 0;
+      p->xstate = 0;
+      p->pagetable = 0;
+      p->asid = 0;
+      p->kstack = 0;
+      return p;
+    }
+  }
+  return 0;
 }
 
 /* the first user process: initcode at user VA 0, one stack page */
 static void
 user_proc_init(void)
 {
-  struct lproc *p = &procs[0];
-  p->kstack = (uint64)alloc_page();
+  struct lproc *p = alloc_proc();
+  p->kstack = (uint64)kalloc();
   p->tf = (struct trapframe *)(p->kstack + PGSIZE - 288);
+  p->pagetable = uvmcreate();
+  p->asid = next_asid++;
 
-  char *code = alloc_page();
-  char *ustack = alloc_page();
+  char *code = kalloc();
+  char *ustack = kalloc();
+  uvmmap(p->pagetable, 0, (uint64)code);
+  uvmmap(p->pagetable, 0x1000, (uint64)ustack);
 
   uint64 len = (uint64)(initcode_len - initcode_bin);
   { const char *src = initcode_bin; volatile char *dst = code;
     uint64 n = len;
     while(n--)
       *dst++ = *src++; }
-
-  umap_add(p, 0, (uint64)code);
-  umap_add(p, 0x1000, (uint64)ustack);
 
   p->tf->era = 0;
   p->tf->prmd = 0x7;            /* PPLV=3 | PIE=1 */
@@ -156,15 +158,202 @@ forkret(void)
   userret(curproc->tf);         /* ertn to PLV3, never returns */
 }
 
+/* ---- scheduling ---- */
+
 static void
-proc_free(struct lproc *p)
+sched(void)
 {
-  /* pages come from the bump allocator: nothing to free */
-  p->state = UNUSED;
-  p->map.n = 0;
+  /* caller sets the new state first; the scheduler will pick us up */
+  swtch(&curproc->ctx, &scheduler_ctx);
 }
 
-/* user syscalls: Linux loongarch numbers, retval (and args) in $a0 */
+static void
+yield(void)
+{
+  curproc->state = RUNNABLE;
+  sched();
+}
+
+static void
+sleep(void *chan)
+{
+  curproc->chan = chan;
+  curproc->state = SLEEPING;
+  sched();
+  curproc->chan = 0;
+}
+
+static void
+wakeup(void *chan)
+{
+  for(struct lproc *p = procs; p < &procs[NPROC]; p++)
+    if(p->state == SLEEPING && p->chan == chan)
+      p->state = RUNNABLE;
+}
+
+static void
+free_user(struct lproc *p)
+{
+  if(p->pagetable)
+    uvmfree(p->pagetable);
+  if(p->kstack)
+    kfree((void *)p->kstack);
+  p->pagetable = 0;
+  p->kstack = 0;
+}
+
+/* ---- embedded program table for exec (b10-4) ---- */
+
+struct uprog {
+  const char *name;
+  char *bin;
+  char *binend;
+};
+
+static struct uprog uprogs[] = {
+  { "init", initcode_bin, initcode_len },
+  { "prog2", prog2_bin, prog2_len },
+};
+
+static int
+name_eq(const char *user_path, const char *name)
+{
+  /* direct deref of user memory: the refill walks curproc's table
+   * and TLB entries are PLV3, so PLV0 may read them */
+  for(int i = 0; name[i]; i++)
+    if(user_path[i] != name[i])
+      return 0;
+  return user_path[0] != 0;
+}
+
+/* swap the address space for an embedded program */
+static int
+do_execve(struct lproc *p, const char *path)
+{
+  const struct uprog *up = 0;
+  for(unsigned i = 0; i < sizeof(uprogs) / sizeof(uprogs[0]); i++)
+    if(name_eq(path, uprogs[i].name))
+      up = &uprogs[i];
+  if(!up)
+    return -1;
+
+  uint64 *old = p->pagetable;
+  uint64 *pt = uvmcreate();
+  char *code = kalloc(), *ustack = kalloc();
+  if(!pt || !code || !ustack) {
+    if(pt) uvmfree(pt);
+    if(code) kfree(code);
+    if(ustack) kfree(ustack);
+    return -1;
+  }
+  p->pagetable = pt;
+  p->asid = next_asid++;        /* fresh ASID: stale entries unreachable */
+  csr_write(LOONGARCH_CSR_ASID, p->asid);   /* and switch the CPU to it now,
+   * or refills still fill under the old ASID and the stale old-space
+   * VA-0 entry answers the first fetch of the new image */
+  uvmmap(pt, 0, (uint64)code);
+  uvmmap(pt, 0x1000, (uint64)ustack);
+
+  uint64 len = (uint64)(up->binend - up->bin);
+  { const char *src = up->bin; volatile char *dst = code;
+    uint64 n = len;
+    while(n--)
+      *dst++ = *src++; }
+
+  if(old)
+    uvmfree(old);
+
+  struct trapframe *tf = p->tf;
+  for(int i = 0; i < 32; i++)
+    tf->gpr[i] = 0;
+  tf->era = 0;
+  tf->prmd = 0x7;               /* PPLV=3 | PIE=1 */
+  tf->gpr[3] = 0x2000;          /* $sp */
+  return 0;
+}
+
+/* ---- syscalls: Linux loongarch numbers, args $a0-$a5, retval $a0 --- */
+
+static void
+sys_fork(struct trapframe *tf)
+{
+  struct lproc *np = alloc_proc();
+  if(!np) {
+    tf->gpr[4] = -1;
+    return;
+  }
+  np->kstack = (uint64)kalloc();
+  np->tf = (struct trapframe *)(np->kstack + PGSIZE - 288);
+  np->pagetable = uvmcopy(curproc->pagetable);
+  if(!np->kstack || !np->pagetable) {
+    free_user(np);
+    np->state = UNUSED;
+    tf->gpr[4] = -1;
+    return;
+  }
+  np->asid = next_asid++;
+  np->parent = curproc;
+
+  /* child resumes at the instruction after the ecall with $a0 = 0 */
+  for(int i = 0; i < 32; i++)
+    np->tf->gpr[i] = tf->gpr[i];
+  np->tf->era = tf->era + 4;
+  np->tf->prmd = tf->prmd;
+  np->tf->estat = tf->estat;
+  np->tf->gpr[4] = 0;
+
+  np->ctx.ra = (uint64)forkret;
+  np->ctx.sp = (uint64)np->tf;
+  np->state = RUNNABLE;
+  tf->gpr[4] = np->pid;
+}
+
+static void
+sys_exit(struct trapframe *tf)
+{
+  curproc->xstate = (int)tf->gpr[4];
+  if(curproc->parent)
+    wakeup(curproc->parent);
+  curproc->state = ZOMBIE;
+  sched();                      /* no return to user */
+}
+
+static void
+sys_wait4(struct trapframe *tf)
+{
+  int *ustatus = (int *)tf->gpr[5];   /* wait4(pid, *status, ...) */
+
+  for(;;) {
+    int have = 0;
+    for(struct lproc *p = procs; p < &procs[NPROC]; p++) {
+      if(p->state == UNUSED || p->parent != curproc)
+        continue;
+      have = 1;
+      if(p->state == ZOMBIE) {
+        if(ustatus)
+          *ustatus = p->xstate;
+        int pid = p->pid;
+        uart_puts("[reaped pid ");
+        print_u64(pid);
+        uart_puts(", status ");
+        print_u64(p->xstate);
+        uart_puts("]\n");
+        free_user(p);
+        p->state = UNUSED;
+        p->pid = 0;
+        p->parent = 0;
+        tf->gpr[4] = pid;
+        return;
+      }
+    }
+    if(!have) {
+      tf->gpr[4] = (uint64)-1;
+      return;
+    }
+    sleep(curproc);
+  }
+}
+
 static void
 syscall(struct trapframe *tf)
 {
@@ -175,20 +364,32 @@ syscall(struct trapframe *tf)
     const char *buf = (const char *)tf->gpr[5];
     uint64 len = tf->gpr[6];
     for(uint64 i = 0; i < len; i++)
-      uartputc_sync(buf[i]);    /* user VA: TLB-mapped, PLV0 readable */
+      uartputc_sync(buf[i]);
     tf->gpr[4] = len;
     break;
   }
   case 93:                       /* exit(status) */
-    uart_puts("\nuser exit(");
-    print_u64(tf->gpr[4]);
-    uart_puts("), kernel takes over\n");
-    curproc->state = ZOMBIE;
-    swtch(&curproc->ctx, &scheduler_ctx);   /* no return to user */
+    sys_exit(tf);
+    for(;;);                    /* no return from exit */
+  case 172:                      /* getpid() */
+    tf->gpr[4] = curproc->pid;
+    break;
+  case 220:                      /* clone -> fork semantics */
+    sys_fork(tf);
+    break;
+  case 221:                      /* execve(path, argv, envp) */
+    tf->gpr[4] = (uint64)do_execve(curproc, (const char *)tf->gpr[4]);
+    break;
+  case 260:                      /* wait4(pid, *status, ...) */
+    sys_wait4(tf);
+    break;
   default:
-    uart_puts("\nunknown syscall, killing\n");
+    uart_puts("\nunknown syscall ");
+    print_u64(num);
+    uart_puts(", killing\n");
     curproc->state = ZOMBIE;
-    swtch(&curproc->ctx, &scheduler_ctx);
+    sched();
+    for(;;);
   }
   tf->era += 4;                 /* skip the ecall */
 }
@@ -200,16 +401,13 @@ loongarch_trap(struct trapframe *tf)
   int from_user = (tf->prmd & 0x3) != 0;
 
   if(estat & ESTAT_IS_TIMER) {
-    static int tn;
-    if(tn < 3) {
-      tn++;
-      uart_puts("TICK esp=0x"); print_u64(tf->gpr[3]);
-      uart_puts(" prmd=0x"); print_u64(tf->prmd);
-      uart_puts(" era=0x"); print_u64(tf->era);
-      uart_puts("\n");
-    }
     csr_write(LOONGARCH_CSR_TICLR, 1);
     ticks++;
+    /* preempt user code only: the kernel runs trap-to-trap */
+    if(from_user) {
+      yield();
+      return;
+    }
     return;
   }
   if(estat & ESTAT_IS_IPI) {
@@ -226,7 +424,7 @@ loongarch_trap(struct trapframe *tf)
     default:
       uart_puts("\nuser exception, killing\n");
       curproc->state = ZOMBIE;
-      swtch(&curproc->ctx, &scheduler_ctx);
+      sched();
     }
   }
 
@@ -264,6 +462,7 @@ void
 scheduler(void)
 {
   static uint64 last;
+  kinit();
   user_proc_init();
 
   for(;;) {
@@ -277,13 +476,10 @@ scheduler(void)
       p->state = RUNNING;
       curproc = p;
       trap_ksp = (void *)(p->kstack + PGSIZE);
+      csr_write(LOONGARCH_CSR_ASID, p->asid);
       swtch(&scheduler_ctx, &p->ctx);
       curproc = 0;
       ran = 1;
-      if(p->state == ZOMBIE) {
-        proc_free(p);
-        uart_puts("process reaped, idling\n");
-      }
     }
     if(!ran) {
       if(ticks - last >= 10) {

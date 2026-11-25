@@ -37,9 +37,12 @@ trap_init(void)
    * STLB only when TLBREHI.PS == STLBPS (QEMU helper_tlbfill) */
   csr_write(LOONGARCH_CSR_STLBPS, 12);
 
-  /* timer: CPUCFG[4] = constant-counter frequency (QEMU: 100 MHz) */
+  /* timer: CPUCFG[4] = constant-counter frequency (QEMU: 100 MHz).
+   * QEMU 8.2 constant_timer computes the period from raw TCFG bits
+   * [47:2] -- i.e. 4x the InitVal field value -- so divide by 4 to
+   * get the intended rate (see docs/FIXES.md b10-4). */
   uint64 freq = read_cpucfg(4);
-  uint64 init = freq / TICKS_PER_SECOND;
+  uint64 init = freq / (TICKS_PER_SECOND * 4);
   csr_write(LOONGARCH_CSR_TCFG, TCFG_EN | (init << 2) | TCFG_PERIOD);
   csr_write(LOONGARCH_CSR_ECFG, ECFG_LIE_TIMER);
 
