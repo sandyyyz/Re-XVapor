@@ -350,7 +350,7 @@ int execve(char *path, char **argv, char **envp)
   // now free other threads
   free_allother_threads_group(t);
   // and transfer trapframe
-  transfer_trapframe(t, pagetable,0);
+  transfer_trapframe(t, pagetable);
 
   // arguments to user main(argc, argv)
   // argc is returned via the system call return

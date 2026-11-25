@@ -15,9 +15,9 @@
  *  - kvminit/kvminithart/kvmmap manage the KERNEL mapping: a real
  *    kernel page table on riscv; loongarch runs the kernel in the
  *    DMW window, so they are no-ops there.
- *  - The thread helpers (uvm_thread_trapframe, map_ustack) assume
- *    the per-thread stack/trapframe layout of the riscv memlayout;
- *    loongarch grows them with its SMP/threads batch.
+ *  - uvm_thread_trapframe and map_ustack are riscv-side internals
+ *    (the generic tree reaches trapframe placement through the
+ *    arch_thread.h ops since b10-6).
  */
 
 // vm.c

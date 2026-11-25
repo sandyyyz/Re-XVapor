@@ -199,5 +199,66 @@ arch_clock(void)
   __asm__ volatile("rdtime.d %0, $zero" : "=r"(v));
   return v;
 }
+
+/* ---- the arch trapframe: eentry/userret (vectors.S) save/restore
+ * through it. The anonymous overlay gives the generic code the
+ * field names it uses (epc/sp/ra/tp/a0-a7) over the port's raw
+ * gpr[] slots; epc aliases era so port code keeps its name.
+ * SLOT OFFSETS ARE FROZEN: vectors.S hardcodes gpr[3]@24,
+ * era@256, prmd@264, estat@272. */
+struct trapframe {
+  union {
+    uint64 gpr[32];
+    struct {
+      uint64 zero;  /* r0  */
+      uint64 ra;    /* r1  */
+      uint64 tp;    /* r2  */
+      uint64 sp;    /* r3  */
+      uint64 a0;    /* r4  */
+      uint64 a1;    /* r5  */
+      uint64 a2;    /* r6  */
+      uint64 a3;    /* r7  */
+      uint64 a4;    /* r8  */
+      uint64 a5;    /* r9  */
+      uint64 a6;    /* r10 */
+      uint64 a7;    /* r11 */
+      uint64 t0;    /* r12 */
+      uint64 t1;    /* r13 */
+      uint64 t2;    /* r14 */
+      uint64 t3;    /* r15 */
+      uint64 t4;    /* r16 */
+      uint64 t5;    /* r17 */
+      uint64 t6;    /* r18 */
+      uint64 t7;    /* r19 */
+      uint64 t8;    /* r20 */
+      uint64 r21;   /* r21 reserved */
+      uint64 fp;    /* r22 */
+      uint64 s0;    /* r23 */
+      uint64 s1;    /* r24 */
+      uint64 s2;    /* r25 */
+      uint64 s3;    /* r26 */
+      uint64 s4;    /* r27 */
+      uint64 s5;    /* r28 */
+      uint64 s6;    /* r29 */
+      uint64 s7;    /* r30 */
+      uint64 s8;    /* r31 */
+    };
+  };
+  union { uint64 epc; uint64 era; };  /* exception return address */
+  uint64 prmd;
+  uint64 estat;
+};
+
+/* the arch swtch context (swtch.S): generic code touches ra/sp */
+struct context {
+  uint64 ra;
+  uint64 sp;
+  uint64 fp;
+  uint64 s[9];
+};
+
+/* the signal trampoline's user VA (the sigret blob lands here with
+ * the signals batch; placeholder below the top of the VA space) */
+#define SIGRETURN ((MAXVA) - 2 * PGSIZE)
 #endif /* !__ASSEMBLER__ */
 #endif /* __ARCH_LOONGARCH_H */

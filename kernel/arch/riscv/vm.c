@@ -6,6 +6,7 @@
 #include "arch.h"
 #include "defs.h"
 #include "proc.h"
+#include "thread.h"
 #include "kalloc.h"
 
 /*
@@ -16,6 +17,31 @@ pagetable_t kernel_pagetable;
 extern char etext[];  // kernel.ld sets this to end of kernel code.
 
 extern char trampoline[]; // trampoline.S
+
+/* Allocate the static kernel-stack window (KSTACK_PAGE pages per
+ * tcb, with a guard page after each) into the kernel page table.
+ * Lifted out of the generic proc.c in b10-6. */
+void
+thread_mapstacks(pagetable_t kpgtbl)
+{
+  extern struct tcb tcb_pool[];   /* thread.c, NTHREADS of them */
+  struct tcb *t;
+
+  for(t = tcb_pool; t < &tcb_pool[NTHREADS]; t++) {
+    // !!! here just allocate one page for each thread's kernel stack
+    // but map it to KSTACK_PAGE * PGSIZE!!!!
+    char *pa = NULL;
+    uint64 va = KSTACK((int) (t - tcb_pool));
+    for(int i = 0; i < KSTACK_PAGE; i++) {
+      if((pa = (char*)kzalloc()) == NULL) {
+        panic("thread_mapstacks: kstack alloc failed");
+      }
+      if(mappages(kpgtbl, va + i * PGSIZE, PGSIZE, (uint64)pa, PTE_R | PTE_W) < 0) {
+        panic("thread_mapstacks: mappages failed");
+      }
+    }
+  }
+}
 
 // Make a direct-map page table for the kernel.
 pagetable_t

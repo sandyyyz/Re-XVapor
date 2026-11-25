@@ -2,6 +2,7 @@
 #include "param.h"
 #include "memlayout.h"
 #include "arch.h"
+#include "arch_thread.h"
 #include "spinlock.h"
 #include "proc.h"
 #include "defs.h"
@@ -213,8 +214,6 @@ struct proc *initproc;
 extern void forkret(void);
 void freeproc(struct proc *p);
 
-extern char trampoline[]; // trampoline.S
-
 // helps ensure that wakeups of wait()ing
 // parents are not lost. helps obey the
 // memory model when using p->parent.
@@ -284,28 +283,9 @@ void append_child(struct proc *parent, struct proc *child) {
     }
 }
 
-// Allocate a page for each thread's kernel stack.
-// Map it high in memory, followed by an invalid
-// guard page.
-void thread_mapstacks(pagetable_t kpgtbl)
-{
-  struct tcb *t;
-  
-  for(t = tcb_pool;  t < &tcb_pool[NTHREADS]; t++) {
-    // !!! here just allocate one page for each thread's kernel stack
-    // but map it to KSTACK_PAGE * PGSIZE!!!!
-    char *pa = NULL;
-    uint64 va = KSTACK((int) (t - tcb_pool));
-    for(int i = 0; i < KSTACK_PAGE; i++) {
-      if((pa = (char*)kzalloc()) == NULL) {
-        panic("thread_mapstacks: kstack alloc failed");
-      }
-      if(mappages(kpgtbl, va + i * PGSIZE, PGSIZE, (uint64)pa, PTE_R | PTE_W) < 0) {
-        panic("thread_mapstacks: mappages failed");
-      }
-    }
-  }
-}
+/* thread_mapstacks (mapping the static KSTACK window into the
+ * kernel page table) moved to arch/riscv/vm.c in b10-6: only
+ * kvmmake calls it */
 
 
 // Must be called with interrupts disabled,
@@ -519,17 +499,8 @@ proc_pagetable(struct proc *p)
   if(pagetable == 0)
   return 0;
 
-  // map the trampoline code (for system call return)
-  // at the highest user virtual address.
-  // only the supervisor uses it, on the way
-  // to/from user space, so not PTE_U.
-  if(mappages(pagetable, TRAMPOLINE, PGSIZE,
-              (uint64)trampoline, PTE_R | PTE_X) < 0){
-    uvmfree(pagetable, 0);
-    return 0;
-  }
-
-  if(mappages(pagetable, SIGRETURN, PGSIZE, (uint64) __user_rt_sigreturn, PTE_R | PTE_X | PTE_U) < 0){
+  /* the arch maps its regions (riscv: TRAMPOLINE + SIGRETURN) */
+  if(arch_proc_pt_map(p, pagetable) < 0){
     uvmfree(pagetable, 0);
     return 0;
   }
@@ -542,23 +513,10 @@ proc_pagetable(struct proc *p)
 void
 proc_freepagetable(pagetable_t pagetable, uint64 sz, int unmmap_ttf)
 {
-  uvmunmap(pagetable, TRAMPOLINE, 1, 0);
-  uvmunmap(pagetable, SIGRETURN, 1, 0);
-  // uvmunmap(pagetable, TRAPFRAME, 1, 0);
-
-  /* unmap every per-thread trapframe page that is actually still
-   * mapped. The old loop bounded by myproc()'s thread_cnt was wrong in
-   * both directions: after exec killed sibling threads (whose
-   * trapframes free_thread already unmapped) the count was stale and
-   * uvmunmap panicked on "not mapped"; with exited-but-reused slots it
-   * leaked trapframe pages. Scanning the fixed per-process trapframe
-   * window and checking presence is correct in every case. */
-  if(unmmap_ttf)
-    for (int i = 0; i < MAX_THREAD; i++) {
-      pte_t *pte = walk(pagetable, THREAD_TRAPFRAME(i), 0);
-      if (pte != 0 && (*pte & PTE_V))
-        uvmunmap(pagetable, THREAD_TRAPFRAME(i), 1, 0);
-    }
+  /* the arch unmaps its regions (riscv: TRAMPOLINE/SIGRETURN and,
+   * when unmmap_ttf, every still-mapped per-thread trapframe --
+   * see arch/riscv/thread_arch.c for the presence-scan rationale) */
+  arch_proc_pt_unmap(pagetable, unmmap_ttf);
   uvmfree(pagetable, sz);
 }
 

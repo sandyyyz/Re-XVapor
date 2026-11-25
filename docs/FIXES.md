@@ -1236,3 +1236,51 @@ Fourth slice of the arch-neutralisation; closes out b10-5.
 
 Verification: riscv 204-check green; loongarch builds and runs the
 fork/exec/wait demo.
+
+# LoongArch port, batch 10-6a (`feat/loongarch`): the thread-model abstraction
+
+The last structural blocker: the riscv KSTACK/TRAMPOLINE/
+THREAD_TRAPFRAME thread model embedded in the generic proc/thread
+layer. Everything below is link-time per arch (include/
+arch_thread.h), like the device contract:
+
+- arch_thread_kstack / ctx_setup: riscv runs every tcb on its
+  static pre-mapped KSTACK window (sp = kstack + KSTACK_PAGE pages);
+  loongarch kallocs a kstack page per tcb (pool-owned for the
+  tcb's life -- freeing the stack a dying thread still runs on
+  would need deferred reclamation; revisit with SMP).
+- arch_thread_tf_alloc / tf_free / tf_move: riscv maps a per-thread
+  trapframe page into a user-VA window (the presence-scan and
+  EAGAIN-slot logic moved verbatim to arch/riscv/thread_arch.c);
+  loongarch's trapframe sits frozen at the kstack top (the frame
+  eentry builds lands exactly there -- trap_ksp).
+- arch_proc_pt_map / pt_unmap: riscv maps TRAMPOLINE + SIGRETURN
+  into every process page table; loongarch maps nothing (the DMW
+  kernel image is the trap vector).
+- thread_mapstacks moved from proc.c into arch/riscv/vm.c (only
+  kvmmake calls it). transfer_trapframe is now a thin wrapper over
+  arch_thread_tf_move (its unmap_old param was always 0 -- gone).
+- SIGRETURN moved from include/memlayout.h into the arch headers
+  (riscv: below TRAMPOLINE; loongarch: a placeholder VA until the
+  signals batch lands its sigret blob).
+
+The arch STRUCTS moved too: struct trapframe (include/trapframe.h
+is now a router to the arch header) and struct context (out of
+thread.h). The loongarch trapframe overlays ABI register names
+(a0-a7/sp/ra/tp/...) on the raw gpr[] slots and aliases epc to era,
+with slot offsets frozen (vectors.S hardcodes gpr[3]@24, era@256,
+prmd@264, estat@272); the riscv struct context keeps f[32]+fcsr at
+the swtch.S-hardcoded offsets (f[0]@112, fcsr@368). Generic code
+touches only the arch-neutral fields (epc/sp/ra/tp/a0-a7 of the
+trapframe; ra/sp of the context).
+
+Remaining riscv-bound in the generic tree (all link-time or
+labelled): main.c's plicinit/plicinithart (device contract),
+sysproc.c's BRKTOP (brk ceiling -- one call site, moves when
+loongarch grows brk), and include/memlayout.h itself (the riscv
+platform map, now included only by riscv code + sysproc.c).
+
+Verification: riscv 204-check green (the whole FP-context/
+trampoline/fork/exec/signals stack rides on these structs);
+loongarch builds with the shared structs and runs the
+fork/exec/wait demo unchanged.

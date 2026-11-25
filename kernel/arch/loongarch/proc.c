@@ -24,16 +24,8 @@ void kfree(void *);
 extern char initcode_bin[], initcode_len[];
 extern char prog2_bin[], prog2_len[];
 
-struct trapframe {
-  uint64 gpr[32];
-  uint64 era;
-  uint64 prmd;
-  uint64 estat;
-};
-
-struct context {
-  uint64 ra, sp, fp, s[9];
-};
+/* struct trapframe / struct context come from arch/loongarch.h
+ * (the arch-neutral surface) -- same slot layout the port used */
 
 void swtch(struct context *, struct context *);
 void userret(struct trapframe *);

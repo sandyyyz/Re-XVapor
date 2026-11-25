@@ -345,6 +345,79 @@ arch_clock()
     return r_time();
 }
 
+/* the arch trapframe: uservec/userret (trampoline.S) save/restore
+ * through it; generic code touches epc/sp/ra/tp/a0-a7 only.
+ * Formerly include/trapframe.h. */
+struct trapframe {
+    /*   0 */ uint64 kernel_satp;   // kernel page table
+    /*   8 */ uint64 kernel_sp;     // top of process's kernel stack
+    /*  16 */ uint64 kernel_trap;   // usertrap()
+    /*  24 */ uint64 epc;           // saved user  program counter
+    /*  32 */ uint64 kernel_hartid; // saved kernel tp
+    /*  40 */ uint64 ra;
+    /*  48 */ uint64 sp;
+    /*  56 */ uint64 gp;
+    /*  64 */ uint64 tp;
+    /*  72 */ uint64 t0;
+    /*  80 */ uint64 t1;
+    /*  88 */ uint64 t2;
+    /*  96 */ uint64 s0;
+    /* 104 */ uint64 s1;
+    /* 112 */ uint64 a0;
+    /* 120 */ uint64 a1;
+    /* 128 */ uint64 a2;
+    /* 136 */ uint64 a3;
+    /* 144 */ uint64 a4;
+    /* 152 */ uint64 a5;
+    /* 160 */ uint64 a6;
+    /* 168 */ uint64 a7;
+    /* 176 */ uint64 s2;
+    /* 184 */ uint64 s3;
+    /* 192 */ uint64 s4;
+    /* 200 */ uint64 s5;
+    /* 208 */ uint64 s6;
+    /* 216 */ uint64 s7;
+    /* 224 */ uint64 s8;
+    /* 232 */ uint64 s9;
+    /* 240 */ uint64 s10;
+    /* 248 */ uint64 s11;
+    /* 256 */ uint64 t3;
+    /* 264 */ uint64 t4;
+    /* 272 */ uint64 t5;
+    /* 280 */ uint64 t6;
+};
+
+/* the arch swtch context (swtch.S): generic code touches ra/sp.
+ * FP state is eagerly saved/restored by swtch (offsets hardcoded
+ * in swtch.S: f[0] at 112, fcsr at 368). The kernel never emits FP
+ * instructions, so the hart FP registers hold the interrupted
+ * user thread's state; without this two user threads timesharing
+ * a hart clobber each other's FP state. fpu_save() captures the
+ * live registers for fork/clone children. Formerly thread.h. */
+struct context {
+    uint64 ra;
+    uint64 sp;
+    uint64 s0;
+    uint64 s1;
+    uint64 s2;
+    uint64 s3;
+    uint64 s4;
+    uint64 s5;
+    uint64 s6;
+    uint64 s7;
+    uint64 s8;
+    uint64 s9;
+    uint64 s10;
+    uint64 s11;
+    uint64 f[32];
+    uint64 fcsr;
+};
+
+/* the signal trampoline's user VA (sigret.S is mapped here in every
+ * process page table by arch/riscv's proc_pt_map). Formerly in
+ * include/memlayout.h. */
+#define SIGRETURN ((MAXVA - PGSIZE) - PGSIZE)
+
 // physical memory the kernel uses (grew out of include/memlayout.h;
 // keep in sync with the platform map there)
 #define KERNBASE_RV 0x80200000L

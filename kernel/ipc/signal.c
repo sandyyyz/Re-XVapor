@@ -1,7 +1,4 @@
 #include "types.h"
-/* SIGRETURN (the signal trampoline's user VA) is part of the
- * riscv TRAMPOLINE model pending its arch abstraction (b10-6) */
-#include "memlayout.h"
 #include "defs.h"
 #include "../include/signal.h"
 #include "proc.h"

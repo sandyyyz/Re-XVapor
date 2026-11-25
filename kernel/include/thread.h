@@ -24,36 +24,8 @@ enum thread_state { TCB_UNUSED,
 
 typedef enum thread_state thread_state_t;
 
-// Saved registers for kernel context switches.
-struct context {
-  // return address
-  uint64 ra;
-  uint64 sp;
-
-  // callee-saved
-  uint64 s0;
-  uint64 s1;
-  uint64 s2;
-  uint64 s3;
-  uint64 s4;
-  uint64 s5;
-  uint64 s6;
-  uint64 s7;
-  uint64 s8;
-  uint64 s9;
-  uint64 s10;
-  uint64 s11;
-
-  /* Floating-point state, eagerly saved/restored by swtch (offsets
-   * are hardcoded in swtch.S: f[0] at 112, fcsr at 368). The kernel
-   * never emits FP instructions, so the hart FP registers hold the
-   * interrupted user thread's state while in the kernel; without this
-   * two user threads timesharing a hart clobber each other's FP
-   * state. fpu_save() captures the live registers for fork/clone
-   * children. */
-  uint64 f[32];
-  uint64 fcsr;
-};
+/* struct context (the swtch frame) is arch-defined -- see the arch
+ * header that include/arch.h routes to */
 
 // thread group
 struct thread_group {
@@ -137,7 +109,7 @@ void thread_wakeup_specific(struct tcb *t);
 void thread_try_wakeup(struct tcb *t);
 void thread_forkret();
 void thread_exit(int status);
-void transfer_trapframe(struct tcb* t, pagetable_t newpgtble, int unmmap_old);
+void transfer_trapframe(struct tcb* t, pagetable_t newpgtble);
 int free_allother_threads_group(struct tcb *t);
 void thread_send_signal(struct tcb *t_given, siginfo_t *info);
 int thread_kill(int tid, sig_t sig);

@@ -65,8 +65,10 @@
 
 // user space
 
-#define SIGRETURN (TRAMPOLINE - PGSIZE) // trampoline to call sigreturn syscall
-#define TRAPFRAME (SIGRETURN - PGSIZE)
+/* SIGRETURN (the sigret trampoline's user VA) moved to the arch
+ * headers (b10-6); this anchor keeps the per-thread window below
+ * it (MAXVA - PGSIZE - 2*PGSIZE == SIGRETURN - PGSIZE) */
+#define TRAPFRAME ((MAXVA - PGSIZE) - 2 * PGSIZE)
 // thread-exclusive
 #define THREAD_TRAPFRAME(idx) (TRAPFRAME - (idx) * PGSIZE)
 // #define KSTACK(t) (THREAD_TRAPFRAME(MAX_THREAD - 1 - (t)) - KSTACK_PAGE * PGSIZE)

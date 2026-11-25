@@ -4,10 +4,10 @@
 #include "param.h"
 #include "debug.h"
 #include "arch.h"
-#include "memlayout.h"
 #include "sched.h"
 #include "debug.h"
 #include "vm.h"
+#include "arch_thread.h"
 #include "proc.h"
 #include "vfs.h"
 #include "signal.h"
@@ -46,7 +46,7 @@ void tcb_init(void) {
         t = tcb_pool + i;
         initlock(&t->lock, "tcb_lock"); // init its spinlock
         t->state = TCB_UNUSED;
-        t->kstack = KSTACK((int)(t - tcb_pool));
+        t->kstack = arch_thread_kstack((int)(t - tcb_pool));
         queue_push_back_atomic(g_tcb_queues[TCB_UNUSED], t);
     }
     // Info("thread table init [ok]\n");
@@ -102,7 +102,13 @@ struct tcb *alloc_thread(thread_callback callback) {
 
     memset(&t->context, 0, sizeof(t->context));
     t->context.ra = (uint64)callback;
-    t->context.sp = t->kstack + KSTACK_PAGE * PGSIZE;
+    if (arch_thread_ctx_setup(t) < 0) {
+        /* give the tcb back and report "no thread available" */
+        release(&t->lock);
+        tcb_q_change_state(t, TCB_UNUSED);
+        t = NULL;
+        goto no_unused;
+    }
     sig_empty_set(&t->blocked);
     // sig_fill_set(&t->blocked);
     sigpending_init(&t->sig_pending);
@@ -136,13 +142,9 @@ no_unused:
  */
 void free_thread(struct tcb *t) {
 
-    // free & unmap trapframe
+    // free & unmap the arch trapframe (p->mm.lock held across)
     acquire(&t->p->mm.lock);
-    /* only unmap a slot this thread actually mapped: a thread whose
-     * join failed (thread-limit EAGAIN leaves tidx == MAX_THREAD and
-     * no trapframe) has nothing mapped, and uvmunmap would panic */
-    if (t->trapframe)
-        uvmunmap(t->p->mm.pagetable, THREAD_TRAPFRAME(t->tidx), 1, 1);
+    arch_thread_tf_free(t);
     release(&t->p->mm.lock);
 
 
@@ -193,27 +195,14 @@ int proc_join_thread(struct proc *p, struct tcb *t, char *name) {
     t->p = p;
     release(&tg->lock);
 
-    acquire(&t->p->mm.lock);
-    /* pick a free trapframe slot in [0, MAX_THREAD): thread exit
-     * unmaps its trapframe, so slots are reusable. tidx used to be a
-     * monotonic counter that ran past the window on the
-     * (NTHREADS_PER_PROC+1)-th thread EVER created (even after
-     * earlier ones exited), silently overlapping the mmap window. */
-    for (t->tidx = 0; t->tidx < MAX_THREAD; t->tidx++) {
-        pte_t *pte = walk(p->mm.pagetable, THREAD_TRAPFRAME(t->tidx), 0);
-        if (pte == 0 || (*pte & PTE_V) == 0)
-            break;
-    }
-    if (t->tidx == MAX_THREAD) {
-        release(&t->p->mm.lock);
-        return -EAGAIN; /* NTHREADS_PER_PROC threads already alive */
-    }
-    if ((t->trapframe = uvm_thread_trapframe(p->mm.pagetable, t->tidx)) == 0) {   
-        release(&t->p->mm.lock);
-        return -1;
-    }
-
-    release(&t->p->mm.lock);
+    /* the arch gives the joined thread its trapframe (riscv: a
+     * slot in the per-process user-VA window; loongarch: on the
+     * kstack). p->mm.lock is held across the hook */
+    acquire(&p->mm.lock);
+    int tfrc = arch_thread_tf_alloc(t);
+    release(&p->mm.lock);
+    if (tfrc < 0)
+        return tfrc; /* -EAGAIN: window full, or -1 */
 
     // vmprint(p->mm->pagetable, 0, 0, MAXVA - 512 * PGSIZE, 0);
     if (name == NULL) {
@@ -443,24 +432,10 @@ void thread_wakeup_specific(struct tcb *t) {
 }
 
 
-/// @brief transfer thread's trapframe to a newpgtble
-/// @param t thread
-/// @param newpgtble target pgtble
-/// @param unmmap_old unmmap trapframe in the old pgtable if == 1
-void transfer_trapframe(struct tcb* t, pagetable_t newpgtble, int unmmap_old) {
-    pagetable_t oldpgtble = t->p->mm.pagetable;
-    struct trapframe *tf = t->trapframe;
-    uint64 tfva = THREAD_TRAPFRAME(t->tidx);
-
-    if(unmmap_old){
-    acquire(&t->p->mm.lock);
-    uvmunmap(oldpgtble, tfva, 1, 0); 
-    release(&t->p->mm.lock);
-    }
-
-    if(mappages(newpgtble, tfva, PGSIZE, (uint64)tf, PTE_R | PTE_W) < 0) {
-        panic("transfer trapframe failed\n");
-    }
+/* exec carries the thread's trapframe over to the new page
+ * table (riscv remaps its user-VA slot; loongarch: nothing) */
+void transfer_trapframe(struct tcb* t, pagetable_t newpgtble) {
+    arch_thread_tf_move(t, newpgtble);
 }
 
 
