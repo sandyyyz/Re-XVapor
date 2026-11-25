@@ -1,6 +1,5 @@
 #include "types.h"
 #include "param.h"
-#include "memlayout.h"
 #include "arch.h"
 #include "spinlock.h"
 #include "proc.h"

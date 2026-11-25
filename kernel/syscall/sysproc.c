@@ -2,6 +2,8 @@
 #include "arch.h"
 #include "defs.h"
 #include "param.h"
+/* BRKTOP (brk ceiling) is part of the riscv KSTACK/TRAMPOLINE
+ * thread model still pending its arch abstraction (b10-6) */
 #include "memlayout.h"
 #include "spinlock.h"
 #include "proc.h"

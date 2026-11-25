@@ -17,7 +17,6 @@
 #include "spinlock.h"
 #include "virtio.h"
 #include "buf.h"
-#include "memlayout.h"
 
 // the address of virtio mmio register r.
 #define R(r) ((volatile uint32 *)(VIRTIO0 + (r)))

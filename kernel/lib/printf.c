@@ -9,7 +9,6 @@
 #include "spinlock.h"
 #include "sleeplock.h"
 #include "file.h"
-#include "memlayout.h"
 #include "arch.h"
 #include "defs.h"
 #include "proc.h"

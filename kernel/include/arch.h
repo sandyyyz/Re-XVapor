@@ -15,6 +15,19 @@
  * plus the arch-operations API below (implemented per arch):
  * firmware calls (shutdown/reboot) and SMP bringup. The generic
  * tree must never include arch/<name>.h or sbi.h directly.
+ *
+ * LINK-TIME DEVICE CONTRACT: the generic boot (init/main.c) and
+ * drivers call these by name and each arch links its own
+ * implementations (riscv: arch/riscv/{console.c,plic.c,trap.c};
+ * loongarch: arch/loongarch grows them as the devices land):
+ *   consoleinit/consoleread/consolewrite/consoleintr  - console
+ *   trapinit/trapinithart        - trap vectors (per hart)
+ *   plicinit/plicinithart        - interrupt controller
+ * and the virtio-mmio transport base VIRTIO0 (kernel-
+ * dereferenceable) comes from the arch header, so the generic
+ * fs/virtio_disk.c driver needs no per-arch edit. The syscall ABI
+ * is arch-neutral by construction: scripts/sysgen.sh generates the
+ * numbers from ONE syscall.tbl shared by kernel and userland.
  */
 #ifndef __ARCH_H
 #define __ARCH_H

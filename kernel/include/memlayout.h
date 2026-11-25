@@ -30,7 +30,8 @@
 #define UART0_IRQ 10
 
 // virtio mmio interface
-#define VIRTIO0 0x10001000
+/* VIRTIO0 moved to arch/riscv.h (b10-5d); VIRTIO0_IRQ stays: only
+ * the riscv PLIC glue (arch/riscv/{plic.c,trap.c}) uses it. */
 #define VIRTIO0_IRQ 1
 
 // core local interruptor (CLINT), which contains the timer.

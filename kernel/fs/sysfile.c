@@ -16,7 +16,6 @@
 #include "fcntl.h"
 #include "debug.h"
 #include "vm.h"
-#include "memlayout.h"
 #include "ext4fs.h"
 #include "vfs.h"
 #include "ioctl.h"

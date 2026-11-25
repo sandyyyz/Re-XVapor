@@ -153,6 +153,11 @@ csr_write(uint64 reg, uint64 v)
  * the image). Formerly in arch/loongarch/memlayout.h. */
 #define PHYSTOP 0x10000000ULL
 
+/* the virtio-mmio transport base (kernel-dereferenceable form: the
+ * QEMU virt platform bus at phys 0x16000000, tagged through the
+ * DMW1 window). The extioi IRQ plumbing for it is b10-7. */
+#define VIRTIO0 (0x9000000000000000ULL | 0x16000000ULL)
+
 #ifndef __ASSEMBLER__
 /* arch.h API additions that need the CSR numbers above */
 

@@ -25,7 +25,6 @@
 #include "signal.h"
 #include "errno.h"
 #include "poll.h"
-#include "memlayout.h"
 #include "debug.h"
 #include "list.h"
 

@@ -350,6 +350,10 @@ arch_clock()
 #define KERNBASE_RV 0x80200000L
 #define PHYSTOP (KERNBASE_RV + 512 * 1024 * 1024)
 
+// the virtio-mmio transport base (kernel-dereferenceable form:
+// identity-mapped on riscv). Grew out of include/memlayout.h.
+#define VIRTIO0 0x10001000L
+
 static inline uint64
 r_sscratch() {
     uint64 x;

@@ -1202,3 +1202,37 @@ Third slice of the arch-neutralisation.
 Verification: riscv 204-check green; loongarch builds, boots, and
 runs the fork/exec/wait demo (kernel ~111K, +rdtime.d smoke
 removed after it passed).
+
+# LoongArch port, batch 10-5d (`feat/loongarch`): device layer + remaining platform leaks
+
+Fourth slice of the arch-neutralisation; closes out b10-5.
+
+- VIRTIO0 (the virtio-mmio transport base) moved from
+  include/memlayout.h into the arch headers, in kernel-
+  dereferenceable form: identity-mapped 0x10001000 on riscv;
+  DMW-tagged platform bus 0x16000000 on loongarch. The generic
+  fs/virtio_disk.c driver now compiles unchanged on both arches.
+  VIRTIO0_IRQ stays in memlayout.h: only the riscv PLIC glue uses
+  it (the loongarch extioi plumbing is b10-7).
+- arch.h documents the LINK-TIME DEVICE CONTRACT: the generic boot
+  (main.c) calls consoleinit/trapinit/trapinithart/plicinit/
+  plicinithart by name and each arch links its own implementations
+  (riscv already has them; loongarch grows them in b10-6+).
+- The syscall ABI needs NO per-arch work: scripts/sysgen.sh
+  generates the numbers from one shared syscall.tbl for kernel and
+  userland alike (the loongarch port's hand-coded numbers -- write
+  64, exit 93, getpid 172, clone 220, execve 221, wait4 260 --
+  already match it).
+- Dead memlayout.h includes dropped from 10 generic files; two
+  came back labelled: sysproc.c needs BRKTOP (brk ceiling) and
+  signal.c needs SIGRETURN (signal-trampoline user VA) -- both
+  belong to the riscv KSTACK/TRAMPOLINE thread model that is THE
+  remaining blocker, owned by b10-6:
+  - proc.c/thread.c: KSTACK/THREAD_TRAPFRAME/TRAMPOLINE (kernel
+    stacks + trapframes mapped into each user page table)
+  - include/memlayout.h itself (the riscv platform map)
+  - main.c's boot order assumes that model (userinit vs
+    thread_scheduler)
+
+Verification: riscv 204-check green; loongarch builds and runs the
+fork/exec/wait demo.

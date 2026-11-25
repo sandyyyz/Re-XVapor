@@ -1,6 +1,5 @@
 #include "types.h"
 #include "param.h"
-#include "memlayout.h"
 #include "arch.h"
 #include "defs.h"
 #include "thread.h"
