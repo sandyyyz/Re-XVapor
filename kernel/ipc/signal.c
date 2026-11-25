@@ -4,7 +4,7 @@
 #include "proc.h"
 #include "thread.h"
 #include "debug.h"
-#include "riscv.h"
+#include "arch.h"
 #include "memlayout.h"
 #include "trap.h"
 #include "errno.h"

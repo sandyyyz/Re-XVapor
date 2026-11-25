@@ -3,7 +3,7 @@
  * (b10-1); the interrupt-driven console layer comes with b10-2.
  */
 #include "types.h"
-#include "loongarch.h"
+#include "arch/loongarch.h"
 #include "memlayout.h"
 
 #define UART_BASE KERNEL_VA(0x1fe001e0ULL)

@@ -3,7 +3,7 @@
 #include "types.h"
 #include "memlayout.h"
 #include "elf.h"
-#include "riscv.h"
+#include "arch.h"
 #include "defs.h"
 #include "proc.h"
 #include "kalloc.h"

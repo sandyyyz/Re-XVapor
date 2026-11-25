@@ -1,0 +1,50 @@
+/* arch.h: the architecture router for the generic kernel layer.
+ *
+ * The build defines exactly one of ARCH_RISCV / ARCH_LOONGARCH
+ * (top-level Makefile, CFLAGS_ARCH); this header pulls in the
+ * matching arch header, which provides the arch-neutral surface:
+ *
+ *   - page geometry + PTE format macros (PGSIZE, PTE_*, PX, MAXVA)
+ *   - CSR/register accessors (r_/w_ on riscv, csr_read/csr_write
+ *     on loongarch)
+ *   - intr_on/intr_off/intr_get
+ *
+ * plus the arch-operations API below (implemented per arch):
+ * firmware calls (shutdown/reboot) and SMP bringup. The generic
+ * tree must never include arch/<name>.h or sbi.h directly.
+ */
+#ifndef __ARCH_H
+#define __ARCH_H
+
+#if defined(ARCH_RISCV)
+#include "arch/riscv.h"
+#elif defined(ARCH_LOONGARCH)
+#include "arch/loongarch.h"
+#else
+#error "no ARCH_* defined: add -DARCH_<name> to CFLAGS_ARCH in the top Makefile"
+#endif
+
+#ifndef __ASSEMBLER__
+/* power the machine off (does not return); code is a hint carried
+ * to the firmware (SBI shutdown value on riscv) */
+void arch_shutdown(int code);
+
+/* cold reboot (does not return on real firmware) */
+void arch_reboot(void);
+
+/* ---- SMP bringup (HSM on riscv/SBI; values follow the SBI HSM
+ * states: STARTED=0, STOPPED=1, ...) ---- */
+#define ARCH_HART_STARTED 0
+#define ARCH_HART_STOPPED 1
+#define ARCH_HART_UNKNOWN (-1)
+
+int arch_hart_status(uint64 hart);
+int arch_hart_start(uint64 hart, uint64 entry);
+
+/* re-arm the next timer tick (tick rate comes from timer.h). SBI
+ * set-timer on riscv; the loongarch constant timer is periodic, so
+ * it is a no-op there. */
+void arch_timer_setnext(void);
+#endif
+
+#endif

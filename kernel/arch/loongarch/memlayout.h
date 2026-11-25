@@ -16,6 +16,7 @@
  */
 #ifndef __ASSEMBLER__
 #include "types.h"
+#include "arch/loongarch.h"   /* PGSIZE for PGMASK */
 #endif
 
 #define KERNEL_LINK_VA   0x9000000001000000ULL /* DMW1 window, phys 0x1000000 */
@@ -29,11 +30,10 @@
 #define UART0_PA         0x1fe001e0ULL
 #define UART0_IRQ        2                     /* extioi line, b10-2 */
 
-#define PGSIZE           4096
+/* page geometry (PGSIZE/PGROUNDUP/PGROUNDDOWN) lives in
+ * arch/loongarch.h -- the arch-neutral surface */
 #define PHYSTOP         0x10000000ULL /* RAM bank0 end (QEMU virt) */
 #define PGMASK           (PGSIZE - 1)
-#define PGROUNDDOWN(a)   (((a)) & ~((uint64)PGMASK))
-#define PGROUNDUP(a)     ((((a)) + PGMASK) & ~((uint64)PGMASK))
 
 #define KERNEL_VA(pa)    (KERNEL_DMW1_VA | (uint64)(pa))
 #define PA(va)           ((uint64)(va) & 0x0000ffffffffffffULL)

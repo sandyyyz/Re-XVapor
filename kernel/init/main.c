@@ -1,7 +1,7 @@
 #include "types.h"
 #include "param.h"
 #include "memlayout.h"
-#include "riscv.h"
+#include "arch.h"
 #include "defs.h"
 #include "thread.h"
 #include "sched.h"
@@ -9,7 +9,7 @@
 #include "ext4fs.h"
 #include "uname.h"
 #include "futex.h"
-#include "sbi.h"
+#include "arch.h"
 
 extern struct utsname g_uts;
 volatile static int started = 0;
@@ -41,9 +41,9 @@ static void start_harts()
 {
     for (int i = 0; i < NCPU; i++)
     {
-        if (sbi_hart_get_status(i) == SBI_HSM_STATE_STOPPED)
+        if (arch_hart_status(i) == ARCH_HART_STOPPED)
         {
-            sbi_hart_start(i, (uint64)_entry, 0);
+            arch_hart_start(i, (uint64)_entry);
         } else {
           // printf("hart %d status %d\n", i, sbi_hart_get_status(i));
         }
@@ -94,7 +94,7 @@ main()
     trapinithart();   // install kernel trap vector
     plicinithart();   // ask PLIC for device interrupts
   }
-  set_next_trigger();
+  arch_timer_setnext();
 
   thread_scheduler();        
 }

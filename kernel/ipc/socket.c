@@ -14,7 +14,7 @@
  * carry the lifetime for streams), so release happens in fileclose.
  */
 #include "types.h"
-#include "riscv.h"
+#include "arch.h"
 #include "defs.h"
 #include "param.h"
 #include "spinlock.h"

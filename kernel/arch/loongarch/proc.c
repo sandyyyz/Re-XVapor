@@ -8,7 +8,7 @@
  * the embedded program table, zombies of exited parents never reap.
  */
 #include "types.h"
-#include "loongarch.h"
+#include "arch/loongarch.h"
 #include "memlayout.h"
 
 void uart_puts(const char *);

@@ -16,7 +16,7 @@
 #include "iovec.h"
 #include "fcntl.h"
 #include "timer.h"
-#include "riscv.h"
+#include "arch.h"
 #include "ext4_super.h"
 
 int ext4_vfopen(struct file *fp, const char *path, int flags);

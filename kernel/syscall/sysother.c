@@ -1,5 +1,5 @@
 #include "types.h"
-#include "riscv.h"
+#include "arch.h"
 #include "timer.h"
 #include "param.h"
 #include "proc.h"
@@ -10,7 +10,6 @@
 #include "ext4fs.h"
 #include "signal.h"
 #include "memlayout.h"
-#include "sbi.h"
 #include "file.h"
 #include "poll.h"
 #include "trap.h"
@@ -473,7 +472,7 @@ uint64 sys_sysinfo(void) {
 // }
 
 static int opensbi_poweroff(int sysfail) {
-    sbi_shutdown(sysfail);
+    arch_shutdown(sysfail);
     return 0;
 }
 
@@ -519,8 +518,7 @@ uint64 sys_reboot(void) {
     case 0x01234567: /* LINUX_REBOOT_CMD_RESTART */
     case 0xA1B2C3D4: /* LINUX_REBOOT_CMD_RESTART2 (args ignored) */
         ext4_shutdown_flush();
-        sbi_call(SBI_EXT_SRST, SBI_EXT_SRST_RESET,
-                 SBI_SRST_RESET_TYPE_COLD_REBOOT, 0, 0, 0, 0, 0);
+        arch_reboot();
         break;
     case 0xCDEF0123:  /* LINUX_REBOOT_CMD_HALT */
     case 0x4321FEDC:  /* LINUX_REBOOT_CMD_POWER_OFF */
@@ -533,6 +531,6 @@ uint64 sys_reboot(void) {
     default:
         return -EINVAL;
     }
-    /* sbi reset should not return; if it did, report failure */
+    /* arch reset should not return; if it did, report failure */
     return -EINVAL;
 }

@@ -10,7 +10,7 @@
         # a page boundary.
         #
 
-#include "riscv.h"
+#include "arch/riscv.h"
 #include "memlayout.h"
 
 # .section trampsec

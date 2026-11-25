@@ -8,7 +8,7 @@
  * walker copies the PA into TLBELO with V|D|PLV3|MAT=coherent.
  */
 #include "types.h"
-#include "loongarch.h"
+#include "arch/loongarch.h"
 #include "memlayout.h"
 
 extern char end[];              /* first free byte of the kernel image */
@@ -72,14 +72,8 @@ kinit(void)
 }
 
 /* --- page tables --- */
-
-#define PTE_V (1uL << 0)
-#define PTE_W (1uL << 1)
-#define PTE_U (1uL << 2)
-#define PTE2PA(pte) ((pte) >> 10 << 12)
-#define PA2PTE(pa) (((uint64)(pa) >> 12) << 10)
-#define PXSHIFT(level) (12 + 9 * (level))
-#define PX(level, va) (((va) >> PXSHIFT(level)) & 0x1ff)
+/* PTE format/geometry macros come from arch/loongarch.h (PTE_V/W/U
+ * at bits 0/1/2, PA in the high bits; PA2PTE/PTE2PA/PX round-trip) */
 
 /* 512 entries, one page per table */
 uint64 *

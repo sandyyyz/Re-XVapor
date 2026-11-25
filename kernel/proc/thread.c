@@ -3,7 +3,7 @@
 #include "queue.h"
 #include "param.h"
 #include "debug.h"
-#include "riscv.h"
+#include "arch.h"
 #include "memlayout.h"
 #include "sched.h"
 #include "debug.h"

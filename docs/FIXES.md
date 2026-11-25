@@ -1084,3 +1084,40 @@ init: fork + exec + wait demo -> child execs prog2 ("hello from
 exec", exit 7) -> parent wait4 reaps ("reaped pid 2, status 7") ->
 init exits -> idle heartbeat at 10Hz. User-mode timer preemption
 verified (see smoke test above). riscv64 untouched; 204-check green.
+
+# LoongArch port, batch 10-5a (`feat/loongarch`): the arch header layer
+
+First slice of the arch-neutralisation (b10-5): the generic tree no
+longer includes riscv.h / sbi.h.
+
+- Top Makefile CFLAGS_ARCH now defines ARCH_RISCV / ARCH_LOONGARCH;
+  kernel/include/arch.h routes to include/arch/{riscv,loongarch}.h
+  and declares the arch-operations API (arch_shutdown, arch_reboot,
+  arch_hart_status/start, arch_timer_setnext).
+- git mv: include/riscv.h -> include/arch/riscv.h;
+  include/sbi.h -> arch/riscv/sbi.h (SBI is riscv firmware, the
+  generic tree must not see it); arch/loongarch/loongarch.h ->
+  include/arch/loongarch.h (grew the arch-neutral surface: page
+  geometry, PTE format -- the port's own V/W/U bit layout at 0/1/2,
+  not sv39's -- PX/PTE2PA/PA2PTE, MAXVA).
+- init/start.c (M-mode riscv boot) moved to arch/riscv/start.c.
+- Generic call sites: 26 files riscv.h -> arch.h; sbi_shutdown ->
+  arch_shutdown (printf.c, sysother.c); the SRST reboot sbi_call ->
+  arch_reboot; sbi_hart_get_status/start -> arch_hart_status/start
+  (main.c SMP); set_next_trigger() (an sbi.h inline!) ->
+  arch_timer_setnext(). New shims: arch/riscv/fw.c (over SBI) and
+  arch/loongarch/fw.c (halt/idle stubs until the PM controller and
+  SMP mailboxes land).
+- Traps: the moved loongarch.h had NO whole-file include guard
+  (only the __ASSEMBLER__ block), so memlayout.h's new include of
+  it double-defined csr_read/csr_write. Also removed the duplicate
+  PGSIZE/PGROUND*/PTE_* macros from arch/loongarch/{vm.c,
+  memlayout.h} (now inherited from the arch header). Stale .d
+  files referencing include/riscv.h block the build after the move:
+  rm -rf build/kernel once.
+
+NOTE the shared-build-dir rule (see b10-4): switching ARCH still
+requires removing build/kernel first.
+
+Verification: riscv 204-check green; loongarch kernel builds and
+boots the b10-4 fork/exec/wait demo unchanged.

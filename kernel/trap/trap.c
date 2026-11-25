@@ -2,16 +2,15 @@
 #include "types.h"
 #include "param.h"
 #include "memlayout.h"
-#include "riscv.h"
+#include "arch.h"
 #include "spinlock.h"
 #include "proc.h"
 #include "defs.h"
 #include "thread.h"
-#include "riscv.h"
+#include "arch.h"
 #include "vm.h"
 #include "mmap.h"
 #include "signal.h"
-#include "sbi.h"
 
 struct spinlock tickslock, timeout_lock;
 uint ticks = 0;
@@ -458,7 +457,7 @@ devintr()
       // acknowledge the software interrupt by clearing
       // the STIP bit in sip.
       w_sip(r_sip() & ~(1 << 5)); /* was ~1<<5: cleared SSIP too */
-      set_next_trigger();
+      arch_timer_setnext();
 
       return 2;
   } else if(scause == 12 || scause == 13 || scause == 15) {

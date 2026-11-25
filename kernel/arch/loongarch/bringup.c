@@ -4,7 +4,7 @@
  * as the generic layer becomes arch-neutral.
  */
 #include "types.h"
-#include "loongarch.h"
+#include "arch/loongarch.h"
 
 void uart_init(void);
 void uart_puts(const char *);

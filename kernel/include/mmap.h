@@ -2,7 +2,7 @@
 #define __MMAP_H
 
 #include "types.h"
-#include "riscv.h"
+#include "arch.h"
 #include "memlayout.h"
 #include "list.h"
 #include "file.h"

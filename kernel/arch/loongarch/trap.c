@@ -2,7 +2,7 @@
  * itself (loongarch_trap) lives in proc.c with the process layer.
  */
 #include "types.h"
-#include "loongarch.h"
+#include "arch/loongarch.h"
 
 void uart_puts(const char *);
 /* DBG */

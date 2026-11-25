@@ -4,6 +4,9 @@
  * arch/loongarch/include/asm/loongarch.h (the spec's chapter-7 CSR
  * space). Only what the kernel touches is listed.
  */
+#ifndef __ARCH_LOONGARCH_H
+#define __ARCH_LOONGARCH_H
+
 #ifndef __ASSEMBLER__
 #include "types.h"
 
@@ -114,3 +117,33 @@ csr_write(uint64 reg, uint64 v)
 
 #define KERNEL_DMW1_VA  0x9000000000000000ULL
 #define DMW1_KERNEL     (KERNEL_DMW1_VA | DMW_CACHED | DMW_PLV0)
+
+/* ---- page geometry / PTE format: the arch-neutral surface that
+ * include/arch.h promises (same names as arch/riscv.h). The port
+ * mirrors sv39's table geometry: 3-level 9/9/9 tables, 4K pages,
+ * PA in the high bits of the PTE (the 0x9 tag riding along
+ * PA2PTE/PTE2PA round-trips is masked by TLBELO). MAXVA = 39-bit
+ * VA space (9+9+9+12). The flag BIT POSITIONS are this port's own
+ * software format (only vm.c/proc.c consume PTEs): V/W/U at 0/1/2. */
+#define PGSIZE 4096
+#define PGSHIFT 12
+#define PGROUNDUP(sz)   (((sz)+PGSIZE-1) & ~(PGSIZE-1))
+#define PGROUNDDOWN(a)  (((a)) & ~(PGSIZE-1))
+
+#define PTE_V (1L << 0) /* valid */
+#define PTE_W (1L << 1)
+#define PTE_U (1L << 2)
+#define PTE_R (1L << 3) /* read is implied by V; reserved */
+#define PTE_X (1L << 4)
+#define PTE_A (1L << 6)
+#define PTE_D (1L << 7)
+#define PA2PTE(pa) ((((uint64)pa) >> 12) << 10)
+#define PTE2PA(pte) (((pte) >> 10) << 12)
+#define PTE_FLAGS(pte) ((pte) & 0x3FF)
+
+#define PXMASK          0x1FF
+#define PXSHIFT(level)  (PGSHIFT+(9*(level)))
+#define PX(level, va)   ((((uint64)(va)) >> PXSHIFT(level)) & PXMASK)
+
+#define MAXVA (1L << (9 + 9 + 9 + 12 - 1))
+#endif /* __ARCH_LOONGARCH_H */

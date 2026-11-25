@@ -2,7 +2,7 @@
 #include "mmap.h"
 #include "defs.h"
 #include "proc.h" 
-#include "riscv.h"
+#include "arch.h"
 #include "debug.h"
 
 /* ---- shared anonymous mappings (MAP_SHARED|MAP_ANONYMOUS) ----
