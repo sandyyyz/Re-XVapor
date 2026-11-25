@@ -942,3 +942,31 @@ in DIRECT address mode (CRMD=0xa8: DA=1 PG=0, DATF/DATM=01).
 Skeleton boots: banner, CPUID hart id, CSR dump (DMW1 readback
 0x9000000000000019), then idle. riscv64 untouched: 204-check
 regression green after the build split.
+
+# LoongArch port, batch 10-2 (`feat/loongarch`): traps + timer + PG=1
+Exception framework and the mode switch off the boot blob's direct
+address mode.
+
+- vectors.S: two page-aligned entry blobs (ld script ASSERTs one page
+  each, riscv trampoline-style). eentry_vec (CSR EENTRY): full
+  trapframe (gpr[32] + era + prmd + estat) on the kernel stack, C
+  dispatch, ERA/PRMD restored from the frame (the handler may advance
+  ERA past an ecall), ertn. tlbrefill_vec (CSR TLBRENTRY): stub
+  reporting BADV and halting -- the real software refill is b10-4;
+  with DMW1 covering every kernel access a refill means a bug.
+  (Naming: trap.S collided with trap.c for the trap.o pattern rule --
+  renamed vectors.S.)
+- trap.c: ESTAT.IS dispatch (INT11 constant timer -> TICLR clear +
+  tick; IPI unexpected), ESTAT.Ecode dispatch (SYSCALL placeholder
+  advancing ERA until b10-3; anything else dumps era/estat/badv and
+  halts). Timer: TCFG periodic from CPUCFG[4] (QEMU 100 MHz) at 10
+  ticks/s + ECFG.LIE bit 11 -- the constant timer is a local CPU
+  interrupt, no extioi routing needed.
+- The switch: CRMD = DA=0 PG=1 PLV=0 IE=1 DATF/DATM=coherent. DMW1
+  translates every kernel access (QEMU 8.2: DMW works only with PG=1,
+  the b10-1 finding), so the kernel runs in page-table mode with zero
+  expected TLB refills -- verified live.
+- Verified end to end: kernel-mode ecall round-trips through the
+  vector (Ecode 11 dispatched, ERA advanced, one report line); the
+  timer heartbeats 10 ticks/s cleanly for minutes (idle 0 wakes on
+  each tick).

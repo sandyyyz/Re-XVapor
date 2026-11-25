@@ -18,6 +18,14 @@ SECTIONS
   {
     *(.text .text.*)
     . = ALIGN(0x1000);
+    _eentry = .;
+    *(eentry_sec)
+    . = ALIGN(0x1000);
+    ASSERT(. - _eentry == 0x1000, "error: eentry_vec larger than one page");
+    _tlbrentry = .;
+    *(tlbrentry_sec)
+    . = ALIGN(0x1000);
+    ASSERT(. - _tlbrentry == 0x1000, "error: tlbrefill_vec larger than one page");
     PROVIDE(etext = .);
   }
 

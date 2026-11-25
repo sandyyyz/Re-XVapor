@@ -9,6 +9,8 @@
 void uart_init(void);
 void uart_puts(const char *);
 void uartputc_sync(int);
+void trap_init(void);
+void heartbeat(void);
 
 void
 bringup(void)
@@ -52,9 +54,14 @@ bringup(void)
     DUMP_CSR("PGD",   0x1b);
 #undef DUMP_CSR
   }
-  uart_puts("boot blob mode: DA=1 direct address (entry.S);\n"
-            "DMW1 preloaded for the PG=1 switch in b10-2+\n");
+  uart_puts("switching to PG=1 + DMW1 (b10-2): timer + traps live\n");
 
-  for(;;)
-    __asm__ volatile("idle 0");
+  trap_init();
+
+  /* exception-path self test: a kernel-mode ecall must round-trip
+   * through eentry_vec, dispatch on Ecode 11 and advance ERA past the
+   * ecall (trap.c prints one line) */
+  __asm__ volatile("syscall 0");
+
+  heartbeat(); /* never returns: idles, heartbeats on timer ticks */
 }
