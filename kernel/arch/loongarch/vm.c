@@ -1,15 +1,25 @@
-/* LoongArch bring-up memory layer (b10-4): free-list page allocator
- * over RAM bank0 behind the image, and the user page tables.
+/* LoongArch memory layer: free-list page allocator over RAM bank0
+ * behind the image, and the user page tables -- implementing the
+ * arch-neutral interface of include/vm.h (b10-5b).
  *
- * LoongArch TLB refill is software: the walker format is ours, so the
- * tree mirrors the riscv side (sv39-style: three 512-entry levels,
- * 9+9+9+12 = 39-bit user VA) to keep the future generic vm layer
- * symmetric. PTE: V(0), W(1), U(2), PA in [55:10] -- the refill
- * walker copies the PA into TLBELO with V|D|PLV3|MAT=coherent.
+ * LoongArch TLB refill is software: the walker format is ours; the
+ * tree mirrors the riscv geometry (sv39-style: three 512-entry
+ * levels, 9+9+9+12 = 39-bit user VA). PTE flag bits are this
+ * port's own layout (V(0), W(1), U(2) -- see arch/loongarch.h),
+ * PA in [55:10]; the refill walker copies the PA into TLBELO with
+ * V|D|PLV3|MAT=coherent.
+ *
+ * The kernel itself runs in the DMW window: kvminit/kvminithart/
+ * kvmmap are no-ops (there is no kernel page table).
+ *
+ * No invtlb yet: pages are only unmapped at address-space teardown,
+ * and every address space gets a fresh ASID, so stale TLB entries
+ * can never be observed (b10-5c/b10-6 add invtlb for unmap/COW).
  */
 #include "types.h"
 #include "arch/loongarch.h"
 #include "memlayout.h"
+#include "vm.h"
 
 extern char end[];              /* first free byte of the kernel image */
 
@@ -28,6 +38,16 @@ copy64(void *dst, const void *src, uint64 n)
   volatile uint64 *d = dst;
   const uint64 *s = src;
   for(uint64 i = 0; i < n / 8; i++)
+    d[i] = s[i];
+}
+
+/* byte-wise copy for unaligned/odd-length uaccess */
+static void
+copybytes(void *dst, const void *src, uint64 n)
+{
+  volatile char *d = dst;
+  const char *s = src;
+  for(uint64 i = 0; i < n; i++)
     d[i] = s[i];
 }
 
@@ -82,25 +102,28 @@ uvmcreate(void)
   return kalloc();
 }
 
-/* return the leaf page's address (kernel-VA form) for va, or 0 */
-uint64
-walkaddr(uint64 *pt, uint64 va)
+/* kernel-mapping ops: the kernel runs in the DMW window (no kernel
+ * page table), so these are no-ops satisfying the vm.h interface */
+void
+kvminit(void)
 {
-  for(int level = 2; level > 0; level--) {
-    uint64 *pde = &pt[PX(level, va)];
-    if(!(*pde & PTE_V))
-      return 0;
-    pt = (uint64 *)PTE2PA(*pde);
-  }
-  uint64 pte = pt[PX(0, va)];
-  if(!(pte & PTE_V))
-    return 0;
-  return PTE2PA(pte);
 }
 
-/* map one user page (allocates intermediate tables) */
-int
-uvmmap(uint64 *pt, uint64 va, uint64 pa)
+void
+kvminithart(void)
+{
+}
+
+void
+kvmmap(pagetable_t kpgtbl, uint64 va, uint64 pa, uint64 sz, int perm)
+{
+  (void)kpgtbl; (void)va; (void)pa; (void)sz; (void)perm;
+}
+
+/* return the PTE slot for va, allocating intermediate tables when
+ * alloc != 0 (mirrors the riscv walk: same PX/PTE_V/PA2PTE macros) */
+uint64 *
+walk(pagetable_t pt, uint64 va, int alloc)
 {
   for(int level = 2; level > 0; level--) {
     uint64 *pde = &pt[PX(level, va)];
@@ -108,74 +131,242 @@ uvmmap(uint64 *pt, uint64 va, uint64 pa)
       pt = (uint64 *)PTE2PA(*pde);
     } else {
       uint64 *np = kalloc();
-      if(!np)
-        return -1;
+      if(!alloc || !np)
+        return 0;
       *pde = PA2PTE((uint64)np) | PTE_V;
       pt = np;
     }
   }
-  uint64 *pte = &pt[PX(0, va)];
-  if(*pte & PTE_V)
-    return -1;                  /* remap: bring-up bug */
-  *pte = PA2PTE(pa) | PTE_V | PTE_W | PTE_U;
+  return &pt[PX(0, va)];
+}
+
+/* return the leaf page's address (kernel-VA form) for va, or 0 */
+uint64
+walkaddr(pagetable_t pt, uint64 va)
+{
+  uint64 *pte = walk(pt, va, 0);
+  if(!pte || !(*pte & PTE_V) || !(*pte & PTE_U))
+    return 0;
+  return PTE2PA(*pte);
+}
+
+/* map [va, va+size) -> pa.. with perm (the vm.h interface; the old
+ * single-page uvmmap(pt, va, pa) became this) */
+int
+mappages(pagetable_t pt, uint64 va, uint64 size, uint64 pa, int perm)
+{
+  uint64 a = PGROUNDDOWN(va);
+  uint64 last = PGROUNDDOWN(va + size - 1);
+  for(;;) {
+    uint64 *pte = walk(pt, a, 1);
+    if(!pte)
+      return -1;
+    if(*pte & PTE_V)
+      return -1;                /* remap: bring-up bug */
+    *pte = PA2PTE(pa) | perm | PTE_V;
+    if(a == last)
+      break;
+    a += PGSIZE;
+    pa += PGSIZE;
+  }
   return 0;
 }
 
-/* free all user pages and intermediate tables of pt */
+/* remove npages of mappings from va (page-aligned); optionally free
+ * the leaf pages. No invtlb: see the file comment. */
 void
-uvmfree(uint64 *pt)
+uvmunmap(pagetable_t pt, uint64 va, uint64 npages, int do_free)
+{
+  for(uint64 a = va; a < va + npages * PGSIZE; a += PGSIZE) {
+    uint64 *pte = walk(pt, a, 0);
+    if(!pte || !(*pte & PTE_V))
+      continue;                 /* bring-up: skip instead of panic */
+    if(do_free)
+      kfree((void *)PTE2PA(*pte));
+    *pte = 0;
+  }
+}
+
+/* load the first user image at va 0 (one page per PGSIZE chunk) */
+void
+uvmfirst(pagetable_t pt, uchar *src, uint sz)
+{
+  for(uint64 i = 0; i < sz; i += PGSIZE) {
+    char *mem = kalloc();
+    if(!mem)
+      return;                   /* bring-up: caller checks nothing */
+    fill64(mem, 0, PGSIZE);
+    if(mappages(pt, i, PGSIZE, (uint64)mem, PTE_W | PTE_U) < 0) {
+      kfree(mem);
+      return;
+    }
+    uint64 n = PGSIZE < sz - i ? PGSIZE : sz - i;
+    copy64(mem, src + i, n);
+  }
+}
+
+/* grow the address space from oldsz to newsz */
+uint64
+uvmalloc(pagetable_t pt, uint64 oldsz, uint64 newsz, int xperm)
+{
+  if(newsz < oldsz)
+    return oldsz;
+  uint64 a = PGROUNDUP(oldsz);
+  for(; a < newsz; a += PGSIZE) {
+    char *mem = kalloc();
+    if(!mem)
+      return 0;
+    fill64(mem, 0, PGSIZE);
+    if(mappages(pt, a, PGSIZE, (uint64)mem, PTE_W | PTE_U | xperm) < 0) {
+      kfree(mem);
+      return 0;
+    }
+  }
+  return newsz;
+}
+
+/* shrink the address space from oldsz to newsz */
+uint64
+uvmdealloc(pagetable_t pt, uint64 oldsz, uint64 newsz)
+{
+  if(newsz >= oldsz)
+    return oldsz;
+  if(PGROUNDUP(newsz) < PGROUNDUP(oldsz))
+    uvmunmap(pt, PGROUNDUP(newsz),
+             (PGROUNDUP(oldsz) - PGROUNDUP(newsz)) / PGSIZE, 1);
+  return newsz;
+}
+
+/* free the page-table pages of pt (leaves must already be gone).
+ * Level-counted instead of flag-based like riscv's freewalk: a
+ * read-only user leaf here is V|U which carries none of R|W|X. */
+static void
+freetables(pagetable_t pt, int level)
 {
   for(int i = 0; i < 512; i++) {
     uint64 pde = pt[i];
     if(pde & PTE_V) {
-      uint64 *l1 = (uint64 *)PTE2PA(pde);
-      for(int j = 0; j < 512; j++) {
-        uint64 pme = l1[j];
-        if(!(pme & PTE_V))
-          continue;
-        uint64 *l0 = (uint64 *)PTE2PA(pme);
-        for(int k = 0; k < 512; k++)   /* leaf user pages */
-          if(l0[k] & PTE_V)
-            kfree((void *)PTE2PA(l0[k]));
-        kfree(l0);                     /* then the L0 table itself */
-      }
-      kfree(l1);
+      uint64 *child = (uint64 *)PTE2PA(pde);
+      if(level > 0)
+        freetables(child, level - 1);
     }
   }
   kfree(pt);
 }
 
-/* deep-copy address space `old` into a fresh pagetable (eager, no COW) */
-uint64 *
-uvmcopy(uint64 *old)
+/* tear down the address space: leaves then tables */
+void
+uvmfree(pagetable_t pt, uint64 sz)
 {
-  uint64 *pt = uvmcreate();
-  if(!pt)
-    return 0;
-  for(int i = 0; i < 512; i++) {
-    uint64 pde = old[i];
-    if(!(pde & PTE_V))
-      continue;
-    uint64 *l1 = (uint64 *)PTE2PA(pde);
-    for(int j = 0; j < 512; j++) {
-      uint64 pme = l1[j];
-      if(!(pme & PTE_V))
-        continue;
-      uint64 *l0 = (uint64 *)PTE2PA(pme);
-      for(int k = 0; k < 512; k++) {
-        uint64 pte = l0[k];
-        if(!(pte & PTE_V))
-          continue;
-        uint64 va = ((uint64)i << 30) | ((uint64)j << 21) | ((uint64)k << 12);
-        void *np = kalloc();
-        if(!np || uvmmap(pt, va, (uint64)np) < 0) {
-          kfree(np);
-          uvmfree(pt);
-          return 0;
-        }
-        copy64(np, (void *)PTE2PA(pte), PGSIZE);
-      }
+  if(sz > 0)
+    uvmunmap(pt, 0, PGROUNDUP(sz) / PGSIZE, 1);
+  freetables(pt, 2);
+}
+
+/* eager copy of [0, sz) from old into (pre-created) new */
+int
+uvmcopy(pagetable_t old, pagetable_t new, uint64 sz)
+{
+  uint64 i;
+  for(i = 0; i < sz; i += PGSIZE) {
+    uint64 *pte = walk(old, i, 0);
+    if(!pte || !(*pte & PTE_V))
+      return -1;
+    void *mem = kalloc();
+    if(!mem)
+      goto err;
+    if(mappages(new, i, PGSIZE, (uint64)mem, PTE_FLAGS(*pte)) < 0) {
+      kfree(mem);
+      goto err;
     }
+    copy64(mem, (void *)PTE2PA(*pte), PGSIZE);
   }
-  return pt;
+  return 0;
+err:
+  uvmunmap(new, 0, i / PGSIZE, 1);
+  return -1;
+}
+
+/* clear the user bit (guard pages) */
+void
+uvmclear(pagetable_t pt, uint64 va)
+{
+  uint64 *pte = walk(pt, va, 0);
+  if(pte)
+    *pte &= ~((uint64)PTE_U);
+}
+
+/* ---- copy in/out over walkaddr (no lazy-fault materialisation:
+ * the bring-up maps everything eagerly; the generic mmap layer
+ * brings resolve_user_fault when it links in) ---- */
+
+int
+copyout(pagetable_t pt, uint64 dstva, char *src, uint64 len)
+{
+  uint64 n, va0, pa0;
+  while(len > 0) {
+    va0 = PGROUNDDOWN(dstva);
+    pa0 = walkaddr(pt, va0);
+    if(pa0 == 0)
+      return -1;
+    n = PGSIZE - (dstva - va0);
+    if(n > len)
+      n = len;
+    copybytes((void *)(pa0 + (dstva - va0)), src, n);
+    len -= n;
+    src += n;
+    dstva = va0 + PGSIZE;
+  }
+  return 0;
+}
+
+int
+copyin(pagetable_t pt, char *dst, uint64 srcva, uint64 len)
+{
+  uint64 n, va0, pa0;
+  while(len > 0) {
+    va0 = PGROUNDDOWN(srcva);
+    pa0 = walkaddr(pt, va0);
+    if(pa0 == 0)
+      return -1;
+    n = PGSIZE - (srcva - va0);
+    if(n > len)
+      n = len;
+    copybytes(dst, (void *)(pa0 + (srcva - va0)), n);
+    len -= n;
+    dst += n;
+    srcva = va0 + PGSIZE;
+  }
+  return 0;
+}
+
+int
+copyinstr(pagetable_t pt, char *dst, uint64 srcva, uint64 max)
+{
+  uint64 n, va0, pa0;
+  int got_null = 0;
+  while(got_null == 0 && max > 0) {
+    va0 = PGROUNDDOWN(srcva);
+    pa0 = walkaddr(pt, va0);
+    if(pa0 == 0)
+      return -1;
+    n = PGSIZE - (srcva - va0);
+    if(n > max)
+      n = max;
+    char *p = (char *)(pa0 + (srcva - va0));
+    while(n > 0) {
+      if(*p == '\0') {
+        *dst = '\0';
+        got_null = 1;
+        break;
+      }
+      *dst = *p;
+      n--;
+      max--;
+      p++;
+      dst++;
+    }
+    srcva = va0 + PGSIZE;
+  }
+  return got_null ? 0 : -1;
 }

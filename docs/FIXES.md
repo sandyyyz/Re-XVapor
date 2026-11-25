@@ -1121,3 +1121,43 @@ requires removing build/kernel first.
 
 Verification: riscv 204-check green; loongarch kernel builds and
 boots the b10-4 fork/exec/wait demo unchanged.
+
+# LoongArch port, batch 10-5b (`feat/loongarch`): the vm layer
+
+Second slice of the arch-neutralisation: the sv39 implementation
+moved out of the generic tree; both arches now implement the same
+include/vm.h interface.
+
+- git mv kernel/mm/vm.c -> kernel/arch/riscv/vm.c, unchanged (it is
+  the riscv implementation: kernel page table + sv39 walk + the
+  copyin/copyout/copyinstr with lazy-fault materialisation).
+- include/vm.h grew the interface CONTRACTS (it already had the
+  decls): PTE flag bit positions are per arch; walkaddr returns a
+  KERNEL-dereferenceable address (identity PA on riscv, DMW-tagged
+  VA on loongarch) so copyin/out work unchanged on both; kvm* are
+  the kernel-mapping ops (real on riscv, no-ops on loongarch's DMW
+  window); the thread helpers stay riscv-side until the loongarch
+  threads batch.
+- arch/loongarch/vm.c rewritten to the same names: walk, mappages
+  (replacing the 3-arg uvmmap), uvmunmap, uvmfirst, uvmalloc,
+  uvmdealloc, uvmfree(pt, sz) (was uvmfree(pt)), uvmcopy(old,new,sz)
+  (was uvmcopy(old) returning a table), uvmclear, copyin/out/instr
+  (byte-wise copybytes; NO lazy-fault materialisation yet -- the
+  port maps eagerly until the generic mmap layer links in).
+  - freetables is level-counted, NOT flag-based like riscv's
+    freewalk: a read-only loongarch leaf is V|U and carries none of
+    R|W|X, so the riscv non-leaf test would misclassify it.
+  - walkaddr now also checks PTE_U (riscv parity).
+- proc.c call sites updated (mappages with explicit PTE_W|PTE_U,
+  teardown as uvmfree(pt, 2*PGSIZE), fork via uvmcreate +
+  uvmcopy(old,new,2*PGSIZE)).
+- Still NO invtlb on loongarch: pages are only unmapped at address
+  space teardown and every space gets a fresh ASID, so stale entries
+  are unreachable. invtlb lands with the unmap/COW batch.
+- mm/ keeps kalloc.c + mmap.c. kalloc.c still reads PHYSTOP/end
+  from include/memlayout.h -- the riscv memory layout leaked into
+  the generic allocator; that is b10-5c's problem.
+
+Verification: riscv 204-check green; loongarch builds and runs the
+fork/exec/wait demo through the new interface (kernel grew to
+~111K with the full vm surface compiled in).

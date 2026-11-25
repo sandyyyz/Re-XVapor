@@ -3,6 +3,23 @@
 
 #include "types.h"
 
+/* vm.h: the arch-neutral memory-management interface, implemented
+ * per arch (arch/riscv/vm.c, arch/loongarch/vm.c).
+ *
+ * CONTRACTS
+ *  - pagetable_t/pte_t and the PTE_* flag bits come from
+ *    arch/<arch>.h (flag BIT POSITIONS are per arch!).
+ *  - walkaddr returns the leaf page's address in KERNEL-
+ *    dereferenceable form (identity-mapped PA on riscv; DMW-tagged
+ *    VA on loongarch), so copyin/copyout can memmove through it.
+ *  - kvminit/kvminithart/kvmmap manage the KERNEL mapping: a real
+ *    kernel page table on riscv; loongarch runs the kernel in the
+ *    DMW window, so they are no-ops there.
+ *  - The thread helpers (uvm_thread_trapframe, map_ustack) assume
+ *    the per-thread stack/trapframe layout of the riscv memlayout;
+ *    loongarch grows them with its SMP/threads batch.
+ */
+
 // vm.c
 void            kvminit(void);
 void            kvminithart(void);

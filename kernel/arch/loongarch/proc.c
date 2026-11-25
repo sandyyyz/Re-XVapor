@@ -14,15 +14,11 @@
 void uart_puts(const char *);
 void uartputc_sync(int);
 
-/* vm.c */
+/* vm.c: the arch-neutral interface (vm.h) + the port allocator */
+#include "vm.h"
 void kinit(void);
 void *kalloc(void);
 void kfree(void *);
-uint64 *uvmcreate(void);
-uint64 walkaddr(uint64 *pt, uint64 va);   /* returns PA or 0 */
-int uvmmap(uint64 *pt, uint64 va, uint64 pa);
-void uvmfree(uint64 *pt);
-uint64 *uvmcopy(uint64 *old);
 
 /* vectors.S blobs */
 extern char initcode_bin[], initcode_len[];
@@ -134,8 +130,8 @@ user_proc_init(void)
 
   char *code = kalloc();
   char *ustack = kalloc();
-  uvmmap(p->pagetable, 0, (uint64)code);
-  uvmmap(p->pagetable, 0x1000, (uint64)ustack);
+  mappages(p->pagetable, 0, PGSIZE, (uint64)code, PTE_W | PTE_U);
+  mappages(p->pagetable, 0x1000, PGSIZE, (uint64)ustack, PTE_W | PTE_U);
 
   uint64 len = (uint64)(initcode_len - initcode_bin);
   { const char *src = initcode_bin; volatile char *dst = code;
@@ -195,7 +191,7 @@ static void
 free_user(struct lproc *p)
 {
   if(p->pagetable)
-    uvmfree(p->pagetable);
+    uvmfree(p->pagetable, 2 * PGSIZE);   /* code page + stack page */
   if(p->kstack)
     kfree((void *)p->kstack);
   p->pagetable = 0;
@@ -241,7 +237,7 @@ do_execve(struct lproc *p, const char *path)
   uint64 *pt = uvmcreate();
   char *code = kalloc(), *ustack = kalloc();
   if(!pt || !code || !ustack) {
-    if(pt) uvmfree(pt);
+    if(pt) uvmfree(pt, 0);
     if(code) kfree(code);
     if(ustack) kfree(ustack);
     return -1;
@@ -251,8 +247,8 @@ do_execve(struct lproc *p, const char *path)
   csr_write(LOONGARCH_CSR_ASID, p->asid);   /* and switch the CPU to it now,
    * or refills still fill under the old ASID and the stale old-space
    * VA-0 entry answers the first fetch of the new image */
-  uvmmap(pt, 0, (uint64)code);
-  uvmmap(pt, 0x1000, (uint64)ustack);
+  mappages(pt, 0, PGSIZE, (uint64)code, PTE_W | PTE_U);
+  mappages(pt, 0x1000, PGSIZE, (uint64)ustack, PTE_W | PTE_U);
 
   uint64 len = (uint64)(up->binend - up->bin);
   { const char *src = up->bin; volatile char *dst = code;
@@ -261,7 +257,7 @@ do_execve(struct lproc *p, const char *path)
       *dst++ = *src++; }
 
   if(old)
-    uvmfree(old);
+    uvmfree(old, 2 * PGSIZE);
 
   struct trapframe *tf = p->tf;
   for(int i = 0; i < 32; i++)
@@ -284,7 +280,12 @@ sys_fork(struct trapframe *tf)
   }
   np->kstack = (uint64)kalloc();
   np->tf = (struct trapframe *)(np->kstack + PGSIZE - 288);
-  np->pagetable = uvmcopy(curproc->pagetable);
+  np->pagetable = uvmcreate();
+  if(np->kstack && np->pagetable &&
+     uvmcopy(curproc->pagetable, np->pagetable, 2 * PGSIZE) < 0) {
+    uvmfree(np->pagetable, 0); /* uvmcopy unmapped its partial leaves */
+    np->pagetable = 0;
+  }
   if(!np->kstack || !np->pagetable) {
     free_user(np);
     np->state = UNUSED;
