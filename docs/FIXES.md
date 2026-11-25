@@ -1161,3 +1161,44 @@ include/vm.h interface.
 Verification: riscv 204-check green; loongarch builds and runs the
 fork/exec/wait demo through the new interface (kernel grew to
 ~111K with the full vm surface compiled in).
+
+# LoongArch port, batch 10-5c (`feat/loongarch`): trap layer + arch runtime API
+
+Third slice of the arch-neutralisation.
+
+- git mv kernel/trap/trap.c -> arch/riscv/trap.c (whole file:
+  usertrap/kerneltrap/devintr/usertrapret are sv39/PLIC-specific);
+  the generic kernel/ tree has no trap/ dir left. loongarch's trap
+  dispatch (loongarch_trap) still lives in the port proc.c until
+  b10-6 folds the port into arch/loongarch/trap.c.
+- arch API on both arches (include/arch.h contract):
+  - intr_on/off/get -- already on riscv; loongarch got them as
+    CRMD.IE (bit 2) inlines. (Delivery still also needs
+    ESTAT.IS & ECFG.LIE, which trap_init arms.)
+  - arch_cpu_id() -- tp/hartid on riscv, CSR CPUID (0x20) on
+    loongarch; proc.c's cpuid() uses it.
+  - arch_clock() + ARCH_CLOCK_FREQ -- time CSR on riscv (12.5MHz
+    CLINT, preserving the value the existing time math assumed;
+    QEMU's actual timebase may be 10MHz -- a pre-existing 25% wall
+    clock skew worth re-checking someday), rdtime.d on loongarch
+    (100MHz constant timer, smoke-verified ADVANCING at boot).
+    timer.h FREQUENCY now derives from ARCH_CLOCK_FREQ instead of
+    hard-coding the CLINT.
+  - PHYSTOP moved out of include/memlayout.h (riscv) and
+    arch/loongarch/memlayout.h into the arch headers: mm/kalloc.c
+    no longer includes any platform memlayout.
+- Generic call-site cleanup: sysother.c r_time()/rdtime() ->
+  arch_clock(); its memlayout.h include only fed commented-out
+  code; proc.c r_tp() -> arch_cpu_id().
+- Ordering trap: the new arch/loongarch.h inlines reference CSR
+  numbers defined LATER in that file -- they live at the bottom now
+  (csr_read/csr_write stay on top).
+- STILL riscv-bound in the generic tree (b10-5d/b10-6): proc.c/
+  thread.c's KSTACK/TRAMPOLINE/THREAD_TRAPFRAME model (kernel
+  stacks mapped into each user page table), main.c's plicinit/
+  plicinithart, virtio_disk.c's riscv MMIO addresses, and
+  include/memlayout.h itself (platform map).
+
+Verification: riscv 204-check green; loongarch builds, boots, and
+runs the fork/exec/wait demo (kernel ~111K, +rdtime.d smoke
+removed after it passed).

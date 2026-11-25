@@ -9,7 +9,6 @@
 #include "sysinfo.h"
 #include "ext4fs.h"
 #include "signal.h"
-#include "memlayout.h"
 #include "file.h"
 #include "poll.h"
 #include "trap.h"
@@ -121,7 +120,7 @@ sys_gettimeofday(void)
 {
     uint64 addr;
     argaddr(0, &addr);
-    uint64 t = r_time();
+    uint64 t = arch_clock();
     struct timeval ts;
     ts.tv_sec = t / CLK_FREQ;
     ts.tv_usec = (t % CLK_FREQ) * 1000000 / CLK_FREQ;
@@ -376,7 +375,7 @@ uint64 sys_clock_gettime() {
     argaddr(1, &tp);
 
     volatile struct timespec ts;
-    ts = TIME2TIMESPEC(rdtime());
+    ts = TIME2TIMESPEC(arch_clock());
     if(copyout(myproc()->mm.pagetable, tp, (char *)&ts, sizeof(ts)) < 0)
         return -1;
     return 0;
@@ -448,7 +447,7 @@ uint64 sys_sysinfo(void) {
     argaddr(0, &addr);
 
     struct sysinfo info;
-    info.uptime = TIME2SEC(rdtime());
+    info.uptime = TIME2SEC(arch_clock());
     info.totalram = totalram_bytes();
     info.freeram = freemem_bytes();
     info.sharedram = 0; // not supported

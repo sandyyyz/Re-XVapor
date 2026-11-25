@@ -23,6 +23,7 @@ csr_write(uint64 reg, uint64 v)
 {
   __asm__ volatile("csrwr %0, %1" : : "r"(v), "i"(reg) : "memory");
 }
+
 #endif
 
 #define LOONGARCH_CSR_CRMD        0x0   /* current mode info */
@@ -146,4 +147,52 @@ csr_write(uint64 reg, uint64 v)
 #define PX(level, va)   ((((uint64)(va)) >> PXSHIFT(level)) & PXMASK)
 
 #define MAXVA (1L << (9 + 9 + 9 + 12 - 1))
+
+/* physical memory the kernel uses: RAM bank0 end (QEMU virt 1G
+ * splits 256M@0 + 768M@0x90000000; the port runs in bank0 behind
+ * the image). Formerly in arch/loongarch/memlayout.h. */
+#define PHYSTOP 0x10000000ULL
+
+#ifndef __ASSEMBLER__
+/* arch.h API additions that need the CSR numbers above */
+
+/* CRMD.IE is bit 2. Note interrupt DELIVERY also needs
+ * ESTAT.IS & ECFG.LIE (trap_init arms the timer line). */
+static inline void
+intr_on(void)
+{
+  csr_write(LOONGARCH_CSR_CRMD, csr_read(LOONGARCH_CSR_CRMD) | (1u << 2));
+}
+
+static inline void
+intr_off(void)
+{
+  csr_write(LOONGARCH_CSR_CRMD, csr_read(LOONGARCH_CSR_CRMD) & ~(uint64)(1u << 2));
+}
+
+static inline int
+intr_get(void)
+{
+  return (int)((csr_read(LOONGARCH_CSR_CRMD) >> 2) & 1);
+}
+
+/* this CPU's id (CSR CPUID, 0x20) */
+static inline int
+arch_cpu_id(void)
+{
+  return (int)csr_read(LOONGARCH_CSR_CPUID);
+}
+
+/* the constant timer counter (rdtime.d reads it into rd and the
+ * hart id into rj -- discard via $zero). 100MHz per CPUCFG[4]
+ * (trap_init); MUST stay in sync with timer.h math. */
+#define ARCH_CLOCK_FREQ 100000000L
+static inline uint64
+arch_clock(void)
+{
+  uint64 v;
+  __asm__ volatile("rdtime.d %0, $zero" : "=r"(v));
+  return v;
+}
+#endif /* !__ASSEMBLER__ */
 #endif /* __ARCH_LOONGARCH_H */

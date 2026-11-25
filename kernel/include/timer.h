@@ -2,11 +2,13 @@
 #define __TIMER_H
 
 #include "types.h"
+#include "arch.h"          /* ARCH_CLOCK_FREQ: the arch tick rate */
 
 #define QEMU 1
 
-/* qemu's CLINT timebase frequency */
-#define FREQUENCY 12500000L
+/* the tick rate of arch_clock() (riscv: CLINT timebase; loongarch:
+ * the constant timer, CPUCFG[4]) */
+#define FREQUENCY ARCH_CLOCK_FREQ
 
 #define CLK_FREQ FREQUENCY
 #define TICKS_PER_SECOND 10  

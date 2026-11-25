@@ -323,9 +323,32 @@ r_ra()
 static inline void
 sfence_vma()
 {
-  // the zero, zero means flush all TLB entries.
-  asm volatile("sfence.vma zero, zero");
+    // the zero, zero means flush all TLB entries.
+    asm volatile("sfence.vma zero, zero");
 }
+
+// arch.h API: this CPU's id (tp holds the hartid, set per-hart by
+// the M-mode boot in start.c)
+static inline int
+arch_cpu_id()
+{
+    return (int)r_tp();
+}
+
+// arch.h API: the raw tick counter for wall-clock math. QEMU's CLINT
+// timebase is 12.5MHz -- FREQUENCY in timer.h derives from this and
+// MUST stay in sync with the value the existing time math assumes.
+#define ARCH_CLOCK_FREQ 12500000L
+static inline uint64
+arch_clock()
+{
+    return r_time();
+}
+
+// physical memory the kernel uses (grew out of include/memlayout.h;
+// keep in sync with the platform map there)
+#define KERNBASE_RV 0x80200000L
+#define PHYSTOP (KERNBASE_RV + 512 * 1024 * 1024)
 
 static inline uint64
 r_sscratch() {

@@ -8,6 +8,7 @@
 
 void uart_init(void);
 void uart_puts(const char *);
+
 void uartputc_sync(int);
 void trap_init(void);
 void scheduler(void);

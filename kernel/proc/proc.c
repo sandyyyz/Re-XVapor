@@ -314,7 +314,7 @@ void thread_mapstacks(pagetable_t kpgtbl)
 int
 cpuid()
 {
-  int id = r_tp();
+  int id = arch_cpu_id();
   return id;
 }
 

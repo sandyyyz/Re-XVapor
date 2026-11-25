@@ -30,9 +30,8 @@
 #define UART0_PA         0x1fe001e0ULL
 #define UART0_IRQ        2                     /* extioi line, b10-2 */
 
-/* page geometry (PGSIZE/PGROUNDUP/PGROUNDDOWN) lives in
+/* page geometry (PGSIZE/PGROUNDUP/PGROUNDDOWN) and PHYSTOP live in
  * arch/loongarch.h -- the arch-neutral surface */
-#define PHYSTOP         0x10000000ULL /* RAM bank0 end (QEMU virt) */
 #define PGMASK           (PGSIZE - 1)
 
 #define KERNEL_VA(pa)    (KERNEL_DMW1_VA | (uint64)(pa))

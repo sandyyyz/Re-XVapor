@@ -7,7 +7,10 @@
  *   - page geometry + PTE format macros (PGSIZE, PTE_*, PX, MAXVA)
  *   - CSR/register accessors (r_/w_ on riscv, csr_read/csr_write
  *     on loongarch)
- *   - intr_on/intr_off/intr_get
+ *   - intr_on/intr_off/intr_get, arch_cpu_id(), arch_clock() and
+ *     ARCH_CLOCK_FREQ (the raw tick counter + its rate)
+ *   - PHYSTOP: the physical memory bound the generic allocator
+ *     (mm/kalloc.c) manages up to
  *
  * plus the arch-operations API below (implemented per arch):
  * firmware calls (shutdown/reboot) and SMP bringup. The generic

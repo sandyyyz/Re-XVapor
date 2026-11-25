@@ -18,7 +18,9 @@
 // the kernel uses physical memory thus:
 // 80000000 -- entry.S, then kernel text and data
 // end -- start of kernel page allocation area
-// PHYSTOP -- end RAM used by the kernel
+// PHYSTOP (physical memory bound) moved to arch/riscv.h with the
+// b10-5c arch layer; KERNBASE below is the riscv platform layout
+// and stays for the riscv device/boot code.
 
 // shutdown ??
 #define FINISHER_BASE 0x100000L
@@ -45,7 +47,6 @@
 // for opensbi
 
 #define KERNBASE 0x80200000L
-#define PHYSTOP (KERNBASE + 512 * 1024 * 1024)
 
 // map the trampoline page to the highest address,
 // in both user and kernel space.
