@@ -1284,3 +1284,92 @@ Verification: riscv 204-check green (the whole FP-context/
 trampoline/fork/exec/signals stack rides on these structs);
 loongarch builds with the shared structs and runs the
 fork/exec/wait demo unchanged.
+
+# LoongArch port, batch 10-6b (`feat/loongarch`): the generic tree links
+
+The loongarch port tree now builds the FULL generic kernel (the
+same fs/ipc/mm/proc/syscall/init/lib tree riscv builds) plus its
+arch/loongarch layer. The port's bringup.c/proc.c/prog2.S scaffolds
+are gone; entry.S branches into the generic main(). What it took:
+
+- kernel/time.c (new): ticks/tickslock/clockintr/get_ticksnow +
+  timeinit() moved out of the riscv trap.c (both arches share the
+  tick/timeout/itimer core); main.c calls timeinit() and (from the
+  old riscv trapinit) ppollinit(). The riscv trap.c shrank to the
+  pure trap surface.
+- console: kernel/lib/console.c is now generic (git-mv from arch/
+  riscv); uartinit/uartputc/uartputc_sync are link-time arch
+  surface. loongarch's uart grew uartputc (= the sync path) and
+  renamed uart_init to uartinit.
+- initcode: embedded by arch .S instead of a generated C header
+  (kernel/arch/riscv/initcode.S .incbins the user blob; the
+  loongarch initcode.S exports initcode/initcode_len the same
+  way). include/initcode.h (a gitignored build artifact) is gone;
+  userinit in proc.c uses plain externs. The loongarch initcode
+  itself now walks the REAL syscall ABI (dev/dup/write/getpid/
+  clone/kill/wait4/exit) with the child's execve expected to fail
+  (no fs yet) -- the generic syscall layer runs to spec on
+  loongarch.
+- the port vm.c allocator is deleted (mm/kalloc.c owns PHYSTOP
+  memory; PHYSTOP is the DMW-tagged 0x9000000000000000|0x10000000
+  so freerange comparisons line up with end). tlb_fill/
+  refill_stack moved into the port vm.c (resolving user VAs
+  through myproc()->mm.pagetable); kernel.ld exports
+  __bss_start/__bss_end; entry.S runs `bl main` on a 4-page boot
+  stack; swtch.S carries an fpu_save stub (no user FP context
+  yet).
+
+Three bugs surfaced once the generic tree actually booted:
+
+1. THE VIRTIO PROBE ADEMs ON LOONGARCH. QEMU 8.2's loongarch
+   virt REJECTS reads some MMIO regions dislike (an empty
+   platform-bus slot at 0x16000000 rejects everything; the pch_pic
+   wants 4-byte+ reads) and turns the rejection into an ADEM
+   exception with BADV=0 -- `-d guest_errors` prints "Invalid
+   read ... region '(null)', reason: rejected". riscv instead
+   returns 0 for unassigned reads. So probing for a disk is an
+   arch decision now: arch_virtio_disk_expected() (arch.h
+   contract; riscv yes, loongarch not until the block-device
+   batch wires virtio-mmio + extioi) gates the probe in
+   virtio_disk_init.
+2. THE TRAP DISPATCH ORDER. ESTAT.IS (pending interrupts) can sit
+   set ALONGSIDE an exception ECODE -- dispatching on
+   `estat & ESTAT_IS_TIMER` first sends every exception with a
+   pending timer into the timer branch (era never advances:
+   infinite loop). loongarch_trap now dispatches ecode==0
+   (interrupt) FIRST, exceptions by ecode after.
+3. myproc() AT TRAP ENTRY IS A NULL DEREF. A trap in scheduler/
+   main context (c->thread == NULL) dereferenced 0x30 and PIL-
+   stormed into a tlb_fill loop. p/t are now computed lazily
+   (mythread() is NULL-safe; myproc() only when from_user or a
+   thread really runs).
+
+And two classic bringup bugs found by the boot itself:
+
+- the first user PC was a pushed sp value: arch_thread_ctx_setup
+  set context.sp to the kstack TOP, so thread_forkret's C prologue
+  ran right over the frozen trapframe (tf->era@kstack+PGSIZE-32
+  lives INSIDE that first frame). sp starts below the frame now
+  (kstack + PGSIZE - 288).
+- do_clone's trapframe copy came out as LSX xvld (gcc vectorized
+  the 288-byte struct copy) and trapped ASXD -- the kernel runs
+  with EUEN.SXE/ASXE off and saves no user vector state. CFLAGS
+  _ARCH (loongarch) carries -mno-lsx -mno-lasx (lp64s would also
+  work but the sysroot has no lp64s stubs; verified struct copies
+  stay on plain ld.d/st.d).
+
+Plus a latent riscv bug the restored probe exposed: the virtio
+probe demanded MMIO version 2 while the driver body speaks the
+LEGACY register layout (QueueNum@0x30, QueuePFN@0x40) -- and QEMU
+exposes version 1 (monitor: xp/4wx 0x10001000 -> magic "virt",
+version 0x1, id 2, vendor 0x554d4551). The probe checks version 1
+now (a v2 device must be REJECTED, not driven with legacy
+offsets); the old probe had been deleted for exactly this failure
+and the no-disk boot never noticed.
+
+Verification: riscv 204-check green (the fs/initcode/console/time
+moves ride on every one of them); loongarch boots the generic
+kernel, initcode forks/waits/reaps through the real syscall ABI
+(disk-less: virtio gated off, ext4 mount fails cleanly, initcode
+reports and exits, panic: init exiting -- the expected end state
+for a disk-less boot).

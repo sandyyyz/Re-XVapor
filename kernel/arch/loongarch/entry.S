@@ -25,13 +25,14 @@ _entry:
     li.d    $t0, 0x9000000000000011     # DMW1: window | cached | PLV0
     csrwr   $t0, 0x181                  # LOONGARCH_CSR_DMWIN1
 
-
-    # per-hart stack; bring-up runs one hart (SMP lands in b10-2+)
+    # per-hart boot stack: the generic scheduler + kernel traps run
+    # on it (SMP lands later); 4 pages for kernel-path depth
     la.local $sp, stack0
-    li.d    $t0, 4096          # addi.d imm is si12: 4096 overflows
+    li.d    $t0, 4096 * 4      # addi.d imm is si12: 4096 overflows
     add.d   $sp, $sp, $t0
 
-    bl      bringup
+    bl      main               # generic init (init/main.c): the
+                               # port's bringup() retired in b10-6
 
 spin:
     idle   0
@@ -41,4 +42,4 @@ spin:
 .section .bss
 .align 12
 stack0:
-    .space 4096 * 2
+    .space 4096 * 4

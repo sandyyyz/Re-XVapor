@@ -30,3 +30,14 @@ swtch:                          # a0 = &old->ctx, a1 = &new->ctx
         ld.d    $s7, $a1, 80
         ld.d    $s8, $a1, 88
         jirl    $zero, $ra, 0
+
+# void fpu_save(struct context *ctx): the generic fork path calls
+# this to snapshot the caller's live user FP state into the child's
+# context (riscv's swtch.S spills the f[] array). Loongarch user
+# code does not use FP yet (the FP-context batch adds EUEN-managed
+# lazy save with f[] in struct context): a no-op stub keeps the
+# link contract -- the kernel itself never emits FP instructions
+# (lp64d codegen has stayed integer-only, verified since b10-1).
+.globl fpu_save
+fpu_save:
+        jirl    $zero, $ra, 0

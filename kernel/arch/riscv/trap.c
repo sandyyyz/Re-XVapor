@@ -10,18 +10,11 @@
 #include "arch.h"
 #include "vm.h"
 #include "mmap.h"
+#include "trap.h"
 #include "signal.h"
 
-struct spinlock tickslock, timeout_lock;
-uint ticks = 0;
+/* ticks/tickslock/clockintr moved to kernel/time.c (b10-6) */
 extern volatile int boot_hart;
-uint get_ticksnow(void) {
-  uint t;
-  acquire(&tickslock);
-  t = ticks;
-  release(&tickslock);
-  return t;
-}
 
 extern char trampoline[], uservec[], userret[];
 extern char debug_uservec[];
@@ -33,10 +26,9 @@ extern int devintr();
 void
 trapinit(void)
 {
-  initlock(&tickslock, "time");
-  initlock(&timeout_lock, "timeout");
-  ppollinit();
-
+  /* ticks/timeout locks live in time.c (timeinit, called from main);
+   * ppollinit moved to main with them -- trapinit is now a no-op,
+   * kept for the arch contract */
 }
 
 // set up to take exceptions and traps while in the kernel.
@@ -381,34 +373,6 @@ kerneltrap()
   // so restore trap registers for use by kernelvec.S's sepc instruction.
   w_sepc(sepc);
   w_sstatus(sstatus);
-}
-
-void
-clockintr()
-{
-  uint now;
-
-  acquire(&tickslock);
-  ticks++;
-  now = ticks;
-  thread_wakeup_chan(&ticks);
-  // if(ticks % TICKS_PER_SECOND == 0) {
-  //   Warn("ticks %d", ticks);
-  // }
-  release(&tickslock);
-
-  /*
-    I think here is a potential lost wakeup if we don't use a condition lock to constrain the
-    futex sleep in futex_wait. if we wakeup timeout here before a potential futex_wait,
-    which haven't changed the thread state, we will lost the timeout wakeup.
-  */
-  acquire(&timeout_lock);
-  // wakeup all threads that are sleeping on timeout
-  thread_wakeup_timeout(ticks);
-  release(&timeout_lock);
-
-  /* ITIMER_REAL expiry: SIGALRM to the armed processes (proc.c). */
-  itimer_tick(now);
 }
 
 // check if it's an external interrupt or software interrupt,

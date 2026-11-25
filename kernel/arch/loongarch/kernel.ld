@@ -48,8 +48,10 @@ SECTIONS
     . = ALIGN(16);
     *(.sdata .sdata.*)
     . = ALIGN(16);
+    __bss_start = .;
     *(.sbss .sbss.*)
     *(.bss .bss.*)
+    __bss_end = .;
     /* absorb the linker-created .got before `end`: left orphaned it
      * lands exactly AT end, and the bump allocator's first page-zero
      * pass wipes it -- every GOT-indirect reference then reads a

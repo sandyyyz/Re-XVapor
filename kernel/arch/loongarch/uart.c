@@ -30,8 +30,9 @@ reg(int r)
   return (volatile uint8 *)(UART_BASE + r);
 }
 
+/* the shared console layer's entry name (defs.h); was uart_init */
 void
-uart_init(void)
+uartinit(void)
 {
   /* 115200 8N1, FIFOs on; the QEMU 16550 works with any sane divisor */
   *reg(IER) = 0x00;
@@ -58,4 +59,15 @@ uart_puts(const char *s)
       uartputc_sync('\r');
     uartputc_sync(*s);
   }
+}
+
+/* the console-layer entry points the shared lib/console.c expects
+ * (link-time arch surface, like riscv's uart.c). No output IRQ yet
+ * (the extioi interrupt controller comes with the block-device
+ * batch), so uartputc is just the polled synchronous put --
+ * cons.lock already serializes consolewrite. */
+void
+uartputc(int c)
+{
+  uartputc_sync(c);
 }

@@ -150,8 +150,15 @@ csr_write(uint64 reg, uint64 v)
 
 /* physical memory the kernel uses: RAM bank0 end (QEMU virt 1G
  * splits 256M@0 + 768M@0x90000000; the port runs in bank0 behind
- * the image). Formerly in arch/loongarch/memlayout.h. */
-#define PHYSTOP 0x10000000ULL
+ * the image). Formerly in arch/loongarch/memlayout.h.
+ *
+ * Expressed as a DMW1-tagged KERNEL VA (b10-6): the generic
+ * mm/kalloc.c frees [end, PHYSTOP), and `end` (the linker symbol)
+ * is DMW-tagged on this arch -- both bounds must be in the same
+ * space for the freerange comparison to mean anything. Every
+ * kalloc() page keeps the tag through PA2PTE/PTE2PA round-trips
+ * (the TLB walker masks it off for TLBELO). */
+#define PHYSTOP (0x9000000000000000ULL | 0x10000000ULL)
 
 /* the virtio-mmio transport base (kernel-dereferenceable form: the
  * QEMU virt platform bus at phys 0x16000000, tagged through the

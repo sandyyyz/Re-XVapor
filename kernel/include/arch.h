@@ -61,6 +61,14 @@ int arch_hart_start(uint64 hart, uint64 entry);
  * set-timer on riscv; the loongarch constant timer is periodic, so
  * it is a no-op there. */
 void arch_timer_setnext(void);
+
+/* whether to probe the virtio-mmio transport at VIRTIO0 for a
+ * disk. QEMU 8.2's loongarch virt REJECTS reads into an empty
+ * platform-bus slot (they raise ADEM, BADV=0 -- see
+ * docs/FIXES.md b10-6b), so the arch must only say yes once it
+ * knows a device is attached; riscv's unassigned reads return 0
+ * and the probe fails harmlessly. */
+int arch_virtio_disk_expected(void);
 #endif
 
 #endif

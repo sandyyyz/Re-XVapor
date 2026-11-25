@@ -11,6 +11,7 @@
 //
 
 #include "types.h"
+#include "debug.h"
 #include "arch.h"
 #include "defs.h"
 #include "param.h"
@@ -64,21 +65,44 @@ static struct disk
 
 } __attribute__((aligned(PGSIZE))) disk;
 
+/* set by virtio_disk_init when the MMIO probe finds no device (e.g.
+ * the loongarch board until its block-device batch): every rw then
+ * fails fast instead of waiting for an interrupt that never comes */
+static int disk_present = 0;
+
 void virtio_disk_init(void)
 {
     uint32 status = 0;
 
     initlock(&disk.vdisk_lock, "virtio_disk");
 
-    // if(*R(VIRTIO_MMIO_MAGIC_VALUE) != 0x74726976 ||
-    //    *R(VIRTIO_MMIO_VERSION) != 2 ||
-    //    *R(VIRTIO_MMIO_DEVICE_ID) != 2 ||
-    //    *R(VIRTIO_MMIO_VENDOR_ID) != 0x554d4551){
-    //   panic("could not find virtio disk");
-    // }
+    /* arch gate before touching any config: on QEMU loongarch an
+     * empty platform-bus slot REJECTS reads (ADEM), so the arch
+     * decides whether probing is even possible (arch.h). */
+    if(!arch_virtio_disk_expected()) {
+        Warn("virtio disk not expected on this board -- no root fs");
+        disk_present = 0;
+        return;
+    }
 
-    // // reset device
-    // *R(VIRTIO_MMIO_STATUS) = status;
+    /* probe before touching any config: unassigned MMIO reads 0, so
+     * without this the queue setup below panics ("no queue 0") and
+     * a rw on the ghost device would sleep forever. Tolerate absence
+     * (boot without a root fs) instead.
+     * Version must be 1 (LEGACY virtio-mmio): the register layout
+     * this driver speaks below (QueueNum@0x30, QueuePFN@0x40, ...)
+     * IS the legacy layout, and QEMU riscv/loongarch expose legacy
+     * devices. Version 2 (modern) moved every register -- a v2
+     * device must be rejected, not driven with legacy offsets. */
+    if(*R(VIRTIO_MMIO_MAGIC_VALUE) != 0x74726976 ||
+       *R(VIRTIO_MMIO_VERSION) != 1 ||
+       *R(VIRTIO_MMIO_DEVICE_ID) != 2 ||
+       *R(VIRTIO_MMIO_VENDOR_ID) != 0x554d4551){
+        Warn("virtio disk not present at %p -- no root fs", VIRTIO0);
+        disk_present = 0;
+        return;
+    }
+    disk_present = 1;
 
     // set ACKNOWLEDGE status bit
     status |= VIRTIO_CONFIG_S_ACKNOWLEDGE;
@@ -240,6 +264,8 @@ virtio_disk_rw_multiple(struct buf *restrict bufs[], int nbuf, int write)
     int ndesc = nbuf + 2;
     if (ndesc > NUM)
         return -1;
+    if (!disk_present)
+        return -1; /* no device: fail fast, callers turn this into EIO */
 
     /* A single virtio request covers nbuf * 512 bytes starting at
      * one sector, so the buffers must map consecutive block

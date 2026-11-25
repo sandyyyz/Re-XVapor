@@ -9,6 +9,10 @@
 
 // virtio mmio control registers, mapped starting at 0x10001000.
 // from qemu virtio_mmio.h
+#define VIRTIO_MMIO_MAGIC_VALUE		0x000 // 0x74726976 ("virt")
+#define VIRTIO_MMIO_VERSION		0x004 // 2 for virtio 1.0
+#define VIRTIO_MMIO_DEVICE_ID		0x008 // 2 = blk, 0 = none present
+#define VIRTIO_MMIO_VENDOR_ID		0x00c // 0x554d4551 ("QEMU")
 #define VIRTIO_MMIO_DEVICE_FEATURES	0x010
 #define VIRTIO_MMIO_DRIVER_FEATURES	0x020
 #define VIRTIO_MMIO_GUEST_PAGE_SIZE 0x028  // page size for PFN, write-only

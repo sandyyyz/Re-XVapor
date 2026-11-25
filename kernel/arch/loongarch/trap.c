@@ -1,13 +1,50 @@
-/* LoongArch exception/timer setup (b10-2/b10-3). The trap dispatch
- * itself (loongarch_trap) lives in proc.c with the process layer.
+/* LoongArch exception/timer/trap layer (b10-2..b10-6).
+ *
+ * The vectors (vectors.S): EENTRY takes every exception/interrupt
+ * except TLB refill; a trap from PLV3 switches to the current
+ * thread's kernel stack (trap_ksp) and builds the frozen-layout
+ * trapframe there (== t->trapframe, where arch_thread_tf_alloc put
+ * it); a kernel trap saves the same frame on the current stack.
+ * TLBRENTRY switches to the dedicated refill stack and calls
+ * tlb_fill (vm.c). userret returns to PLV3 from a trapframe.
+ *
+ * The dispatch (loongarch_trap) mirrors arch/riscv/trap.c's
+ * usertrap/kerneltrap split, on the generic proc/thread layer:
+ * syscalls go to the generic syscall() (same Linux 64-bit numbers
+ * the riscv table carries); the timer goes to the generic
+ * clockintr() (kernel/time.c) and preempts user code.
  */
 #include "types.h"
 #include "arch/loongarch.h"
-
-void uart_puts(const char *);
-/* DBG */
+#include "arch.h"
+#include "spinlock.h"
+#include "trap.h"
+#include "proc.h"
+#include "thread.h"
+#include "defs.h"
+#include "vm.h"
+#include "signal.h"
 
 extern char eentry_vec[], tlbrefill_vec[];
+extern void userret(struct trapframe *);
+
+/* vectors.S: PLV3 traps switch to this stack before building the
+ * frame; usertrapret keeps it aimed at the current thread's kstack */
+void *trap_ksp;
+
+/* full TLB flush on address-space switch instead of per-address-
+ * space ASIDs (b10-6): the CPU stays on ASID 0 and usertrapret
+ * invalidates everything whenever the address space changed since
+ * the last ertn. Crude but always correct single-hart; per-ASID
+ * entries return with the SMP batch. */
+static pagetable_t last_pagetable;
+
+static inline void
+invtlb_all(void)
+{
+  /* invtlb op 0: invalidate all entries regardless of ASID/VA */
+  __asm__ volatile("invtlb 0x0, $zero, $zero" ::: "memory");
+}
 
 /* the `cpucfg rd, rj` instruction reads cpucfg[rj]: runtime-indexed,
  * unlike csrrd whose CSR number is an instruction immediate */
@@ -19,15 +56,24 @@ read_cpucfg(int idx)
   return v;
 }
 
+/* ---- arch contract (main/init) ---- */
+
+void
+trapinit(void)
+{
+  /* nothing to do: the tick/timeout locks live in time.c
+   * (timeinit), ppollinit runs from main. Kept for the contract. */
+}
+
 /* EENTRY/TLBRENTRY vectors, STLB geometry, timer at 10Hz, then the
  * mode switch: DA=0 PG=1 with PLV0-only DMW1 (QEMU 8.2: DMW
  * translates only with PG=1 -- see entry.S). Everything the kernel
  * touches lives in the DMW1 window; user pages go through the TLB
- * (software refill in vectors.S + tlb_fill in proc.c). */
+ * (software refill in vectors.S + tlb_fill in vm.c). */
 #define TICKS_PER_SECOND 10
 
 void
-trap_init(void)
+trapinithart(void)
 {
   csr_write(LOONGARCH_CSR_EENTRY, (uint64)eentry_vec);
   csr_write(LOONGARCH_CSR_TLBRENTRY, (uint64)tlbrefill_vec);
@@ -48,4 +94,197 @@ trap_init(void)
 
   /* DA=0, PG=1, PLV=0, IE=1, DATF/DATM=coherent */
   csr_write(LOONGARCH_CSR_CRMD, 0xb4);
+
+}
+
+/* no external interrupt controller wired yet (the extioi +
+ * pch-pic plumbing is the block-device batch): the only interrupt
+ * source is the constant timer */
+void
+plicinit(void)
+{
+}
+
+void
+plicinithart(void)
+{
+}
+
+/* ---- return to user ---- */
+
+/* the riscv kernel returns through a trampoline page that also
+ * switches page tables; here the kernel VA never stops being
+ * mapped (DMW1), so returning is just pointing the CSRs at the
+ * frame and jumping to userret. */
+void
+usertrapret(void)
+{
+  struct proc *p = myproc();
+  struct tcb *t = mythread();
+
+  intr_off();
+
+  /* future PLV3 traps build their frame at the top of this
+   * thread's kernel stack */
+  trap_ksp = (void *)(t->kstack + PGSIZE);
+
+  /* back to PLV3 with interrupts enabled */
+  t->trapframe->prmd = 0x7;      /* PPLV=3 | PIE=1 */
+
+  /* stale TLB entries of the previous address space must never
+   * answer this space's user VAs: flush on the switch */
+  if(last_pagetable != p->mm.pagetable) {
+    invtlb_all();
+    last_pagetable = p->mm.pagetable;
+  }
+
+  userret(t->trapframe);         /* ertn, never returns */
+}
+
+/* ---- dispatch (called by eentry_vec with the frame on the
+ * appropriate stack) ---- */
+
+static void
+print_hex(uint64 v)
+{
+  static const char hex[] = "0123456789abcdef";
+  for(int nib = 60; nib >= 0; nib -= 4)
+    uartputc_sync(hex[(v >> nib) & 0xf]);
+}
+
+/* exceptions: ESTAT.Ecode, bits [21:16] */
+#define EC_INT      0            /* interrupt (see ESTAT.IS) */
+#define EC_PIL      4            /* page-invalidate/privilege load */
+#define EC_PIS      5            /* page-invalidate/privilege store */
+#define EC_PIF      6            /* page-invalidate/privilege fetch */
+#define EC_ADEF     8            /* fetch address error */
+#define EC_SYSCALL  11
+#define EC_ADEM     15           /* memory access (DMW/ADEM) error */
+
+void
+loongarch_trap(struct trapframe *tf)
+{
+  uint64 estat = tf->estat;
+  uint64 ecode = (estat >> 16) & 0x3f;
+  int from_user = (tf->prmd & 0x3) != 0;
+  /* NULL in scheduler/main context: myproc() dereferences
+   * c->thread->p, so it must only run when a thread is (from_user
+   * traps are thread-bound by construction) */
+  struct proc *p = 0;
+  struct tcb *t = 0;
+
+  if(from_user) {
+    p = myproc();
+    t = mythread();
+  }
+
+  /* ---- interrupts (ECODE 0): dispatch on the IS summary bits ----
+   * The ecode must gate this: a pending-but-undelivered timer (IE
+   * was off) stays set in ESTAT.IS, so an EXCEPTION arriving with a
+   * pending timer must not take the timer branch -- before the
+   * ecode check, a syscall+pending-timer looped forever (era never
+   * advanced). */
+  if(ecode == EC_INT) {
+    if(estat & ESTAT_IS_TIMER) {
+      csr_write(LOONGARCH_CSR_TICLR, 1);
+      clockintr();              /* generic ticks/timeout/itimer path */
+
+      if(from_user) {
+        /* preempt user code (the generic layer's spinlocks keep
+         * interrupts off across their critical sections, so a timer
+         * can never preempt locked kernel code) */
+        p->utime++;
+        itimer_cpu_tick(p, 1);  /* ITIMER_VIRTUAL/PROF */
+        thread_yield();
+        goto user_epilogue;     /* signals may have arrived while
+                                 * we were descheduled */
+      }
+      /* kernel context: yield if this landed in a running thread
+       * (like riscv's kerneltrap); the scheduler itself (thread ==
+       * NULL) just returns to its loop */
+      t = mythread();
+      if(t != 0 && t->state == TCB_RUNNING) {
+        p = myproc();           /* t set: a thread really runs */
+        p->ktime++;
+        itimer_cpu_tick(p, 0);  /* ITIMER_PROF */
+        thread_yield();
+      }
+      return;                   /* vectors restores from the frame */
+    }
+    if(estat & ESTAT_IS_IPI) {
+      printf("unexpected IPI\n");
+      return;
+    }
+    printf("unexpected interrupt, estat %p\n", estat);
+    return;
+  }
+
+  /* ---- exceptions ---- */
+  switch(ecode) {
+  case EC_SYSCALL:
+    if(!from_user)
+      break;                    /* kernel ecall: no such thing here */
+    if(thread_killed(t))
+      thread_exit(-1);
+    tf->era += 4;               /* past the ecall */
+    intr_on();
+    syscall();                  /* generic dispatch: a7/a0-a5/retval */
+    goto user_epilogue;
+
+  case EC_PIL: case EC_PIS: case EC_PIF:
+  case EC_ADEF: case EC_ADEM:
+    if(!from_user)
+      break;                    /* kernel fault: unrecoverable below */
+    /* no lazy VMAs on this arch yet (mmap batch), so every user
+     * fault is fatal: kill the group like riscv's pgfault path */
+    printf("user fault: pid %d killed (ecode %d at %p, badv %p)\n",
+           p->pid, (int)ecode, tf->era, csr_read(LOONGARCH_CSR_BADV));
+    list_for_each_entry(t, &p->tg.threads, threads)
+      thread_setkilled(t);
+    proc_setkilled(p);
+    thread_exit(-1);
+
+  default:
+    if(!from_user)
+      break;                    /* kernel exception: below */
+    printf("usertrap: unexpected ecode %d, era %p\n",
+           (int)ecode, tf->era);
+    list_for_each_entry(t, &p->tg.threads, threads)
+      thread_setkilled(t);
+    proc_setkilled(p);
+    thread_exit(-1);
+  }
+
+  /* kernel exception (or kernel ecall): unrecoverable (no kernel
+   * page faults on this arch -- kernel data is all DMW-mapped).
+   * NOTE the QEMU 8.2 quirk (b10-6b): an MMIO access some region
+   * REJECTS (an empty platform-bus slot, a bad access size) raises
+   * ADEM with BADV=0 -- "rejected read", not a bad address. */
+  printf("\nunexpected kernel exception, halting\n");
+  printf("era/estat/badv:\n");
+  {
+    uint64 v[3] = { tf->era, estat, csr_read(LOONGARCH_CSR_BADV) };
+    for(int i = 0; i < 3; i++) {
+      print_hex(v[i]);
+      uartputc_sync('\n');
+    }
+  }
+  for(;;)
+    __asm__ volatile("idle 0");
+
+  /* thread_exit never returns; this only silences the p/t-unused
+   * warning on the goto paths */
+user_epilogue:
+  if(thread_killed(t) || proc_killed(p))
+    thread_exit(0);
+
+  signal_handle(t, 0, NULL);   /* the SIGRETURN trampoline mapping
+                                 * comes with the signals batch;
+                                 * default actions (term/ignore)
+                                 * already work, handler resume does
+                                 * not */
+  if(thread_killed(t) || proc_killed(p))
+    thread_exit(-1);
+
+  usertrapret();
 }

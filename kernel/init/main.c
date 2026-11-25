@@ -8,6 +8,7 @@
 #include "ext4fs.h"
 #include "uname.h"
 #include "futex.h"
+#include "trap.h"
 #include "arch.h"
 
 extern struct utsname g_uts;
@@ -66,7 +67,9 @@ main()
 
     procinit();      // process table
     tcb_init();
-    
+    timeinit();     // ticks/timeout locks (kernel/time.c)
+    ppollinit();    // poll subsystem
+
     INIT_UTS(g_uts); // initialize utsname structur
     futex_hash_init(); // init futex hash table
     trapinit();      // trap vectorsr

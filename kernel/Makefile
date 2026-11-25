@@ -7,17 +7,10 @@ USER_BUILD_DIR=../build/user
 
 ARCH ?= riscv
 
-# riscv: the full tree -- generic layer (fs ipc mm proc syscall trap ...)
-#       plus arch/riscv devices/boot code.
-# loongarch: bring-up only (b10) -- the generic layer is not yet
-#       arch-neutral; arch/loongarch/{entry.S,bringup.c,uart.c} link alone
-#       until the migrations (b10-2..b10-4) fold the generic code back in.
-ifeq ($(ARCH),loongarch)
-SRC := $(shell find arch/$(ARCH) -type f -name "*.c")
-else
+# the full tree on both arches since b10-6: the generic layer
+# (fs ipc lib mm proc syscall init ...) plus arch/$(ARCH)
 SRC := $(shell find . -path ./arch -prune -o -type f -name "*.c" -print)
 SRC += $(shell find arch/$(ARCH) -type f -name "*.c")
-endif
 # normalize: strip the leading ./ so every source path matches the
 # plain %.c/%.S patterns below (arch/* entries have no prefix at all;
 # a mismatch appends the raw .c to OBJS and -include then parses it
@@ -28,10 +21,10 @@ ifeq ($(ARCH),riscv)
 ASM_SRC += $(shell find . -path ./arch -prune -o -type f -name "*.S" -print)
 endif
 ASM_SRC := $(patsubst ./%,%,$(ASM_SRC))
-# loongarch: the user blob sources (initcode.S, prog2.S) build into
-# raw .bin blobs .incbin'd by vectors.S -- they are NOT kernel objects
+# loongarch: the first-user-program blob source builds into a raw
+# .bin .incbin'd by vectors.S -- it is NOT a kernel object
 ifeq ($(ARCH),loongarch)
-LOONG_BLOB_SRC := initcode.S prog2.S
+LOONG_BLOB_SRC := initcode.S
 ASM_SRC := $(filter-out $(addprefix arch/$(ARCH)/,$(LOONG_BLOB_SRC)),$(ASM_SRC))
 endif
 
@@ -60,16 +53,17 @@ $(BUILD_DIR)/%.o: $(KERNEL_DIR)/%.S
 	$(CC) $(CFLAGS) -c $< -o $@
 
 
-# initcode (the first user program blob, built from user/asm) is a
-# riscv binary embedded by proc.c; loongarch embeds its own flat
-# blob via .incbin in vectors.S (initcode.bin below)
+# initcode (the first user program blob) is embedded as link symbols
+# by arch/riscv/initcode.S, which .incbins the riscv user build's
+# blob at COMPILE time (b10-6); loongarch builds its own flat blob
+# below
 ifeq ($(ARCH),riscv)
-KERNLINK_DEPS = $(USER_BUILD_DIR)/initcode
+$(BUILD_DIR)/arch/riscv/initcode.o: $(USER_BUILD_DIR)/initcode
 endif
 
-# loongarch user blobs: linked at user VA 0, flattened to raw binaries
+# loongarch user blob: linked at user VA 0, flattened to a raw binary
 ifeq ($(ARCH),loongarch)
-LOONG_PROGS := initcode prog2
+LOONG_PROGS := initcode
 LOONG_BLOBS := $(patsubst %,$(BUILD_DIR)/arch/loongarch/%.bin,$(LOONG_PROGS))
 $(BUILD_DIR)/arch/loongarch/%.bin: $(KERNEL_DIR)/arch/loongarch/%.S
 	@mkdir -p $(dir $@)

@@ -40,3 +40,9 @@ arch_timer_setnext(void)
     /* formerly the set_next_trigger() inline in sbi.h */
     sbi_set_timer(r_time() + INTERVAL);
 }
+
+int
+arch_virtio_disk_expected(void)
+{
+  return 1;   /* unassigned MMIO reads return 0: the probe is safe */
+}

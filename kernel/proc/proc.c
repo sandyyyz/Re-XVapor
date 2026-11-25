@@ -520,7 +520,11 @@ proc_freepagetable(pagetable_t pagetable, uint64 sz, int unmmap_ttf)
   uvmfree(pagetable, sz);
 }
 
-#include "../include/initcode.h"
+/* the first-process blob as link symbols: arch/riscv/initcode.S and
+ * arch/loongarch/vectors.S .incbin it (replaced the generated
+ * include/initcode.h, b10-6) */
+extern unsigned char initcode[];
+extern unsigned long initcode_len;
 
 // Set up first user process.
 void

@@ -186,17 +186,12 @@ tlbrefill_vec:
     ertn                            # uses TLBRERA, clears ISTLBR
 
 # embedded first user program: flat binary built from initcode.S,
-# copied to the user code page by proc.c
+# .incbin'd here as the generic userinit's blob (b10-6; the same
+# initcode/initcode_len link pair the riscv side carries)
 .section .rodata.initcode
-.globl initcode_bin
-initcode_bin:
+.globl initcode
+initcode:
     .incbin "initcode.bin"
 .globl initcode_len
 initcode_len:
-
-.section .rodata.prog2
-.globl prog2_bin
-prog2_bin:
-    .incbin "prog2.bin"
-.globl prog2_len
-prog2_len:
+    .quad . - initcode

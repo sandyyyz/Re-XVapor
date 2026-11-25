@@ -1,4 +1,5 @@
 #include "types.h"
+#include "arch.h"   /* arch_clock (b10-6: was riscv's rdtime) */
 #include "vfs.h"
 #include "ext4_errno.h"
 #include "vfs.h"
@@ -915,7 +916,7 @@ int ext4_vutimens(const char *path, __nullable const struct timespec *ts) {
     struct timespec atime, mtime, nowtime;
     int seta = 1, setm = 1;
     int r = 0;
-    nowtime = TIME2TIMESPEC(rdtime());
+    nowtime = TIME2TIMESPEC(arch_clock());
 
     if(ts == NULL) {
         atime = nowtime;

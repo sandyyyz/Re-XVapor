@@ -1,6 +1,8 @@
-/* LoongArch memory layer: free-list page allocator over RAM bank0
- * behind the image, and the user page tables -- implementing the
- * arch-neutral interface of include/vm.h (b10-5b).
+/* LoongArch memory layer: the user page tables implementing the
+ * arch-neutral interface of include/vm.h (b10-5b). The page
+ * allocator itself is the generic mm/kalloc.c (b10-6): its free
+ * range [end, PHYSTOP) is entirely DMW1-tagged kernel VAs here, so
+ * pages round-trip through PA2PTE/PTE2PA with the tag preserved.
  *
  * LoongArch TLB refill is software: the walker format is ours; the
  * tree mirrors the riscv geometry (sv39-style: three 512-entry
@@ -12,16 +14,55 @@
  * The kernel itself runs in the DMW window: kvminit/kvminithart/
  * kvmmap are no-ops (there is no kernel page table).
  *
- * No invtlb yet: pages are only unmapped at address-space teardown,
- * and every address space gets a fresh ASID, so stale TLB entries
- * can never be observed (b10-5c/b10-6 add invtlb for unmap/COW).
+ * TLB staleness: address-space switches invtlb-all in the trap
+ * layer (usertrapret) instead of per-address-space ASIDs; the
+ * walker below still fills under whatever the ASID CSR holds
+ * (b10-6; per-ASID entries return with SMP).
  */
 #include "types.h"
 #include "arch/loongarch.h"
 #include "memlayout.h"
 #include "vm.h"
+#include "proc.h"
+#include "defs.h"
 
 extern char end[];              /* first free byte of the kernel image */
+
+/* TLBELO (cpu-csr.h TLBENTRY_64): V|D|PLV=3|MAT=coherent, PPN at
+ * [47:12]. G=0: entries match only the current ASID. */
+#define TLBELO(pa) (((uint64)(pa) & 0xfffffffff000UL) | 0x1fUL)
+
+/* vectors.S's dedicated refill stack (tlbrefill_vec saves the
+ * interrupted state here before calling tlb_fill) */
+char refill_stack[288] __attribute__((aligned(16)));
+
+/* the software refill walker: fill the 4K odd/even pair around
+ * badv from the current process's page table. An unmapped half is
+ * filled V=0, which converts a retry into a PIL/PIS/PIF fault at
+ * EENTRY, never a refill loop. */
+void
+tlb_fill(uint64 badv)
+{
+  uint64 base = badv & ~0x1fffUL;
+  uint64 e0 = 0, e1 = 0;
+  struct proc *p = myproc();
+
+  if(p && p->mm.pagetable) {
+    uint64 pa = walkaddr(p->mm.pagetable, base);
+    if(pa)
+      e0 = TLBELO(pa);
+    pa = walkaddr(p->mm.pagetable, base + 0x1000);
+    if(pa)
+      e1 = TLBELO(pa);
+  }
+  csr_write(LOONGARCH_CSR_TLBRELO0, e0);
+  csr_write(LOONGARCH_CSR_TLBRELO1, e1);
+  /* hardware preloads only TLBREHI.VPPN; the PS field (log2 page
+   * size, 12 for 4K) is ours to set (QEMU fill_tlb_entry) */
+  uint64 hi = csr_read(LOONGARCH_CSR_TLBREHI);
+  csr_write(LOONGARCH_CSR_TLBREHI, (hi & ~0x3fUL) | 12);
+  __asm__ volatile("tlbfill");
+}
 
 /* the generic layer (string.c) is not linked into the bring-up yet */
 static void
@@ -51,45 +92,10 @@ copybytes(void *dst, const void *src, uint64 n)
     d[i] = s[i];
 }
 
-struct run {
-  struct run *next;
-};
-
-static struct run *freelist;
-
-void
-kfree(void *pa)
-{
-  struct run *r;
-  uint64 va = (uint64)pa;
-
-  if(va != PGROUNDDOWN(va) || va < KERNEL_VA((uint64)end) ||
-     va >= KERNEL_DMW1_VA + PHYSTOP)
-    return;                     /* bring-up: leak instead of panic */
-  r = (struct run *)va;
-  fill64(r, 0, PGSIZE);
-  r->next = freelist;
-  freelist = r;
-}
-
-void *
-kalloc(void)
-{
-  struct run *r = freelist;
-  if(r) {
-    freelist = r->next;
-    fill64(r, 0, PGSIZE);
-  }
-  return r;
-}
-
-void
-kinit(void)
-{
-  uint64 p = PGROUNDUP(KERNEL_VA((uint64)end));
-  for(; p + PGSIZE <= KERNEL_DMW1_VA + PHYSTOP; p += PGSIZE)
-    kfree((void *)p);
-}
+/* the page allocator moved to the generic mm/kalloc.c (b10-6):
+ * it frees [end, PHYSTOP) -- both DMW1-tagged kernel VAs on this
+ * arch, so every kalloc() page round-trips through PTE2PA/PA2PTE
+ * with the tag preserved (the TLB walker masks it into TLBELO) */
 
 /* --- page tables --- */
 /* PTE format/geometry macros come from arch/loongarch.h (PTE_V/W/U

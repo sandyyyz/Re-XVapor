@@ -33,7 +33,11 @@ arch_thread_ctx_setup(struct tcb *t)
   t->kstack = (uint64)kalloc();
   if (t->kstack == 0)
     return -1;
-  t->context.sp = t->kstack + PGSIZE;
+  /* the trapframe is frozen at the kstack top (arch_thread_tf_alloc):
+   * the C stack must start BELOW it, or the first swtch into the
+   * thread runs thread_forkret's prologue right over tf->era/prmd
+   * (b10-6b: the user PC came up as a pushed sp value). */
+  t->context.sp = t->kstack + PGSIZE - 288;
   return 0;
 }
 

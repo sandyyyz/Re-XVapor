@@ -20,7 +20,14 @@ QEMU_MACHINE = -machine virt -bios default
 QEMU_EXTRA = -device virtio-blk-device,drive=x0,bus=virtio-mmio-bus.0
 FSIMG = sdcard-rv.img
 else ifeq ($(ARCH),loongarch)
-CFLAGS_ARCH = -march=la464 -mabi=lp64d -fno-pic -fno-asynchronous-unwind-tables -fno-unwind-tables -DARCH_LOONGARCH
+# -mno-lsx -mno-lasx: with defaults, gcc vectorizes struct copies
+# with LSX (do_clone's trapframe copy came out as xvld) -- the
+# kernel never saves/restores user FP/vector state and runs with
+# EUEN.SXE/ASXE off, so any vector instruction is a disabled-unit
+# exception. (lp64s would forbid FP too, but the toolchain sysroot
+# has no lp64s stubs; verified -mno-lsx/-mno-lasx keeps copies on
+# plain ld.d/st.d) (b10-6b)
+CFLAGS_ARCH = -march=la464 -mabi=lp64d -mno-lsx -mno-lasx -fno-pic -fno-asynchronous-unwind-tables -fno-unwind-tables -DARCH_LOONGARCH
 QEMU = qemu-system-loongarch64
 # QEMU 8.2 'virt' (Loongson-3A5000/LS7A1000): no SBI/UEFI payload for
 # direct kernel boot; -kernel is loaded by the built-in loader and the

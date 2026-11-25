@@ -25,9 +25,8 @@ OBJDUMP = $(TOOLPREFIX)objdump
 
 TESTING_PLATFORM = no
 ifeq ($(TESTING_PLATFORM),yes)
-USER_EXTRA_DEPS :=
+
 else
-USER_EXTRA_DEPS := $(KERNEL_DIR)/include/initcode.h
 endif
 
 all: user
@@ -43,7 +42,7 @@ MKDIR: $(SUBDIR_PATHS)
 $(SUBDIR_PATHS):
 	mkdir -p $@
 
-user: MKDIR $(BUILD_DIR)/initcode $(OBJ) $(ULIB) $(UPROGS) uprogs-list.mk $(USER_EXTRA_DEPS)
+user: MKDIR $(BUILD_DIR)/initcode $(OBJ) $(ULIB) $(UPROGS) uprogs-list.mk
 
 
 $(BUILD_DIR)/%.prog: %.o $(ULIB) | $(BUILD_DIR)
@@ -74,11 +73,6 @@ $(BUILD_DIR)/initcode: $(INITDIR)/init.o $(ULIB)
 	$(OBJDUMP) -S $(BUILD_DIR)/initcode.out > $(BUILD_DIR)/initcode.dump
 # $(BUILD_DIR)/initcode: $(BUILD_DIR)/initcode.out
 # 	$(OBJCOPY) -S -O binary $(BUILD_DIR)/initcode.out $(BUILD_DIR)/initcode
-
-$(KERNEL_DIR)/include/initcode.h: $(BUILD_DIR)/initcode
-	xxd -i $< | \
-	sed 's/unsigned char .*\[\]/unsigned char initcode[]/' | \
-	sed 's/unsigned int .*_len/unsigned int initcode_len/' > $@
 
 $(BUILD_DIR)/$(ULIB_DIR)/usys.S : $U/usys.pl
 	perl $< > $@

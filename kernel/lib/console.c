@@ -16,8 +16,9 @@
 #include "spinlock.h"
 #include "sleeplock.h"
 #include "file.h"
-#include "memlayout.h"
-#include "arch/riscv.h"
+/* moved from arch/riscv/console.c (b10-6): the whole file is
+ * arch-neutral -- uartinit/uartputc/uartputc_sync are the link-time
+ * arch surface (arch/riscv/uart.c, arch/loongarch/uart.c) */
 #include "defs.h"
 #include "proc.h"
 

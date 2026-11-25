@@ -41,3 +41,14 @@ arch_timer_setnext(void)
     /* the constant timer is periodic (TCFG_PERIOD) and re-arms
      * itself; nothing to do on tick */
 }
+
+int
+arch_virtio_disk_expected(void)
+{
+  /* b10-6b: no virtio device yet. Reads into the empty platform-bus
+   * slot at 0x16000000 are REJECTED by QEMU 8.2 (they raise ADEM
+   * instead of returning 0), so probing would crash the boot --
+   * see docs/FIXES.md b10-6b. Flips to 1 in the block-device batch,
+   * together with the extioi IRQ wiring. */
+  return 0;
+}
