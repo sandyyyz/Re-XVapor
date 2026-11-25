@@ -42,3 +42,6 @@ kernel/include/initcode.h
 !mkfs/mkfs.c
 user/test/inject_lib.cmds
 bench/lmbench/build/
+
+# loongarch vectors.S is handwritten source, not xv6-generated
+!kernel/arch/loongarch/vectors.S

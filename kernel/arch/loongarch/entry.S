@@ -19,7 +19,10 @@
 .section .text
 .global _entry
 _entry:
-    li.d    $t0, 0x9000000000000019     # DMW1: window | cached | PLV0|PLV3
+    # PLV0 only: user mode (PLV3) must not reach the kernel window --
+    # b10-3 user isolation relies on it (a PLV3 access to 0x9000... is
+    # ADEM via the vaddr[63:48] check, QEMU get_physical_address)
+    li.d    $t0, 0x9000000000000011     # DMW1: window | cached | PLV0
     csrwr   $t0, 0x181                  # LOONGARCH_CSR_DMWIN1
 
 

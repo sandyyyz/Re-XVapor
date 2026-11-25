@@ -10,7 +10,7 @@ void uart_init(void);
 void uart_puts(const char *);
 void uartputc_sync(int);
 void trap_init(void);
-void heartbeat(void);
+void scheduler(void);
 
 void
 bringup(void)
@@ -58,10 +58,9 @@ bringup(void)
 
   trap_init();
 
-  /* exception-path self test: a kernel-mode ecall must round-trip
-   * through eentry_vec, dispatch on Ecode 11 and advance ERA past the
-   * ecall (trap.c prints one line) */
-  __asm__ volatile("syscall 0");
+  /* b10-2 exception-path self test, retired with b10-3: the real
+   * syscall path runs from PLV3 via proc.c now (the kernel-mode ecall
+   * case would confuse the proc dispatch) */
 
-  heartbeat(); /* never returns: idles, heartbeats on timer ticks */
+  scheduler(); /* never returns: runs the first user process */
 }

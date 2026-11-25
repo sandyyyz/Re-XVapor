@@ -970,3 +970,54 @@ address mode.
   vector (Ecode 11 dispatched, ERA advanced, one report line); the
   timer heartbeats 10 ticks/s cleanly for minutes (idle 0 wakes on
   each tick).
+
+# LoongArch port, batch 10-3 (`feat/loongarch`): scheduler + first user process
+The bring-up milestone: one user process at PLV3 with software TLB
+refill, Linux syscall ABI (write/exit), and an xv6-style scheduler
+that reaps it and idles on the timer.
+
+New pieces: initcode.S (flat user binary, .incbin'd at a linker
+label), proc.c (bump page allocator, flat (va,pa) user map, software
+refill walker tlb_fill, scheduler + trap dispatch), swtch.S
+(callee-saved context switch), vectors.S gains a real tlbrefill_vec
+(dedicated 288-byte stack, not the user stack) and a userret blob;
+entry.S DMW1 becomes PLV0-only so user accesses must go through the
+TLB.
+
+Bugs that cost days, in the order they fell:
+
+- kernel.ld LMA chain: `AT()` off SIZEOF() drifted from VMA by 0xd70,
+  so .data landed at the wrong paddr and read as zeros. LMA must
+  mirror VMA: `AT(ADDR(.sec) - 0x9000000000000000)`.
+- Orphan `.got` landed after `PROVIDE(end)`; the bump allocator then
+  zeroed it and every GOT-indirect reference turned to garbage.
+  Fix: absorb `*(.got .got.*)` into .data before end.
+- TLB CSR numbers were plain wrong (TLBRENTRY is 0x88, TLBRELO0/1
+  0x8c/0x8d, TLBREHI 0x8e ... vs the TLBEHI/TLBELO0/1 0x11-0x13).
+- The refill handler must switch $sp: pushing the C frame on the
+  interrupted (user) stack faulted again inside the refill.
+- Refill writes TLBREHI.PS itself (hardware preloads only VPPN);
+  STLBPS=12 set once in trap_init. TLB entries G=1 to dodge ASID.
+- Register map: $sp is r3 (slot 24), $tp r2, $s0 r23.
+- eentry's user-path test masked PRMD with 0xc (PIE/PWE) instead of
+  0x3 (PPLV): any kernel exception taken with IE=1 ran down the user
+  path and loaded $sp from trap_ksp. Same wrong mask in the C
+  dispatch's from_user. trap_ksp must be set before the first swtch.
+- THE chase: the copy loop ran ~16.7M iterations (dst walked 240MB
+  and ADEMed at the RAM edge) although len printed 73 twice. Root
+  cause: `initcode_len = . - initcode_bin` makes an ABSOLUTE symbol;
+  `(uint64)&initcode_len` through PCREL relaxation came back as
+  DMW_BASE+73, not 73. Fix: make initcode_len a real address label
+  and take the difference of the two labels' addresses.
+- The bump allocator started at unaligned `end`: the "page" straddled
+  two pages, so user VA 0 mapped to the page base while the blob sat
+  at +0x3e0 (first fetch INE'd). Fix: round alloc_top up first.
+- Interrupts died forever after the first user exit: exception entry
+  clears IE and nobody re-enabled it. The scheduler now re-enables
+  CRMD.IE each iteration; the initial user PRMD carries PIE=1 (0x7:
+  PPLV=3 | PIE -- an earlier 0xd was silently PLV1).
+
+Verified end to end: initcode prints "hello, user mode" via write(2),
+exits 42, the scheduler reaps it, the timer heartbeats once a second
+while idling. riscv64 untouched (all changes under arch/loongarch);
+204-check regression green.

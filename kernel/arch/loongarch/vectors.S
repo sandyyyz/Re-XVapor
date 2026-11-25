@@ -1,0 +1,183 @@
+# LoongArch exception vectors (b10-2/b10-3).
+#
+# Three page-aligned blobs (the ld script ASSERTs one page each):
+#   eentry_vec    -> CSR EENTRY: all exceptions + interrupts except TLB
+#                   refill. Traps from PLV3 switch to the per-process
+#                   kernel stack (trap_ksp) before pushing the frame.
+#   tlbrefill_vec -> CSR TLBRENTRY: TLB refill exceptions; walks the
+#                   current process map (proc.c) on a dedicated stack.
+#   uret blob (userret, non-aligned, same page) returns to PLV3.
+#
+# Entry state (hardware): ERA=faulting pc, PRMD.PPLV/PIE=previous
+# PLV/IE, CRMD.PLV=0 IE=0. ertn reverses all of it. TLB refill keeps
+# its own return state in TLBRERA (ISTLBR); ertn handles both.
+
+.section eentry_sec, "ax"
+.global eentry_vec
+.align 12
+eentry_vec:
+    # entry-time sp in $t0: kernel traps keep the kernel stack, traps
+    # from PLV3 load trap_ksp (the hardware does not switch stacks)
+    or      $t0, $sp, $zero
+    csrrd   $t1, 0x1                # PRMD
+    andi    $t1, $t1, 0x3           # PPLV
+    beqz    $t1, 2f
+    la.local $t1, trap_ksp
+    ld.d    $sp, $t1, 0
+2:  addi.d  $sp, $sp, -288
+    st.d    $t0, $sp, 24            # gpr[2] = true entry-time sp
+    st.d    $ra,  $sp, 8
+    st.d    $tp,  $sp, 16
+    st.d    $a0,  $sp, 32
+    st.d    $a1,  $sp, 40
+    st.d    $a2,  $sp, 48
+    st.d    $a3,  $sp, 56
+    st.d    $a4,  $sp, 64
+    st.d    $a5,  $sp, 72
+    st.d    $a6,  $sp, 80
+    st.d    $a7,  $sp, 88
+    st.d    $t0,  $sp, 96
+    st.d    $t1,  $sp, 104
+    st.d    $t2,  $sp, 112
+    st.d    $t3,  $sp, 120
+    st.d    $t4,  $sp, 128
+    st.d    $t5,  $sp, 136
+    st.d    $t6,  $sp, 144
+    st.d    $t7,  $sp, 152
+    st.d    $t8,  $sp, 160
+    st.d    $s0,  $sp, 168
+    st.d    $s1,  $sp, 176
+    st.d    $s2,  $sp, 184
+    st.d    $s3,  $sp, 192
+    st.d    $s4,  $sp, 200
+    st.d    $s5,  $sp, 208
+    st.d    $s6,  $sp, 216
+    st.d    $s7,  $sp, 224
+    st.d    $s8,  $sp, 232
+    st.d    $fp,  $sp, 240
+    csrrd   $t0, 0x6                # ERA
+    st.d    $t0, $sp, 256
+    csrrd   $t0, 0x1                # PRMD
+    st.d    $t0, $sp, 264
+    csrrd   $t0, 0x5                # ESTAT
+    st.d    $t0, $sp, 272
+    addi.d  $a0, $sp, 0
+    bl      loongarch_trap
+    # restore (ERA/PRMD first: the handler may advance ERA past an
+    # ecall); $sp comes from the frame's gpr[2] slot, which holds the
+    # true entry-time sp (kernel frame end, or the user sp)
+    ld.d    $t0, $sp, 256
+    csrwr   $t0, 0x6                # ERA
+    ld.d    $t0, $sp, 264
+    csrwr   $t0, 0x1                # PRMD
+    ld.d    $ra, $sp, 8
+    ld.d    $tp, $sp, 16
+    ld.d    $a0, $sp, 32
+    ld.d    $a1, $sp, 40
+    ld.d    $a2, $sp, 48
+    ld.d    $a3, $sp, 56
+    ld.d    $a4, $sp, 64
+    ld.d    $a5, $sp, 72
+    ld.d    $a6, $sp, 80
+    ld.d    $a7, $sp, 88
+    ld.d    $t0, $sp, 96
+    ld.d    $t1, $sp, 104
+    ld.d    $t2, $sp, 112
+    ld.d    $t3, $sp, 120
+    ld.d    $t4, $sp, 128
+    ld.d    $t5, $sp, 136
+    ld.d    $t6, $sp, 144
+    ld.d    $t7, $sp, 152
+    ld.d    $t8, $sp, 160
+    ld.d    $s0, $sp, 168
+    ld.d    $s1, $sp, 176
+    ld.d    $s2, $sp, 184
+    ld.d    $s3, $sp, 192
+    ld.d    $s4, $sp, 200
+    ld.d    $s5, $sp, 208
+    ld.d    $s6, $sp, 216
+    ld.d    $s7, $sp, 224
+    ld.d    $s8, $sp, 232
+    ld.d    $fp, $sp, 240
+    # ld rd,rj,off computes the address from the OLD rj, so loading
+    # $sp from offset 24 of $sp yields the entry-time sp itself
+    ld.d    $sp, $sp, 24
+    ertn
+
+# return to PLV3: a0 = trapframe (never returns).
+# $t1 carries the frame base; its own slot is loaded with the
+# ld rd,rj,off old-rj trick (rd and rj being the same register).
+.global userret
+userret:
+    or      $t1, $a0, $zero
+    ld.d    $sp, $t1, 24
+    ld.d    $ra, $t1, 8
+    ld.d    $tp, $t1, 16
+    ld.d    $a0, $t1, 32
+    ld.d    $a1, $t1, 40
+    ld.d    $a2, $t1, 48
+    ld.d    $a3, $t1, 56
+    ld.d    $a4, $t1, 64
+    ld.d    $a5, $t1, 72
+    ld.d    $a6, $t1, 80
+    ld.d    $a7, $t1, 88
+    ld.d    $t0, $t1, 96
+    ld.d    $t2, $t1, 112
+    ld.d    $t3, $t1, 120
+    ld.d    $t4, $t1, 128
+    ld.d    $t5, $t1, 136
+    ld.d    $t6, $t1, 144
+    ld.d    $t7, $t1, 152
+    ld.d    $t8, $t1, 160
+    ld.d    $s0, $t1, 168
+    ld.d    $s1, $t1, 176
+    ld.d    $s2, $t1, 184
+    ld.d    $s3, $t1, 192
+    ld.d    $s4, $t1, 200
+    ld.d    $s5, $t1, 208
+    ld.d    $s6, $t1, 216
+    ld.d    $s7, $t1, 224
+    ld.d    $s8, $t1, 232
+    ld.d    $fp, $t1, 240
+    ld.d    $t0, $t1, 256
+    csrwr   $t0, 0x6                # ERA
+    ld.d    $t0, $t1, 264
+    csrwr   $t0, 0x1                # PRMD (PPLV=3 | PIE set by caller)
+    ld.d    $t0, $t1, 96           # $t0 restored from its own slot
+    ld.d    $t1, $t1, 104          # ... and $t1 too (old-rj trick)
+    ertn
+
+.section tlbrentry_sec, "ax"
+.global tlbrefill_vec
+.align 12
+tlbrefill_vec:
+    # refill can hit with $sp = user sp: the C walker needs a stack,
+    # so switch to a dedicated one ($sp MUST be switched -- running
+    # tlb_fill on the entry sp pushes the frame onto the unmapped
+    # user page, and the nested fault, with ISTLBR=1, re-enters this
+    # vector and loops forever). CRMD.IE=0 on entry, so nothing nests
+    # while in here; the walker only touches kernel-VA data (DMW1),
+    # so no refill nests either.
+    la.local $t0, refill_stack
+    st.d    $sp, $t0, 24           # save entry sp (user or kernel)
+    st.d    $ra, $t0, 0
+    st.d    $a0, $t0, 8
+    st.d    $a1, $t0, 16
+    addi.d  $sp, $t0, 288          # C stack grows down from the top
+    csrrd   $a0, 0x89              # TLBRBADV
+    bl      tlb_fill               # proc.c: fill TLBRELO0/1 + tlbfill
+    la.local $t0, refill_stack
+    ld.d    $ra, $t0, 0
+    ld.d    $a0, $t0, 8
+    ld.d    $a1, $t0, 16
+    ld.d    $sp, $t0, 24           # restore entry sp
+    ertn                            # uses TLBRERA, clears ISTLBR
+
+# embedded first user program: flat binary built from initcode.S,
+# copied to the user code page by proc.c
+.section .rodata.initcode
+.globl initcode_bin
+initcode_bin:
+    .incbin "initcode.bin"
+.globl initcode_len
+initcode_len:

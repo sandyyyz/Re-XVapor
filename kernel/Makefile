@@ -55,10 +55,24 @@ $(BUILD_DIR)/%.o: $(KERNEL_DIR)/%.S
 
 
 # initcode (the first user program blob, built from user/asm) is a
-# riscv binary embedded by proc.c; the loongarch skeleton links
-# without it until b10-3 grows a loongarch first-process path
+# riscv binary embedded by proc.c; loongarch embeds its own flat
+# blob via .incbin in vectors.S (initcode.bin below)
 ifeq ($(ARCH),riscv)
 KERNLINK_DEPS = $(USER_BUILD_DIR)/initcode
+endif
+
+# loongarch initcode: linked at user VA 0, flattened to a raw binary
+ifeq ($(ARCH),loongarch)
+INITCODE_BIN := $(BUILD_DIR)/arch/loongarch/initcode.bin
+$(INITCODE_BIN): $(KERNEL_DIR)/arch/loongarch/initcode.S
+	@mkdir -p $(dir $@)
+	$(CC) $(CFLAGS) -nostdlib -Wl,-Ttext=0,--build-id=none -o $(INITCODE_BIN:.bin=.elf) $<
+	$(OBJCOPY) -O binary $(INITCODE_BIN:.bin=.elf) $@
+
+# vectors.S .incbin's the blob and needs its directory on the
+# assembler include path
+$(BUILD_DIR)/arch/loongarch/vectors.o: $(INITCODE_BIN)
+$(BUILD_DIR)/arch/loongarch/vectors.o: CFLAGS += -I$(BUILD_DIR)/arch/loongarch
 endif
 
 $(BUILD_DIR)/kernel: $(OBJS) arch/$(ARCH)/kernel.ld $(KERNLINK_DEPS)

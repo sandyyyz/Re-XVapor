@@ -32,12 +32,13 @@ csr_write(uint64 reg, uint64 v)
 #define LOONGARCH_CSR_EENTRY      0xc   /* exception entry */
 
 #define LOONGARCH_CSR_TLBIDX     0x10  /* tlb index */
-#define LOONGARCH_CSR_TLBRENTRY  0x11  /* tlb refill entry */
-#define LOONGARCH_CSR_TLBRBADV   0x13  /* tlb refill badv */
-#define LOONGARCH_CSR_TLBRERA    0x14  /* tlb refill era */
-#define LOONGARCH_CSR_TLBRSAVE   0x15  /* tlb refill save */
-#define LOONGARCH_CSR_TLBREENTRY 0x16  /* tlb refill eentry */
+#define LOONGARCH_CSR_TLBEHI     0x11  /* tlb entry hi */
+#define LOONGARCH_CSR_TLBELO0    0x12  /* tlb entry lo0 */
+#define LOONGARCH_CSR_TLBELO1    0x13  /* tlb entry lo1 */
 #define LOONGARCH_CSR_ASID       0x18  /* address space id */
+#define LOONGARCH_CSR_STLBPS     0x1e  /* stlb page size */
+
+#define LOONGARCH_CSR_PGD        0x1b  /* current pgd base */
 
 #define LOONGARCH_CSR_PGDL       0x19  /* low half pgd base */
 #define LOONGARCH_CSR_PGDH       0x1a  /* high half pgd base */
@@ -55,6 +56,17 @@ csr_write(uint64 reg, uint64 v)
 #define LOONGARCH_CSR_TICLR      0x44  /* timer clear */
 
 #define LOONGARCH_CSR_LLBCTL     0x60  /* llbit control */
+
+/* TLB refill exception CSRs (their own address range; the refill
+ * path in vectors.S/proc.c uses these, NOT TLBEHI/ELO above) */
+#define LOONGARCH_CSR_TLBRENTRY  0x88  /* tlb refill entry */
+#define LOONGARCH_CSR_TLBRBADV   0x89  /* tlb refill badv */
+#define LOONGARCH_CSR_TLBRERA    0x8a  /* tlb refill era */
+#define LOONGARCH_CSR_TLBRSAVE   0x8b  /* tlb refill save */
+#define LOONGARCH_CSR_TLBRELO0   0x8c  /* tlb refill entrylo0 */
+#define LOONGARCH_CSR_TLBRELO1   0x8d  /* tlb refill entrylo1 */
+#define LOONGARCH_CSR_TLBREHI    0x8e  /* tlb refill entryhi */
+#define LOONGARCH_CSR_TLBRPRMD   0x8f  /* tlb refill prmd */
 
 #define LOONGARCH_CSR_DMWIN0     0x180 /* direct map windows */
 #define LOONGARCH_CSR_DMWIN1     0x181
@@ -92,10 +104,13 @@ csr_write(uint64 reg, uint64 v)
 #define TCFG_PERIOD (1u << 1)
 
 /* DMW window value: vaddr[63:48] == window tag, paddr == vaddr[47:0];
- * MAT (bits 5:4) = 1 (coherent cached), PLV bits 0..3 enable per level */
+ * MAT (bits 5:4) = 1 (coherent cached), PLV bits 0..3 enable per level.
+ * PLV0 only: the kernel window must not translate PLV3 -- user
+ * isolation relies on it (unmapped user access to 0x9000... raises
+ * ADEM via the vaddr[63:48] check in QEMU's get_physical_address) */
 #define DMW_PLV0 (1u << 0)
 #define DMW_PLV3 (1u << 3)
 #define DMW_CACHED (1u << 4) /* MAT=01b */
 
 #define KERNEL_DMW1_VA  0x9000000000000000ULL
-#define DMW1_KERNEL     (KERNEL_DMW1_VA | DMW_CACHED | DMW_PLV0 | DMW_PLV3)
+#define DMW1_KERNEL     (KERNEL_DMW1_VA | DMW_CACHED | DMW_PLV0)

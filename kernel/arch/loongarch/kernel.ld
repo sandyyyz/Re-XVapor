@@ -29,7 +29,11 @@ SECTIONS
     PROVIDE(etext = .);
   }
 
-  .rodata : AT(0x1000000 + SIZEOF(.text))
+  /* LMA mirrors the VMA (minus the DMW window tag): the window
+   * translates vaddr[47:0] -> paddr, so any LMA/VMA skew (the old
+   * 0x1000000+SIZEOF chain ignored the page gap between .rodata and
+   * .data) loads .data at the wrong paddr and reads zero/garbage */
+  .rodata : AT(ADDR(.rodata) - 0x9000000000000000)
   {
     . = ALIGN(16);
     *(.rodata .rodata.*)
@@ -37,7 +41,7 @@ SECTIONS
     *(.srodata .srodata.*)
   }
 
-  .data : AT(0x1000000 + SIZEOF(.text) + SIZEOF(.rodata))
+  .data : AT(ADDR(.data) - 0x9000000000000000)
   {
     . = ALIGN(16);
     *(.data .data.*)
@@ -46,6 +50,12 @@ SECTIONS
     . = ALIGN(16);
     *(.sbss .sbss.*)
     *(.bss .bss.*)
+    /* absorb the linker-created .got before `end`: left orphaned it
+     * lands exactly AT end, and the bump allocator's first page-zero
+     * pass wipes it -- every GOT-indirect reference then reads a
+     * garbage pointer (cost a full debug session) */
+    . = ALIGN(16);
+    *(.got .got.*)
     . = ALIGN(16);
   }
 
