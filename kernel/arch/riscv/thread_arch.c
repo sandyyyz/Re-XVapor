@@ -39,14 +39,28 @@ arch_thread_tf_alloc(struct tcb *t)
    * (NTHREADS_PER_PROC+1)-th thread EVER created (even after
    * earlier ones exited), silently overlapping the mmap window. */
   for (t->tidx = 0; t->tidx < MAX_THREAD; t->tidx++) {
-    pte_t *pte = walk(t->p->mm.pagetable, THREAD_TRAPFRAME(t->tidx), 0);
+    pte_t *pte = walk(t->p->mm->pagetable, THREAD_TRAPFRAME(t->tidx), 0);
     if (pte == 0 || (*pte & PTE_V) == 0)
       break;
   }
   if (t->tidx == MAX_THREAD)
     return -EAGAIN; /* NTHREADS_PER_PROC threads already alive */
-  t->trapframe = uvm_thread_trapframe(t->p->mm.pagetable, t->tidx);
+  t->trapframe = uvm_thread_trapframe(t->p->mm->pagetable, t->tidx);
   return t->trapframe ? 0 : -1;
+}
+
+void arch_thread_tf_free(struct tcb *t);
+
+int
+arch_thread_tf_retarget(struct tcb *t, pagetable_t oldpt)
+{
+  /* the window slot was allocated against the (about-to-be-freed)
+   * allocproc table: release it from THERE (t->p->mm is already
+   * the shared one -- unmapping through it would rip out the
+   * PARENT's slot) and take a fresh slot in the shared table. The
+   * caller rebuilds the register image on the fresh (zeroed) page. */
+  uvmunmap(oldpt, THREAD_TRAPFRAME(t->tidx), 1, 1);
+  return arch_thread_tf_alloc(t);
 }
 
 void
@@ -56,18 +70,18 @@ arch_thread_tf_free(struct tcb *t)
    * join failed (thread-limit EAGAIN leaves tidx == MAX_THREAD and
    * no trapframe) has nothing mapped, and uvmunmap would panic */
   if (t->trapframe)
-    uvmunmap(t->p->mm.pagetable, THREAD_TRAPFRAME(t->tidx), 1, 1);
+    uvmunmap(t->p->mm->pagetable, THREAD_TRAPFRAME(t->tidx), 1, 1);
 }
 
 int
 arch_thread_tf_move(struct tcb *t, pagetable_t new)
 {
   /* formerly transfer_trapframe in thread.c */
-  pagetable_t old = t->p->mm.pagetable;
+  pagetable_t old = t->p->mm->pagetable;
   uint64 tfva = THREAD_TRAPFRAME(t->tidx);
-  acquire(&t->p->mm.lock);
+  acquire(&t->p->mm->lock);
   uvmunmap(old, tfva, 1, 0);
-  release(&t->p->mm.lock);
+  release(&t->p->mm->lock);
   if (mappages(new, tfva, PGSIZE, (uint64)t->trapframe, PTE_R | PTE_W) < 0) {
     panic("transfer trapframe failed\n");
   }

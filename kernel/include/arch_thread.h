@@ -32,12 +32,22 @@ uint64 arch_thread_kstack(int idx);
 int arch_thread_ctx_setup(struct tcb *t);
 
 /* give a joined thread its trapframe (riscv: pick a free slot in
- * the per-process user-VA window and map it -- needs p->mm.lock
+ * the per-process user-VA window and map it -- needs p->mm->lock
  * held; loongarch: nothing, it sits on the kstack). Returns 0,
  * -EAGAIN (window full), or -1. */
 int arch_thread_tf_alloc(struct tcb *t);
 
-/* release the trapframe of a dying thread (p->mm.lock held) */
+/* re-target the leader's trapframe when its process switches to a
+ * SHARED mm (cross-process CLONE_VM): riscv's trapframe lives in a
+ * per-mm VA window -- release the slot from the table it was
+ * allocated against (oldpt, NOT t->p->mm, which is already the
+ * shared one) and take a fresh slot in the shared table; the caller
+ * rebuilds the register image on the fresh page. loongarch keeps
+ * trapframes on kstacks and needs nothing. Returns 0, or -ENOMEM
+ * if the window is full. */
+int arch_thread_tf_retarget(struct tcb *t, pagetable_t oldpt);
+
+/* release the trapframe of a dying thread (p->mm->lock held) */
 void arch_thread_tf_free(struct tcb *t);
 
 /* exec: carry t's trapframe over to the fresh pagetable */

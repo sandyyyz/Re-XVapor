@@ -81,7 +81,9 @@ struct proc {
   struct list_head sibling_list; // its sibling  
 // thread group
   struct thread_group tg;
-  struct mm_struct mm;
+  /* the mm is a separate object (CLONE_VM sharers point at the
+   * SAME mm; own allocproc-created mms are freed in freeproc) */
+  struct mm_struct *mm;
 
   struct rlimit rlim[RLIM_NLIMITS];
 

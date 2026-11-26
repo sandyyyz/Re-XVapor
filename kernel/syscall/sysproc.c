@@ -44,7 +44,7 @@ uint64 sys_clock_nanosleep(void) {
   argaddr(2, &addr0);
   argaddr(3, &addr1);
 
-  if (copyin(myproc()->mm.pagetable, (char *)&req, addr0, sizeof(struct timespec)) < 0)
+  if (copyin(myproc()->mm->pagetable, (char *)&req, addr0, sizeof(struct timespec)) < 0)
     return -1;
 
   rticks = TIMESPEC2TICKS(req);
@@ -73,7 +73,7 @@ uint64 sys_clock_nanosleep(void) {
             // rem.tv_sec = (ticks - ticks0) / TICKS_PER_SECOND;
             // rem.tv_nsec = ((ticks - ticks0) % TICKS_PER_SECOND) * 1000000000 / TICKS_PER_SECOND;
             TICKS2TIMESPEC(ticks - ticks0, rem);
-            copyout(p->mm.pagetable, addr1, (char *)&rem, sizeof(rem));
+            copyout(p->mm->pagetable, addr1, (char *)&rem, sizeof(rem));
           }
           release(&tickslock);
           return -1;
@@ -83,7 +83,7 @@ uint64 sys_clock_nanosleep(void) {
   if(addr1) {
     rem.tv_sec = 0;
     rem.tv_nsec = 0;
-    if (copyout(p->mm.pagetable, addr1, (char *)&rem, sizeof(struct timespec)) < 0) {
+    if (copyout(p->mm->pagetable, addr1, (char *)&rem, sizeof(struct timespec)) < 0) {
       Warn("sys_clock_nanosleep: copyout failed\n");
       release(&tickslock);
       return -1;
@@ -117,7 +117,7 @@ uint64 sys_nanosleep(void)
     struct timespec req, rem;
     argaddr(0, &addr0);
     argaddr(1, &addr1);
-    if (copyin(p->mm.pagetable, (char *)&req, addr0, sizeof(struct timespec)) < 0)
+    if (copyin(p->mm->pagetable, (char *)&req, addr0, sizeof(struct timespec)) < 0)
         return -1;
 
     rticks = TIMESPEC2TICKS(req);
@@ -131,7 +131,7 @@ uint64 sys_nanosleep(void)
               // rem.tv_sec = (ticks - ticks0) / TICKS_PER_SECOND;
               // rem.tv_nsec = ((ticks - ticks0) % TICKS_PER_SECOND) * 1000000000 / TICKS_PER_SECOND;
               TICKS2TIMESPEC(ticks - ticks0, rem);
-              copyout(p->mm.pagetable, addr1, (char *)&rem, sizeof(rem));
+              copyout(p->mm->pagetable, addr1, (char *)&rem, sizeof(rem));
             }
             release(&tickslock);
             return -1;
@@ -141,7 +141,7 @@ uint64 sys_nanosleep(void)
     if(addr1) {
       rem.tv_sec = 0;
       rem.tv_nsec = 0;
-      if (copyout(p->mm.pagetable, addr1, (char *)&rem, sizeof(struct timespec)) < 0) {
+      if (copyout(p->mm->pagetable, addr1, (char *)&rem, sizeof(struct timespec)) < 0) {
         Warn("sys_nanosleep: copyout failed\n");
         release(&tickslock);
         return -1;
@@ -213,13 +213,13 @@ sys_setitimer(void)
     release(&p->itimer_lock);
     iticks2timeval(left, &old.it_value);
     iticks2timeval(interval, &old.it_interval);
-    if(copyout(p->mm.pagetable, olda, (char *)&old, sizeof(old)) < 0)
+    if(copyout(p->mm->pagetable, olda, (char *)&old, sizeof(old)) < 0)
       return -EFAULT;
   }
 
   if(newa) {
     uint vt, iv, now;
-    if(copyin(p->mm.pagetable, (char *)&it, newa, sizeof(it)) < 0)
+    if(copyin(p->mm->pagetable, (char *)&it, newa, sizeof(it)) < 0)
       return -EFAULT;
     if(it.it_value.tv_sec < 0 || it.it_value.tv_usec < 0 ||
        it.it_interval.tv_sec < 0 || it.it_interval.tv_usec < 0)
@@ -294,7 +294,7 @@ sys_getitimer(void)
   release(&p->itimer_lock);
   iticks2timeval(left, &curr.it_value);
   iticks2timeval(interval, &curr.it_interval);
-  if(copyout(p->mm.pagetable, curra, (char *)&curr, sizeof(curr)) < 0)
+  if(copyout(p->mm->pagetable, curra, (char *)&curr, sizeof(curr)) < 0)
     return -EFAULT;
   return 0;
 }
@@ -646,7 +646,7 @@ uint64 sys_prlimit64(void) {
   // printf("[sys_prlimit64] pid: %d, resource: %d, new_limit_addr: %p, old_limit_addr: %p\n", pid, resource, new_limit_addr, old_limit_addr);
 
   if(new_limit_addr) {
-    if(copyin(myproc()->mm.pagetable, (char *)&new_limit64, new_limit_addr, sizeof(struct rlimit)) < 0) {
+    if(copyin(myproc()->mm->pagetable, (char *)&new_limit64, new_limit_addr, sizeof(struct rlimit)) < 0) {
       printf("[sys_prlimit64] copyin new_limit failed\n");
       return -1;
     }
@@ -666,7 +666,7 @@ uint64 sys_prlimit64(void) {
 
   if (!ret && old_limit_addr) {
     rlim_to_rlim64(&old_limit, &old_limit64);
-    if (copyout(myproc()->mm.pagetable, old_limit_addr, (char *) &old_limit64, sizeof(old_limit64)) < 0) {
+    if (copyout(myproc()->mm->pagetable, old_limit_addr, (char *) &old_limit64, sizeof(old_limit64)) < 0) {
         ret = -EFAULT;
     }
   }
@@ -767,7 +767,7 @@ uint64 sys_futex(void) {
   arguint32(5, &val3);
 
   if(futex_need_timeout(futex_op) && timeout_addr) {
-      if (copyin(myproc()->mm.pagetable, (char *)&timeout, timeout_addr, sizeof(struct timespec)) < 0) {
+      if (copyin(myproc()->mm->pagetable, (char *)&timeout, timeout_addr, sizeof(struct timespec)) < 0) {
           Warn("sys_futex: copyin timeout failed\n");
           return -1;
       }

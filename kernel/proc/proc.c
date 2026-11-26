@@ -392,13 +392,20 @@ allocproc(void)
   
   strcpy(p->cinfo.path, "/");
   // state
-  // mm_struct
-  initlock(&p->mm.lock, "mm_lock");
-  p->mm.pagetable = proc_pagetable(p);
-  p->mm.mmid = __sync_fetch_and_add(&mm_next_id, 1);
-  p->mm.asid = mm_alloc_asid();
-  INIT_LIST_HEAD(&p->mm.vma_list);
-  p->mm.max_vma = MMAP_MAX_ADDR_START;
+  // mm_struct: a separate object (CLONE_VM sharers may point at
+  // the SAME mm -- see do_clone; freed by the last user in freeproc)
+  if((p->mm = kmalloc(sizeof(struct mm_struct))) == 0) {
+    release(&p->lock);
+    return 0;
+  }
+  memset(p->mm, 0, sizeof(struct mm_struct));
+  p->mm->refcnt = 1;
+  initlock(&p->mm->lock, "mm_lock");
+  p->mm->pagetable = proc_pagetable(p);
+  p->mm->mmid = __sync_fetch_and_add(&mm_next_id, 1);
+  p->mm->asid = mm_alloc_asid();
+  INIT_LIST_HEAD(&p->mm->vma_list);
+  p->mm->max_vma = MMAP_MAX_ADDR_START;
 
   memset(p->rlim, 0, sizeof(p->rlim));
   for (int i = 0; i < RLIM_NLIMITS; i++) {
@@ -485,15 +492,26 @@ void freeproc(struct proc *p)
   /* release any VMA descriptors still attached (fork failure paths,
    * or a process that never ran proc_exit): writes back file pages and
    * drops the file references the VMAs held */
-  freeprocvm(p);
-
-  // have unmmaped threads' trapframe in free_thread
-  // so needn't free them again
-  if(p->mm.pagetable)
-    proc_freepagetable(p->mm.pagetable, p->sz, 0);
-  // the list??
+  /* b18: the mm's LAST user tears it down. refcnt counts the
+   * processes that still owe a freeproc for this mm (a live or
+   * zombie owner plus every CLONE_VM sharer): the atomic
+   * decrement elects exactly one freeproc to do the teardown --
+   * fork-failure paths (exclusive mm, count 1) included. Earlier is
+   * not possible: the per-thread trapframe pages are only unmapped
+   * by free_thread above (tearing the table down at proc_exit
+   * left their leaves in it and panicked freewalk). Shared mms
+   * stay fully alive for the survivors; file-page writeback runs
+   * once, with the last one. */
+  if(p->mm && __sync_sub_and_fetch(&p->mm->refcnt, 1) == 0) {
+    freeprocvm(p);
+    // have unmmaped threads' trapframe in free_thread
+    // so needn't free them again
+    if(p->mm->pagetable)
+      proc_freepagetable(p->mm->pagetable, p->sz, 0);
+    kfree(p->mm);
+  }
+  p->mm = 0;
   p->tg.group_leader = NULL;
-  p->mm.pagetable = 0;
   p->sz = 0;
   /* release the pid only now, when the process slot is finally
    * reclaimed (after the zombie was reaped): while a process is a
@@ -582,14 +600,14 @@ userinit(void)
   // allocate one user page and copy initcode's instructions
   // and data into it.
   uint64 sz = PGROUNDUP(initcode_len);
-  uvmfirst(p->mm.pagetable, initcode, initcode_len);
+  uvmfirst(p->mm->pagetable, initcode, initcode_len);
 
   uint64 sz1;
-  if((sz1 = uvmalloc(p->mm.pagetable, sz, sz + 8 * PGSIZE, PTE_W)) == 0) {
+  if((sz1 = uvmalloc(p->mm->pagetable, sz, sz + 8 * PGSIZE, PTE_W)) == 0) {
     panic("userinit: uvmalloc failed");
   }
   sz = sz1;
-  uvmclear(p->mm.pagetable, sz - 8 * PGSIZE); // clear the stack guard page  
+  uvmclear(p->mm->pagetable, sz - 8 * PGSIZE); // clear the stack guard page  
 
   p->sz = sz; // TODO: how large?? maybe bug here
 
@@ -618,11 +636,11 @@ growproc(int n)
 
   sz = p->sz;
   if(n > 0){
-    if((sz = uvmalloc(p->mm.pagetable, sz, sz + n, PTE_W)) == 0) {
+    if((sz = uvmalloc(p->mm->pagetable, sz, sz + n, PTE_W)) == 0) {
       return -1;
     }
   } else if(n < 0){
-    sz = uvmdealloc(p->mm.pagetable, sz, sz + n);
+    sz = uvmdealloc(p->mm->pagetable, sz, sz + n);
   }
   p->sz = sz;
   return 0;
@@ -639,7 +657,7 @@ fork(void)
   if((np = create_proc()) == 0) {
     return -1;
   }
-  if(uvmcopy(p->mm.pagetable, np->mm.pagetable, p->sz) < 0){
+  if(uvmcopy(p->mm->pagetable, np->mm->pagetable, p->sz) < 0){
     freeproc(np);
     release(&np->lock);
     return -1;
@@ -647,11 +665,11 @@ fork(void)
   np->sz = p->sz;
   
   // copy vma
-  acquire(&p->mm.lock);
-  acquire(&np->mm.lock);
+  acquire(&p->mm->lock);
+  acquire(&np->mm->lock);
   if(proc_copy_vma(p, np) < 0){
-    release(&np->mm.lock);
-    release(&p->mm.lock);
+    release(&np->mm->lock);
+    release(&p->mm->lock);
     freeproc(np);
     release(&np->lock);
     return -1;
@@ -660,14 +678,14 @@ fork(void)
    * copy the faulted-in pages so the child actually sees the parent's
    * data (it used to fault into fresh zero pages instead) */
   if(proc_copy_vma_pages(p, np) < 0){
-    release(&np->mm.lock);
-    release(&p->mm.lock);
+    release(&np->mm->lock);
+    release(&p->mm->lock);
     freeproc(np);
     release(&np->lock);
     return -1;
   }
-  release(&np->mm.lock);
-  release(&p->mm.lock);
+  release(&np->mm->lock);
+  release(&p->mm->lock);
 
   // TODO: let's just copy the leader thread right now
   // copy saved user registers.
@@ -786,7 +804,7 @@ int do_clone(int flags, uint64 stack, uint64 ptid, uint64 tls, uint64 ctid)
     t->trapframe->tp = tls; // set the tp register
   }
   if(flags & CLONE_CHILD_SETTID) {
-    if(copyout(p->mm.pagetable, ctid, (char *)&t->tid, sizeof(t->tid)) < 0) {
+    if(copyout(p->mm->pagetable, ctid, (char *)&t->tid, sizeof(t->tid)) < 0) {
       goto bad;
     }
     t->set_child_tid = ctid; // for debug
@@ -806,7 +824,7 @@ int do_clone(int flags, uint64 stack, uint64 ptid, uint64 tls, uint64 ctid)
   }
   if(flags & CLONE_PARENT_SETTID) {
     // set the parent tid
-    if(copyout(p->mm.pagetable, ptid, (char *)&t->tid, sizeof(t->tid)) < 0) {
+    if(copyout(p->mm->pagetable, ptid, (char *)&t->tid, sizeof(t->tid)) < 0) {
       goto bad;
     }
   }
@@ -821,16 +839,76 @@ int do_clone(int flags, uint64 stack, uint64 ptid, uint64 tls, uint64 ctid)
     create a process
   */
   if((flags & CLONE_VM) && !(flags & CLONE_VFORK)) {
-    /* Cross-process CLONE_VM shares the address space, which needs mm
-     * reference counting to free safely; the old code just overwrote
-     * np's pagetable pointer (leaking it) and let both processes free
-     * the same page tables on exit (double free). Reject it until mm
-     * sharing is implemented properly; note CLONE_THREAD implies
-     * CLONE_VM and is handled in the in-process branch above. */
-    release(&t->lock);
-    freeproc(np);
-    release(&np->lock);
-    return -1;
+    /* b18: cross-process CLONE_VM -- the child shares the WHOLE mm
+     * (pagetable, VMA list, lock, asid, tlb_gen), like Linux. The
+     * last user tears it down in proc_exit. A stack argument is
+     * REQUIRED: without one the child would run on the very pages
+     * of the parent's stack (same pagetable, same saved sp).
+     * CLONE_THREAD implies CLONE_VM but is handled by the
+     * in-process branch far above; CLONE_VM|CLONE_VFORK keeps its
+     * fork-copy semantics (see below). */
+    if(stack == 0) {
+      release(&t->lock);
+      freeproc(np);
+      release(&np->lock);
+      return -EINVAL;
+    }
+    /* the allocproc-made mm is switched out for a share of the
+     * parent's -- keep the pointer so the old one can be freed
+     * after the trapframe re-target */
+    mm_struct_t *npmm = np->mm;
+
+    /* take the share FIRST: tf_retarget below must find the shared
+     * table through t->p->mm */
+    acquire(&p->mm->lock);
+    __sync_fetch_and_add(&p->mm->refcnt, 1);
+    release(&p->mm->lock);
+    np->mm = p->mm;
+    np->sz = p->sz;
+
+    /* re-establish the leader's trapframe against the SHARED table:
+     * riscv's lives in a per-mm VA window that was allocated
+     * against the (about-to-be-freed) allocproc table -- without
+     * this the child would return to user through a freed window
+     * (or resurrect the PARENT's trapframe). MUST run before the
+     * old table is freed: tf_retarget's tf_free unmaps the leader's
+     * slot from it (freewalk: leaf otherwise). */
+    if(arch_thread_tf_retarget(t, npmm->pagetable) < 0) {
+      /* window full / out of memory: put np back on its own mm,
+       * drop the share, and fail like the other paths */
+      np->mm = npmm;
+      __sync_fetch_and_add(&p->mm->refcnt, -1);
+      release(&t->lock);
+      freeproc(np);
+      release(&np->lock);
+      return -ENOMEM;
+    }
+
+    /* the old table now holds only the arch's own regions */
+    proc_freepagetable(npmm->pagetable, 0, 0);
+    kfree(npmm);
+    /* the fresh trapframe page is ZERO: rebuild the child's
+     * register image on it -- the parent's live trapframe, the
+     * fork()-style a0=0, the caller's stack, and the TLS pointer,
+     * exactly as the early path set them up on the (now-gone)
+     * allocproc trapframe */
+    {
+      struct tcb *cur = mythread();
+      *(t->trapframe) = *(cur->trapframe);
+      fpu_save(&t->context);
+      t->trapframe->a0 = 0;
+      if(stack)
+        t->trapframe->sp = stack;
+      if(flags & CLONE_SETTLS)
+        t->trapframe->tp = tls;
+    }
+    /* the child runs on its own stack (the stack argument was
+     * written into the trapframe above), everything else -- the
+     * register image included -- is a copy of the parent's */
+    /* fall through to the common process-registration tail below
+     * (share_done): fd inheritance etc. all apply to the shared-mm
+     * child exactly as to a fork child */
+    goto share_done;
   }
   /* CLONE_VM|CLONE_VFORK (glibc posix_spawn and vfork(2)) is served
    * as a PLAIN FORK: the child gets a COPY of the address space
@@ -847,7 +925,7 @@ int do_clone(int flags, uint64 stack, uint64 ptid, uint64 tls, uint64 ctid)
    * cleanup (waitpid) treats the child like any fork.
    * CLONE_VFORK alone (without CLONE_VM) is folded in here too --
    * same reasoning, minus the sharing. */
-  if(uvmcopy(p->mm.pagetable, np->mm.pagetable, p->sz) < 0){
+  if(uvmcopy(p->mm->pagetable, np->mm->pagetable, p->sz) < 0){
     release(&t->lock);
     freeproc(np);
     release(&np->lock);
@@ -864,19 +942,20 @@ int do_clone(int flags, uint64 stack, uint64 ptid, uint64 tls, uint64 ctid)
     release(&np->lock);
     return -1;
   }
-  acquire(&p->mm.lock);
-  acquire(&np->mm.lock);
+  acquire(&p->mm->lock);
+  acquire(&np->mm->lock);
   if(proc_copy_vma_pages(p, np) < 0) {
-    release(&np->mm.lock);
-    release(&p->mm.lock);
+    release(&np->mm->lock);
+    release(&p->mm->lock);
     release(&t->lock);
     freeproc(np);
     release(&np->lock);
     return -1;
   }
-  release(&np->mm.lock);
-  release(&p->mm.lock);
+  release(&np->mm->lock);
+  release(&p->mm->lock);
   np->sz = p->sz;
+share_done:
   // increment reference counts on open file descriptors.
   // child process "open" the files
   for(i = 0; i < NOFILE; i++)
@@ -975,7 +1054,11 @@ void proc_exit(int status)
       p->ofile[fd] = 0;
     }
   }
-  freeprocvm(p);
+  /* b18: a zombie keeps its mm share -- cross-process CLONE_VM
+   * survivors may still be using the mm, and the zombie itself
+   * does not touch user memory again. The teardown (writeback,
+   * page tables, the mm object) happens in freeproc, which also
+   * serves fork-failure paths -- see there for the last-user rule. */
 
   memset(&p->cinfo, 0, sizeof(p->cinfo));
 
@@ -1035,7 +1118,7 @@ wait_one(uint64 addr)
         if(pp->state == ZOMBIE){
           // Found one.
           pid = pp->pid;
-          if(addr != 0 && copyout(p->mm.pagetable, addr, (char *)&pp->xstate,
+          if(addr != 0 && copyout(p->mm->pagetable, addr, (char *)&pp->xstate,
                                   sizeof(pp->xstate)) < 0) {
             release(&pp->lock);
             release(&wait_lock);
@@ -1087,7 +1170,7 @@ pid_t wait4(pid_t pid, uint64 pstatus, int options) {
         havekids = 1;
         if(pp->state == ZOMBIE){
           // Found target child process.
-          if(pstatus != 0 && copyout(p->mm.pagetable, pstatus, (char *)&pp->xstate,
+          if(pstatus != 0 && copyout(p->mm->pagetable, pstatus, (char *)&pp->xstate,
                                   sizeof(pp->xstate)) < 0) {
             release(&pp->lock);
             release(&wait_lock);
@@ -1215,7 +1298,7 @@ either_copyout(int user_dst, uint64 dst, void *src, uint64 len)
 {
   struct proc *p = myproc();
   if(user_dst){
-    return copyout(p->mm.pagetable, dst, src, len);
+    return copyout(p->mm->pagetable, dst, src, len);
   } else {
     memmove((char *)dst, src, len);
     return 0;
@@ -1230,7 +1313,7 @@ either_copyin(void *dst, int user_src, uint64 src, uint64 len)
 {
   struct proc *p = myproc();
   if(user_src){
-    return copyin(p->mm.pagetable, dst, src, len);
+    return copyin(p->mm->pagetable, dst, src, len);
   } else {
     memmove(dst, (char*)src, len);
     return 0;

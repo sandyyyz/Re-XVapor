@@ -91,7 +91,7 @@ uint64 sys_times(void){
         }
         release(&p->lock);
     }
-    if (copyout(curr_p->mm.pagetable, utms, (char *)&ptms, sizeof(ptms)) < 0)
+    if (copyout(curr_p->mm->pagetable, utms, (char *)&ptms, sizeof(ptms)) < 0)
         return -1;
     return ptms.tms_utime + ptms.tms_stime;
 }
@@ -102,7 +102,7 @@ sys_uname(void)
     uint64 addr;
     argaddr(0, &addr);
 
-    if (copyout(myproc()->mm.pagetable, addr, (char *)&g_uts, sizeof(g_uts)) < 0)
+    if (copyout(myproc()->mm->pagetable, addr, (char *)&g_uts, sizeof(g_uts)) < 0)
         return -1;
     return 0;
 }
@@ -125,7 +125,7 @@ sys_gettimeofday(void)
     ts.tv_sec = t / CLK_FREQ;
     ts.tv_usec = (t % CLK_FREQ) * 1000000 / CLK_FREQ;
     // printf("%d  %d\n",ts.tv_sec,ts.tv_usec);
-    if (copyout(myproc()->mm.pagetable, addr, (char *)&ts, sizeof(struct timeval)) < 0)
+    if (copyout(myproc()->mm->pagetable, addr, (char *)&ts, sizeof(struct timeval)) < 0)
         return -1;
     return 0;
 }
@@ -191,7 +191,7 @@ uint64 sys_getrandom(void)
         return -1;
     for (uint64 i = 0; i < buflen; i++)
         buf[i] = randkernel();
-    if (copyout(myproc()->mm.pagetable, addr, buf, buflen) < 0) {
+    if (copyout(myproc()->mm->pagetable, addr, buf, buflen) < 0) {
         kfree(buf); /* was leaked: a repeatable bad user pointer
                        exhausted the kernel heap */
         return -EFAULT;
@@ -264,7 +264,7 @@ uint64 sys_ppoll() {
     if (nfds > MAX_POLL_FDS)
         return -EINVAL;
     if (nfds > 0 &&
-        copyin(p->mm.pagetable, (char *)kfds, fds_addr,
+        copyin(p->mm->pagetable, (char *)kfds, fds_addr,
                nfds * sizeof(kfds[0])) < 0)
         return -EFAULT;
 
@@ -285,7 +285,7 @@ uint64 sys_ppoll() {
 
     if (tmo_addr) {
         struct timespec ts;
-        if (copyin(p->mm.pagetable, (char *)&ts, tmo_addr, sizeof(ts)) < 0) {
+        if (copyin(p->mm->pagetable, (char *)&ts, tmo_addr, sizeof(ts)) < 0) {
             n = -EFAULT;
             goto out;
         }
@@ -302,7 +302,7 @@ uint64 sys_ppoll() {
     }
 
     if (sigmask_addr) {
-        if (copyin(p->mm.pagetable, (char *)&set, sigmask_addr,
+        if (copyin(p->mm->pagetable, (char *)&set, sigmask_addr,
                    sizeof(set)) < 0) {
             n = -EFAULT;
             goto out;
@@ -353,7 +353,7 @@ uint64 sys_ppoll() {
     }
 
     if (n >= 0 && nfds > 0 &&
-        copyout(p->mm.pagetable, fds_addr, (char *)kfds,
+        copyout(p->mm->pagetable, fds_addr, (char *)kfds,
                 nfds * sizeof(kfds[0])) < 0)
         n = -EFAULT;
 
@@ -376,7 +376,7 @@ uint64 sys_clock_gettime() {
 
     volatile struct timespec ts;
     ts = TIME2TIMESPEC(arch_clock());
-    if(copyout(myproc()->mm.pagetable, tp, (char *)&ts, sizeof(ts)) < 0)
+    if(copyout(myproc()->mm->pagetable, tp, (char *)&ts, sizeof(ts)) < 0)
         return -1;
     return 0;
 }
@@ -388,7 +388,7 @@ uint64 sys_syslog(void) {
     argaddr(1, &addr);
 
     char buf[128];
-    if (copyin(myproc()->mm.pagetable, buf, addr, sizeof(buf)) < 0) {
+    if (copyin(myproc()->mm->pagetable, buf, addr, sizeof(buf)) < 0) {
         return -1;
     }
     /* user bytes carry no NUL guarantee: 128 non-zero bytes would run
@@ -415,7 +415,7 @@ uint64 sys_rt_sigsuspend(void)
     argaddr(0, &mask_addr);
     if (mask_addr == 0)
         return -EFAULT;
-    if (copyin(p->mm.pagetable, (char *)&set, mask_addr, sizeof(set)) < 0)
+    if (copyin(p->mm->pagetable, (char *)&set, mask_addr, sizeof(set)) < 0)
         return -EFAULT;
     /* SIGKILL/SIGSTOP must remain deliverable */
     sig_del_set_mask(set, sig_gen_mask(SIGKILL) | sig_gen_mask(SIGSTOP));
@@ -456,7 +456,7 @@ uint64 sys_sysinfo(void) {
     info.freeswap = 0; // not supported
     info.procs = procs_cnt();
     
-    if (copyout(myproc()->mm.pagetable, addr, (char *)&info, sizeof(info)) < 0) {
+    if (copyout(myproc()->mm->pagetable, addr, (char *)&info, sizeof(info)) < 0) {
         return -1;
     }
     

@@ -33,7 +33,7 @@ uint64 sys_sigaction() {
     argaddr(1, &act_addr);
     argaddr(2, &oldact_addr);
     if(act_addr) {
-        if(copyin(p->mm.pagetable, (char*) &act, act_addr, sizeof(act)) < 0) {
+        if(copyin(p->mm->pagetable, (char*) &act, act_addr, sizeof(act)) < 0) {
             return -1;
         }
     }
@@ -41,7 +41,7 @@ uint64 sys_sigaction() {
     if(!ret && oldact_addr) {
         /* was (char*)&oldact_addr (the ADDRESS of the pointer, 8 bytes of
          * kernel stack leaked to userspace and garbage in oldact) */
-        if(copyout(p->mm.pagetable, oldact_addr, (char*) &oldact, sizeof(oldact)) < 0) {
+        if(copyout(p->mm->pagetable, oldact_addr, (char*) &oldact, sizeof(oldact)) < 0) {
             return -1;
         }
     }
@@ -72,13 +72,13 @@ uint64 sys_rt_sigprocmask() {
         return -1;
     }
     if(set_addr) {
-        if(copyin(myproc()->mm.pagetable, (char*) &set, set_addr, sizeof(set)) < 0) {
+        if(copyin(myproc()->mm->pagetable, (char*) &set, set_addr, sizeof(set)) < 0) {
             return -1;
         }
     }
     ret = do_sigprocmask(how, set_addr ? &set : NULL, oldset_addr ? &oldset : NULL);
     if(!ret && oldset_addr) {
-        if(copyout(myproc()->mm.pagetable, oldset_addr, (char*) &oldset, sizeof(oldset)) < 0) {
+        if(copyout(myproc()->mm->pagetable, oldset_addr, (char*) &oldset, sizeof(oldset)) < 0) {
             return -1;
         }
     }
@@ -140,10 +140,10 @@ uint64 sys_sigtimedwait(void) {
 
     if(!set_addr)
         return -EINVAL;
-    if(copyin(myproc()->mm.pagetable, (char*) &set, set_addr, sizeof(set)) < 0)
+    if(copyin(myproc()->mm->pagetable, (char*) &set, set_addr, sizeof(set)) < 0)
         return -EFAULT;
     if(timeout_addr) {
-        if(copyin(myproc()->mm.pagetable, (char*) &timeout, timeout_addr, sizeof(timeout)) < 0)
+        if(copyin(myproc()->mm->pagetable, (char*) &timeout, timeout_addr, sizeof(timeout)) < 0)
             return -EFAULT;
     }
 
@@ -152,7 +152,7 @@ uint64 sys_sigtimedwait(void) {
         return ret;
     }
     if(info_addr) {
-        if(copyout(myproc()->mm.pagetable, info_addr, (char*) &info, sizeof(info)) < 0)
+        if(copyout(myproc()->mm->pagetable, info_addr, (char*) &info, sizeof(info)) < 0)
             return -EFAULT;
     }
     return ret;

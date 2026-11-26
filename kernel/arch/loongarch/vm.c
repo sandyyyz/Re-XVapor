@@ -56,11 +56,11 @@ tlb_fill(uint64 badv)
   uint64 e0 = 0, e1 = 0;
   struct proc *p = myproc();
 
-  if(p && p->mm.pagetable) {
-    uint64 pa = walkaddr(p->mm.pagetable, base);
+  if(p && p->mm->pagetable) {
+    uint64 pa = walkaddr(p->mm->pagetable, base);
     if(pa)
       e0 = TLBELO(pa);
-    pa = walkaddr(p->mm.pagetable, base + 0x1000);
+    pa = walkaddr(p->mm->pagetable, base + 0x1000);
     if(pa)
       e1 = TLBELO(pa);
   }

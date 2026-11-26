@@ -29,6 +29,11 @@ typedef struct mm_struct {
      * process migrating between cpus never resumes on stale
      * entries (see docs/FIXES.md b16) */
     volatile uint64 tlb_gen;
+    /* cross-process CLONE_VM shares the WHOLE mm (pagetable, VMA
+     * list, lock, asid, gen): the owning process allocates it, the
+     * sharers' p->mm point at the same object. Freed by the LAST
+     * user (b18). */
+    volatile int refcnt;
 } mm_struct_t;
 extern uint64 mm_next_id;
 uint64 mm_alloc_asid(void);  /* kernel/proc/proc.c */

@@ -25,7 +25,7 @@ int do_ioctl(struct file *f, uint64 op, uint64 arg) {
             if (arg == 0) {
                 return -1;
             }
-            if (copyout(myproc()->mm.pagetable, arg, (char *)&kernel_termios, sizeof(kernel_termios)) < 0) {
+            if (copyout(myproc()->mm->pagetable, arg, (char *)&kernel_termios, sizeof(kernel_termios)) < 0) {
                 return -1;
             }
             /* return 1 ... see glibc src
@@ -61,7 +61,7 @@ RETURN VALUE
             if (arg == 0) {
                 return -1;
             }
-            if (copyin(myproc()->mm.pagetable, (char *)&kernel_termios, arg, sizeof(kernel_termios)) < 0) {
+            if (copyin(myproc()->mm->pagetable, (char *)&kernel_termios, arg, sizeof(kernel_termios)) < 0) {
                 return -1;
             }
             break;
@@ -70,7 +70,7 @@ RETURN VALUE
             if (arg == 0) {
                 return -1;
             }
-            if (copyout(myproc()->mm.pagetable, arg, (char *)&kernel_winsize, sizeof(kernel_winsize)) < 0) {
+            if (copyout(myproc()->mm->pagetable, arg, (char *)&kernel_winsize, sizeof(kernel_winsize)) < 0) {
                 return -1;
             }
             break;
@@ -79,7 +79,7 @@ RETURN VALUE
         //     if (arg == 0) {
         //         return -1;
         //     }
-        //     if (copyout(myproc()->mm.pagetable, arg, (char *)&myproc()->pgid, sizeof(myproc()->pgid)) < 0) {
+        //     if (copyout(myproc()->mm->pagetable, arg, (char *)&myproc()->pgid, sizeof(myproc()->pgid)) < 0) {
         //         return -1;
         //     }
             break;

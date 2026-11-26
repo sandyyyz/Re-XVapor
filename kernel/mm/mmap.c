@@ -68,7 +68,7 @@ static void shmem_put(struct shmem *s)
 }
 
 /* fill a freshly-placed VMA_SHMEM: create the shared page set and
- * map it eagerly into p. Call with p->mm.lock held and the vma
+ * map it eagerly into p. Call with p->mm->lock held and the vma
  * linked into the list (kalloc/mappages do not sleep). On failure
  * the caller must undo the placement. */
 static int vma_init_shmem(struct proc *p, struct vma_struct *vma)
@@ -79,10 +79,10 @@ static int vma_init_shmem(struct proc *p, struct vma_struct *vma)
     if((vma->shmem = shmem_new(npages)) == 0)
         return -ENOMEM;
     for(i = 0; i < npages; i++) {
-        if(mappages(p->mm.pagetable, vma->vm_start + i * PGSIZE,
+        if(mappages(p->mm->pagetable, vma->vm_start + i * PGSIZE,
                     PGSIZE, (uint64)shmem_page(vma->shmem, i), flags) < 0) {
             while(i-- > 0)
-                uvmunmap(p->mm.pagetable, vma->vm_start + i * PGSIZE, 1, 0);
+                uvmunmap(p->mm->pagetable, vma->vm_start + i * PGSIZE, 1, 0);
             shmem_put(vma->shmem);
             vma->shmem = 0;
             return -ENOMEM;
@@ -113,7 +113,7 @@ static uint64 allocvma() {
  */
 struct vma_struct *find_vma(struct proc *p, uint64 addr) {
     struct vma_struct *vma;
-    list_for_each_entry(vma, &p->mm.vma_list, vma_list) {
+    list_for_each_entry(vma, &p->mm->vma_list, vma_list) {
         if (vma->vm_start <= addr && vma->vm_end > addr) {
             return vma;
         }
@@ -131,7 +131,7 @@ struct vma_struct *find_vma(struct proc *p, uint64 addr) {
  */
 int proc_copy_vma(struct proc *p, struct proc *np) {
     struct vma_struct *vma, *nvma, *tmp;
-    list_for_each_entry_safe(vma, tmp, &p->mm.vma_list, vma_list) {
+    list_for_each_entry_safe(vma, tmp, &p->mm->vma_list, vma_list) {
         if((nvma = (struct vma_struct *)allocvma()) == 0) {
             goto bad;
         }
@@ -143,13 +143,13 @@ int proc_copy_vma(struct proc *p, struct proc *np) {
             nvma->file->ref++;
         if (nvma->type == VMA_SHMEM && nvma->shmem)
             nvma->shmem->ref++; /* child shares the page set */
-        list_add_tail(&nvma->vma_list, &np->mm.vma_list);
+        list_add_tail(&nvma->vma_list, &np->mm->vma_list);
     }
     return 0;
 bad:
     /* np is a fresh process: its vma list contains only what we just
      * copied, so rolling the whole list back is safe */
-    list_for_each_entry_safe(nvma, tmp, &np->mm.vma_list, vma_list) {
+    list_for_each_entry_safe(nvma, tmp, &np->mm->vma_list, vma_list) {
         if (nvma->type == VMA_FILE && nvma->file) {
             nvma->file->ref--;
             nvma->file = 0;
@@ -171,8 +171,8 @@ bad:
  */
 void freeprocvm(struct proc *p) {
     struct vma_struct *vma, *next;
-    list_for_each_entry_safe(vma, next, &p->mm.vma_list, vma_list) {
-        mmap_writeback_unmapf(p, p->mm.pagetable, vma, vma->vm_end - vma->vm_start);
+    list_for_each_entry_safe(vma, next, &p->mm->vma_list, vma_list) {
+        mmap_writeback_unmapf(p, p->mm->pagetable, vma, vma->vm_end - vma->vm_start);
         /* drop the file-table reference the VMA held. fileclose()
          * decrements the ref and runs the full cleanup when it drops
          * to zero (plain ref-- leaked the ext4 file state) */
@@ -182,9 +182,9 @@ void freeprocvm(struct proc *p) {
         }
         struct shmem *s = (vma->type == VMA_SHMEM) ? vma->shmem : 0;
         vma->shmem = 0;
-        acquire(&p->mm.lock);
+        acquire(&p->mm->lock);
         list_del(&vma->vma_list);
-        release(&p->mm.lock);
+        release(&p->mm->lock);
         shmem_put(s); /* frees pages when the last sharer dies */
         kfree(vma);
         vma = 0;
@@ -203,26 +203,26 @@ void freeprocvm(struct proc *p) {
  * @param np child (destination)
  * @return 0 on success, -1 on allocation failure (child mappings may be
  *         partially copied; the caller aborts the fork)
- * @attention call with both p->mm.lock and np->mm.lock held
+ * @attention call with both p->mm->lock and np->mm->lock held
  */
 int proc_copy_vma_pages(struct proc *p, struct proc *np) {
     struct vma_struct *vma;
     uint64 va;
-    list_for_each_entry(vma, &p->mm.vma_list, vma_list) {
+    list_for_each_entry(vma, &p->mm->vma_list, vma_list) {
         if (vma->type == VMA_SHMEM) {
             /* shared anonymous mapping: map the SAME physical pages
              * (refcounted by the shmem object) instead of copying */
             uint64 flags = PROT2PTE_FLAGS(vma->prot) | PTE_U;
             uint64 i, npages = (vma->vm_end - vma->vm_start) / PGSIZE;
             for (i = 0; i < npages; i++) {
-                if (mappages(np->mm.pagetable, vma->vm_start + i * PGSIZE,
+                if (mappages(np->mm->pagetable, vma->vm_start + i * PGSIZE,
                              PGSIZE, (uint64)shmem_page(vma->shmem, i), flags) < 0)
                     return -1;
             }
             continue;
         }
         for (va = vma->vm_start; va < vma->vm_end; va += PGSIZE) {
-            pte_t *pte = walk(p->mm.pagetable, va, 0);
+            pte_t *pte = walk(p->mm->pagetable, va, 0);
             if (pte == 0 || (*pte & PTE_V) == 0)
                 continue; /* never faulted in */
             uint64 pa = PTE2PA(*pte);
@@ -231,7 +231,7 @@ int proc_copy_vma_pages(struct proc *p, struct proc *np) {
             if (mem == 0)
                 return -1;
             memmove(mem, (char *)pa, PGSIZE);
-            if (mappages(np->mm.pagetable, va, PGSIZE, (uint64)mem, flags) < 0) {
+            if (mappages(np->mm->pagetable, va, PGSIZE, (uint64)mem, flags) < 0) {
                 kfree(mem);
                 return -1;
             }
@@ -314,7 +314,7 @@ static void vma_unmap_pages(struct proc *p, pagetable_t pagetable,
 {
     struct file *fp = vma->file;
     uint64 va;
-    mm_tlb_dirty(&p->mm);
+    mm_tlb_dirty(p->mm);
 
     for(va = PGROUNDDOWN(from); va < to && va < vma->vm_end; va += PGSIZE) {
         pte_t *pte;
@@ -357,8 +357,8 @@ static uint64 do_mmap_fixed(uint64 addr, uint64 length, uint64 prot,
     if(addr < MMAP_END_ADDRESS || end > MMAP_MAX_ADDR_START)
         return -ENOMEM;
 
-    acquire(&p->mm.lock);
-    list_for_each_entry_safe(vma, tmp, &p->mm.vma_list, vma_list) {
+    acquire(&p->mm->lock);
+    list_for_each_entry_safe(vma, tmp, &p->mm->vma_list, vma_list) {
         uint64 lo = vma->vm_start < addr ? addr : vma->vm_start;
         uint64 hi = vma->vm_end > end ? end : vma->vm_end;
         if(lo >= hi)
@@ -375,13 +375,13 @@ static uint64 do_mmap_fixed(uint64 addr, uint64 length, uint64 prot,
             } else {
                 /* pool overflow: unmap inline is unsafe (file I/O
                  * sleeps); refuse rather than corrupt */
-                release(&p->mm.lock);
+                release(&p->mm->lock);
                 return -ENOMEM;
             }
         } else if(vma->vm_start < addr && vma->vm_end > end) {
             /* the range splits the vma in three: keep both tails */
             if((nvma = (struct vma_struct *)allocvma()) == 0) {
-                release(&p->mm.lock);
+                release(&p->mm->lock);
                 return -ENOMEM;
             }
             *nvma = *vma;
@@ -391,7 +391,7 @@ static uint64 do_mmap_fixed(uint64 addr, uint64 length, uint64 prot,
                 nvma->file->ref++;
             if(nvma->type == VMA_SHMEM && nvma->shmem)
                 nvma->shmem->ref++; /* split tail: another VMA */
-            list_add_tail(&nvma->vma_list, &p->mm.vma_list);
+            list_add_tail(&nvma->vma_list, &p->mm->vma_list);
             vma->vm_end = addr;
         } else if(vma->vm_start < addr) {
             /* keep the head */
@@ -402,11 +402,11 @@ static uint64 do_mmap_fixed(uint64 addr, uint64 length, uint64 prot,
             vma->vm_start = end;
         }
     }
-    release(&p->mm.lock);
+    release(&p->mm->lock);
 
     /* page cleanup outside the lock: file I/O sleeps */
     for(int i = 0; i < ndead; i++) {
-        vma_unmap_pages(p, p->mm.pagetable, dead[i], dead[i]->vm_start, dead[i]->vm_end);
+        vma_unmap_pages(p, p->mm->pagetable, dead[i], dead[i]->vm_start, dead[i]->vm_end);
         if(deadfile[i])
             fileclose(deadfile[i], 0);
         if(dead[i]->type == VMA_SHMEM) {
@@ -419,7 +419,7 @@ static uint64 do_mmap_fixed(uint64 addr, uint64 length, uint64 prot,
 
     if((vma = (struct vma_struct *)allocvma()) == 0)
         return -ENOMEM;
-    acquire(&p->mm.lock);
+    acquire(&p->mm->lock);
     vma->vm_start = addr;
     vma->vm_end = end;
     vma->valid = 1;
@@ -436,14 +436,14 @@ static uint64 do_mmap_fixed(uint64 addr, uint64 length, uint64 prot,
         vma->type = VMA_FILE;
         vma->file->ref++;
     }
-    list_add_tail(&vma->vma_list, &p->mm.vma_list);
+    list_add_tail(&vma->vma_list, &p->mm->vma_list);
     if(vma->type == VMA_SHMEM && vma_init_shmem(p, vma) < 0) {
         list_del(&vma->vma_list);
-        release(&p->mm.lock);
+        release(&p->mm->lock);
         kfree((void *)vma);
         return -ENOMEM;
     }
-    release(&p->mm.lock);
+    release(&p->mm->lock);
     return vma->vm_start;
 }
 
@@ -464,18 +464,18 @@ uint64 do_mmap(uint64 addr, uint64 length, uint64 prot, uint64 flags, uint64 fd,
     if((vma = (struct vma_struct *)allocvma()) == 0) {
         return -ENOMEM;
     }
-    acquire(&p->mm.lock);
-    /* validate the new range BEFORE touching p->mm.max_vma: the old
+    acquire(&p->mm->lock);
+    /* validate the new range BEFORE touching p->mm->max_vma: the old
      * code updated max_vma first and bailed out without restoring it,
      * permanently losing address space on every failed mmap */
-    uint64 new_max = PGROUNDDOWN(p->mm.max_vma - length);
+    uint64 new_max = PGROUNDDOWN(p->mm->max_vma - length);
     if(new_max < MMAP_END_ADDRESS) {
-        release(&p->mm.lock);
+        release(&p->mm->lock);
         Warn("mmap: out of memory\n");
         kfree((void *)vma);
         return -ENOMEM;
     }
-    vma->vm_end = PGROUNDDOWN(p->mm.max_vma);
+    vma->vm_end = PGROUNDDOWN(p->mm->max_vma);
     vma->vm_start = new_max;
     vma->valid = 1;
     vma->prot = prot;
@@ -483,7 +483,7 @@ uint64 do_mmap(uint64 addr, uint64 length, uint64 prot, uint64 flags, uint64 fd,
     vma->fd = fd;
     vma->file = fp;
     vma->offset = offset;
-    p->mm.max_vma = new_max;
+    p->mm->max_vma = new_max;
     if(IS_SHMEM_FLAGS(flags)) {
         vma->type = VMA_SHMEM;
     } else if(flags & MAP_ANONYMOUS) {
@@ -493,15 +493,15 @@ uint64 do_mmap(uint64 addr, uint64 length, uint64 prot, uint64 flags, uint64 fd,
         vma->type = VMA_FILE;
         vma->file->ref++;
     }
-    list_add_tail(&vma->vma_list, &p->mm.vma_list);
+    list_add_tail(&vma->vma_list, &p->mm->vma_list);
     if(vma->type == VMA_SHMEM && vma_init_shmem(p, vma) < 0) {
         list_del(&vma->vma_list);
-        p->mm.max_vma = vma->vm_end; /* placement rolled back */
-        release(&p->mm.lock);
+        p->mm->max_vma = vma->vm_end; /* placement rolled back */
+        release(&p->mm->lock);
         kfree((void *)vma);
         return -ENOMEM;
     }
-    release(&p->mm.lock);
+    release(&p->mm->lock);
     return vma->vm_start;
 }
 /**
@@ -516,7 +516,7 @@ int mmap_writeback_unmapf(struct proc *p, pagetable_t pgtable, struct vma_struct
     pte_t *pte;
     uint64 va;
     struct file *fp = vma->file;
-    mm_tlb_dirty(&p->mm);
+    mm_tlb_dirty(p->mm);
     for(va = PGROUNDDOWN(vma->vm_start); va < vma->vm_start + len  && va < vma->vm_end; va += PGSIZE) {
         /* walk() returns NULL when the intermediate page-table page was
          * never created (range never faulted in); that used to be a
@@ -539,9 +539,9 @@ int mmap_writeback_unmapf(struct proc *p, pagetable_t pgtable, struct vma_struct
         /* shmem pages are shared: unmap only, the object owns them */
         uvmunmap(pgtable, va, 1, vma->type != VMA_SHMEM);
     }
-    acquire(&p->mm.lock);
+    acquire(&p->mm->lock);
     vma->vm_start += len;
-    release(&p->mm.lock);
+    release(&p->mm->lock);
 
     return 0;
 }
@@ -551,58 +551,58 @@ int do_munmap(uint64 addr, int len) {
     struct vma_struct *vma;
 
     // TODO: 
-    // if we don't acquire &p->mm.lock, how can we protect the vma?...
+    // if we don't acquire &p->mm->lock, how can we protect the vma?...
     // but if we acquire it, here is a potential deadlock that another thread is holding the file inode lock
     // and waiting for the mm lock, and we are holding the mm lock and waiting for the file inode lock...
     // when we sleep and waiting file inode lock..
     // but is that possible?... maybe holding a spinlock when sleep is not always a bad thing...
     // just never hold a spinlock when sleep right now in thread_sched()...
 
-    acquire(&p->mm.lock);
+    acquire(&p->mm->lock);
     vma = find_vma(p, addr);
-    release(&p->mm.lock);
+    release(&p->mm->lock);
 
     if(vma == 0) {
-        // release(&p->mm.lock);
+        // release(&p->mm->lock);
         return -1;
     }
-    mmap_writeback_unmapf(p, p->mm.pagetable, vma, len);
+    mmap_writeback_unmapf(p, p->mm->pagetable, vma, len);
     // free vma if it's empty
-    acquire(&p->mm.lock);
+    acquire(&p->mm->lock);
     if(vma->vm_start >= vma->vm_end) {
         if(vma->type == VMA_FILE && vma->file) {
-            release(&p->mm.lock);
+            release(&p->mm->lock);
             fileclose(vma->file, 0);
             vma->file = 0;
-            acquire(&p->mm.lock);
+            acquire(&p->mm->lock);
         }
         if(vma->type == VMA_SHMEM) {
             struct shmem *s = vma->shmem;
             vma->shmem = 0;
             list_del(&vma->vma_list);
-            release(&p->mm.lock);
+            release(&p->mm->lock);
             shmem_put(s); /* frees pages when the last sharer dies */
-            acquire(&p->mm.lock);
+            acquire(&p->mm->lock);
         } else {
             list_del(&vma->vma_list);
         }
         kfree((void *)vma);
         /* recycle the address space: do_mmap carves mappings
-         * top-down from p->mm.max_vma and never looked back, so
+         * top-down from p->mm->max_vma and never looked back, so
          * repeated mmap/munmap cycles (lmbench lat_mmap hammers
          * them) exhausted the 1GB mmap window with spurious
          * out-of-memory. When a mapping is removed, pull max_vma
          * back up to the top of the remaining mappings. */
         {
             struct vma_struct *v, *top = 0;
-            list_for_each_entry(v, &p->mm.vma_list, vma_list) {
+            list_for_each_entry(v, &p->mm->vma_list, vma_list) {
                 if(top == 0 || v->vm_end > top->vm_end)
                     top = v;
             }
-            p->mm.max_vma = top ? top->vm_end : MMAP_MAX_ADDR_START;
+            p->mm->max_vma = top ? top->vm_end : MMAP_MAX_ADDR_START;
         }
     }
-    release(&p->mm.lock);
+    release(&p->mm->lock);
     return 0;
 }
 
@@ -658,7 +658,7 @@ static struct vma_struct *vma_split_range(struct proc *p, struct vma_struct *vma
     if(addr <= vma->vm_start && end >= vma->vm_end)
         return vma;             /* nothing to split off */
 
-    acquire(&p->mm.lock);
+    acquire(&p->mm->lock);
     /* head: [vma->vm_start, addr) stays, mid starts at addr */
     if(vma->vm_start < addr) {
         if((nvma = (struct vma_struct *)allocvma()) == 0)
@@ -670,7 +670,7 @@ static struct vma_struct *vma_split_range(struct proc *p, struct vma_struct *vma
             nvma->file->ref++;
         if(nvma->type == VMA_SHMEM && nvma->shmem)
             nvma->shmem->ref++;
-        list_add_tail(&nvma->vma_list, &p->mm.vma_list);
+        list_add_tail(&nvma->vma_list, &p->mm->vma_list);
         vma->vm_end = addr;
         mid = nvma;
     }
@@ -685,14 +685,14 @@ static struct vma_struct *vma_split_range(struct proc *p, struct vma_struct *vma
             nvma->file->ref++;
         if(nvma->type == VMA_SHMEM && nvma->shmem)
             nvma->shmem->ref++;
-        list_add_tail(&nvma->vma_list, &p->mm.vma_list);
+        list_add_tail(&nvma->vma_list, &p->mm->vma_list);
         mid->vm_end = end;
     }
-    release(&p->mm.lock);
+    release(&p->mm->lock);
     return mid;
 
 fail:
-    release(&p->mm.lock);
+    release(&p->mm->lock);
     return 0;
 }
 
@@ -703,11 +703,11 @@ int do_mprotect(uint64 addr, int size, int prot) {
     int pgnum;
     uint64 va = addr;
 
-    acquire(&p->mm.lock);
+    acquire(&p->mm->lock);
     vma = find_vma(p, addr);
     int inside_vma = (vma != 0 && vma->vm_start <= addr
                       && vma->vm_end >= addr + size);
-    release(&p->mm.lock);
+    release(&p->mm->lock);
     if(!inside_vma)
         goto notbymmap; /* not by mmap, just set the permission */
     /* mprotect covering a PART of a (possibly much larger) VMA must
@@ -722,9 +722,9 @@ int do_mprotect(uint64 addr, int size, int prot) {
         struct vma_struct *mid = vma_split_range(p, vma, lo, hi);
         if(mid == 0)
             return -ENOMEM;
-        acquire(&p->mm.lock);
+        acquire(&p->mm->lock);
         mid->prot = prot;
-        release(&p->mm.lock);
+        release(&p->mm->lock);
     }
 
 notbymmap:
@@ -742,7 +742,7 @@ notbymmap:
     for(int i = 0; i < pgnum; i++) {
         /* a bad address from user space must not take down the kernel
          * (this used to panic with "out of maxva or not user page") */
-        if (setperm(p->mm.pagetable, va, perm) != 0)
+        if (setperm(p->mm->pagetable, va, perm) != 0)
             return -1;
         va += PGSIZE;
     }
@@ -753,7 +753,7 @@ notbymmap:
     arch_tlb_flush_all();
     /* local flush is not enough on SMP: other cpus may hold stale
      * entries for the rewritten leaves (see mm_tlb_dirty) */
-    mm_tlb_dirty(&p->mm);
+    mm_tlb_dirty(p->mm);
     return 0;
 }
 /**
@@ -797,9 +797,9 @@ resolve_user_fault(uint64 va, int cause)
   struct vma_struct *vma;
   struct proc *p = myproc();
 
-  acquire(&p->mm.lock);
+  acquire(&p->mm->lock);
   if(!(vma = find_vma(p, va))) {
-    release(&p->mm.lock);
+    release(&p->mm->lock);
     return -1;
   }
   /* access-type check against the VMA's permissions: a permission
@@ -811,16 +811,16 @@ resolve_user_fault(uint64 va, int cause)
   if((cause == 15 && !(vma->prot & PROT_WRITE)) ||
      (cause == 13 && !(vma->prot & PROT_READ)) ||
      (cause == 12 && !(vma->prot & PROT_EXEC))) {
-    release(&p->mm.lock);
+    release(&p->mm->lock);
     return -1;
   }
   /* page already present + access allowed by the VMA: a permission
    * fault on a mapped page (PTE disagrees with the VMA, e.g. after
    * mprotect) -- only a signal is a safe answer */
   {
-    pte_t *pte = walk(p->mm.pagetable, va, 0);
+    pte_t *pte = walk(p->mm->pagetable, va, 0);
     if(pte != 0 && (*pte & PTE_V)) {
-      release(&p->mm.lock);
+      release(&p->mm->lock);
       return -1;
     }
   }
@@ -830,19 +830,19 @@ resolve_user_fault(uint64 va, int cause)
   if(vma->type == VMA_SHMEM && vma->shmem) {
     uint64 idx = (va - vma->vm_start) / PGSIZE;
     if(idx < vma->shmem->npages) {
-      if(mappages(p->mm.pagetable, va, PGSIZE,
+      if(mappages(p->mm->pagetable, va, PGSIZE,
                   (uint64)shmem_page(vma->shmem, idx),
                   PROT2PTE_FLAGS(vma->prot) | PTE_U) < 0) {
-        release(&p->mm.lock);
+        release(&p->mm->lock);
         return -1;
       }
-      release(&p->mm.lock);
+      release(&p->mm->lock);
       return 0;
     }
   }
   char* mem;
   if(!(mem = kzalloc())) {
-    release(&p->mm.lock);
+    release(&p->mm->lock);
     return -1;
   }
   /* map with the VMA's protection only: the old code OR-ed PTE_X into
@@ -859,12 +859,12 @@ resolve_user_fault(uint64 va, int cause)
      * a concurrent munmap that would otherwise drop the last ref */
     filedup(fp);
   }
-  if(mappages(p->mm.pagetable, va, PGSIZE, (uint64)mem, perm) != 0) {
-    release(&p->mm.lock);
+  if(mappages(p->mm->pagetable, va, PGSIZE, (uint64)mem, perm) != 0) {
+    release(&p->mm->lock);
     kfree(mem);
     return -1;
   }
-  release(&p->mm.lock);
+  release(&p->mm->lock);
   if(!is_file) {
     // anonymous vma, just return
     return 0;

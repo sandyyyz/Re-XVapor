@@ -373,7 +373,7 @@ int ext4_vfread(struct file *fp, int user_dst, uint64 dst, int64_t off, size_t s
                 kfree(kbuf);
                 goto out;
             }
-            if(n > 0 && copyout(myproc()->mm.pagetable, dst + done, kbuf, n) != EOK) {
+            if(n > 0 && copyout(myproc()->mm->pagetable, dst + done, kbuf, n) != EOK) {
                 printf("[ext4] copyout error! r=%d\n", r);
                 kfree(kbuf);
                 r = -1;
@@ -425,7 +425,7 @@ int ext4_vwritev(struct file *fp, int user_src, __kernel_space uint64 iovec, int
     //         printf("[ext4] kmalloc error!\n");
     //         return ENOMEM;
     //     }
-    //     if((r = copyin(myproc()->mm.pagetable, kvecs, iovec, iovcnt * sizeof(struct iovec))) != EOK) {
+    //     if((r = copyin(myproc()->mm->pagetable, kvecs, iovec, iovcnt * sizeof(struct iovec))) != EOK) {
     //         printf("[ext4] copyin error! r=%d\n", r);
     //         kfree(kvecs);
     //         return r;
@@ -490,7 +490,7 @@ static int ext4_vwrite_nolock(struct file *fp, int user_src, uint64 src, int64_t
             kbuf = (char *)kmalloc(chunk);
             if(!kbuf)
                 return ENOMEM;
-            if((r = copyin(myproc()->mm.pagetable, kbuf, src + done, chunk)) != EOK) {
+            if((r = copyin(myproc()->mm->pagetable, kbuf, src + done, chunk)) != EOK) {
                 printf("[ext4] copyin error! r=%d\n", r);
                 kfree(kbuf);
                 return r;

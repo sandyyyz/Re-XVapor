@@ -312,12 +312,12 @@ int signal_frame_setup(sigset_t *set, struct trapframe *tf, struct rt_sigframe *
     uc.uc_sigmask = *set;
     uc.uc_mcontext.tf = *tf; // save the trapframe to ucontext
     uc.sigprocessing = signo;
-    if (copyout(p->mm.pagetable, (uint64)&rtf->uc, (char *)&uc, sizeof(struct ucontext)))
+    if (copyout(p->mm->pagetable, (uint64)&rtf->uc, (char *)&uc, sizeof(struct ucontext)))
         return -1;
 
     ucontext_t uc_riscv;
     memset((void *)&uc_riscv, 0, sizeof(uc_riscv));
-    if (copyout(p->mm.pagetable, (uint64)&rtf->uc_riscv, (char *)&uc_riscv, sizeof(ucontext_t))) {
+    if (copyout(p->mm->pagetable, (uint64)&rtf->uc_riscv, (char *)&uc_riscv, sizeof(ucontext_t))) {
         return -1;
     }
     return 0;
@@ -333,14 +333,14 @@ int signal_frame_setup(sigset_t *set, struct trapframe *tf, struct rt_sigframe *
 int signal_frame_restore(struct tcb *t, struct rt_sigframe *rtf) {
     struct ucontext uc;
     struct proc *p  = myproc();
-    if (copyin(p->mm.pagetable, (char *)&uc, (uint64)&rtf->uc, sizeof(struct ucontext)) != 0)
+    if (copyin(p->mm->pagetable, (char *)&uc, (uint64)&rtf->uc, sizeof(struct ucontext)) != 0)
         return -1;
     t->blocked = uc.uc_sigmask;
     *(t->trapframe) = uc.uc_mcontext.tf;
     t->sig_processing = uc.sigprocessing;
 
     ucontext_t uc_riscv;
-    if (copyin(p->mm.pagetable, (char *)&uc_riscv, (uint64)&rtf->uc_riscv, sizeof(ucontext_t)) != 0)
+    if (copyin(p->mm->pagetable, (char *)&uc_riscv, (uint64)&rtf->uc_riscv, sizeof(ucontext_t)) != 0)
         return -1;
     uint64 MC_PC = uc_riscv.uc_mcontext.__gregs[0];// for libc-test (pthread_cancel)
     if(MC_PC) {

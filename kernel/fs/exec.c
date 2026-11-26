@@ -403,19 +403,41 @@ int execve(char *path, char **argv, char **envp)
    * ever reaches -- leaving their leaf PTEs in the old page table
    * panicked freewalk() ("freewalk: leaf") on the next exec of a
    * fork child. freeprocvm() unmaps (and writes back file VMAs) using
-   * the still-current p->mm.pagetable, releases the VMA descriptors
+   * the still-current p->mm->pagetable, releases the VMA descriptors
    * and empties the list. */
-  freeprocvm(p);
+  /* b18: a CLONE_VM sharer's exec detaches it from the shared mm
+   * (the survivors keep it untouched -- no writeback, no unmap)
+   * and gives the exec a fresh private one; an exclusive mm is
+   * torn down in place as before */
+  if(p->mm->refcnt > 1) {
+    struct mm_struct *nmm;
+    if((nmm = kmalloc(sizeof(struct mm_struct))) == 0)
+      goto bad;   /* nothing torn down yet: the plain bad path frees
+                    the new image's table and files */
+    memset(nmm, 0, sizeof(struct mm_struct));
+    nmm->refcnt = 1;
+    initlock(&nmm->lock, "mm_lock");
+    INIT_LIST_HEAD(&nmm->vma_list);
+    __sync_fetch_and_add(&p->mm->refcnt, -1);  /* drop the share */
+    p->mm = nmm;          /* VMA list empty: no freeprocvm needed */
+  } else {
+    freeprocvm(p);
+  }
 
   // Commit to the user image.
-  oldpagetable = p->mm.pagetable;
-  p->mm.pagetable = pagetable;
-  p->mm.mmid = __sync_fetch_and_add(&mm_next_id, 1); /* new mm incarnation */
-  p->mm.asid = mm_alloc_asid();
+  /* (a CLONE_VM sharer's p->mm is the FRESH one from the branch
+   * above: its pagetable is still 0 -- the old table belongs to
+   * the survivors and must NOT be freed here. oldpagetable stays 0
+   * for that case; the free below is gated on it. An exclusive mm
+   * carries the old table's pointer as before.) */
+  oldpagetable = p->mm->pagetable;
+  p->mm->pagetable = pagetable;
+  p->mm->mmid = __sync_fetch_and_add(&mm_next_id, 1); /* new mm incarnation */
+  p->mm->asid = mm_alloc_asid();
   p->sz = sz;
   /* fresh mmap area for the new image: max_vma still pointed below
    * the old program's last mapping */
-  p->mm.max_vma = MMAP_MAX_ADDR_START;
+  p->mm->max_vma = MMAP_MAX_ADDR_START;
   // Log("exec: %s, sz = %p", p->name, sz);
   t->trapframe->epc = prog_entry;
   t->trapframe->sp = sp; // initial stack pointer
@@ -423,7 +445,8 @@ int execve(char *path, char **argv, char **envp)
 //   Log("check elf.entry = %p", elf.entry);
 //   walk_va(pagetable, elf.entry);
 // #endif
-  proc_freepagetable(oldpagetable, oldsz, 1);
+  if(oldpagetable)
+    proc_freepagetable(oldpagetable, oldsz, 1);
 
   // close the file with flag O_CLOEXEC
   for(i = 0; i < NOFILE; i++) {

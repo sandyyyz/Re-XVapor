@@ -355,7 +355,7 @@ int do_record_fcntl(struct file *f, int cmd, uint64 arg)
     fcntl_locks_init();
 
     if (cmd == F_GETLK) {
-        if (copyin(p->mm.pagetable, (char *)&fl, arg, sizeof(fl)) < 0)
+        if (copyin(p->mm->pagetable, (char *)&fl, arg, sizeof(fl)) < 0)
             return -EFAULT;
         if (fl.l_type != F_RDLCK && fl.l_type != F_WRLCK)
             return -EINVAL;
@@ -413,13 +413,13 @@ int do_record_fcntl(struct file *f, int cmd, uint64 arg)
             out.l_pid = 0;
         }
         release(&fcntl_locks_lock);
-        if (copyout(p->mm.pagetable, arg, (char *)&out, sizeof(out)) < 0)
+        if (copyout(p->mm->pagetable, arg, (char *)&out, sizeof(out)) < 0)
             return -EFAULT;
         return 0;
     }
 
     /* F_SETLK / F_SETLKW */
-    if (copyin(p->mm.pagetable, (char *)&fl, arg, sizeof(fl)) < 0)
+    if (copyin(p->mm->pagetable, (char *)&fl, arg, sizeof(fl)) < 0)
         return -EFAULT;
     return set_record_lock(f, &fl, cmd == F_SETLKW);
 }

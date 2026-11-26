@@ -709,8 +709,8 @@ sys_pipe(void)
     fileclose(wf, fd1 < 0 ? 0 : 1);
     return -1;
   }
-  if(copyout(p->mm.pagetable, fdarray, (char*)&fd0, sizeof(fd0)) < 0 ||
-     copyout(p->mm.pagetable, fdarray+sizeof(fd0), (char *)&fd1, sizeof(fd1)) < 0){
+  if(copyout(p->mm->pagetable, fdarray, (char*)&fd0, sizeof(fd0)) < 0 ||
+     copyout(p->mm->pagetable, fdarray+sizeof(fd0), (char *)&fd1, sizeof(fd1)) < 0){
     p->ofile[fd0] = 0;
     p->ofile[fd1] = 0;
     fileclose(rf, 1);
@@ -754,8 +754,8 @@ sys_socketpair(void)
     fileclose(f1, fd1 < 0 ? 0 : 1);
     return -1;
   }
-  if(copyout(p->mm.pagetable, sv, (char*)&fd0, sizeof(fd0)) < 0 ||
-     copyout(p->mm.pagetable, sv + sizeof(fd1), (char*)&fd1, sizeof(fd1)) < 0){
+  if(copyout(p->mm->pagetable, sv, (char*)&fd0, sizeof(fd0)) < 0 ||
+     copyout(p->mm->pagetable, sv + sizeof(fd1), (char*)&fd1, sizeof(fd1)) < 0){
     p->ofile[fd0] = 0;
     p->ofile[fd1] = 0;
     fileclose(f0, 1);
@@ -775,7 +775,7 @@ sockaddr_in_copyin(struct proc *p, uint64 uaddr, int len,
     return -EFAULT;
   if(len < (int)sizeof(*sa))
     return -EINVAL;
-  if(copyin(p->mm.pagetable, (char *)sa, uaddr, sizeof(*sa)) < 0)
+  if(copyin(p->mm->pagetable, (char *)sa, uaddr, sizeof(*sa)) < 0)
     return -EFAULT;
   return 0;
 }
@@ -865,12 +865,12 @@ do_accept(int is4)
     return -EMFILE;
   }
   if(uaddr && ulen) {
-    if(copyout(p->mm.pagetable, uaddr, (char *)&peer, sizeof(peer)) < 0) {
+    if(copyout(p->mm->pagetable, uaddr, (char *)&peer, sizeof(peer)) < 0) {
       p->ofile[fd] = 0;
       fileclose(nf, 1);
       return -EFAULT;
     }
-    if(copyout(p->mm.pagetable, ulen, (char *)&(int){sizeof(peer)}, sizeof(int)) < 0) {
+    if(copyout(p->mm->pagetable, ulen, (char *)&(int){sizeof(peer)}, sizeof(int)) < 0) {
       p->ofile[fd] = 0;
       fileclose(nf, 1);
       return -EFAULT;
@@ -933,9 +933,9 @@ do_sockname(int peer)
   r = peer ? sock_getpeer(f, &sa) : sock_getname(f, &sa);
   if(r < 0)
     return r;
-  if(copyout(p->mm.pagetable, uaddr, (char *)&sa, sizeof(sa)) < 0)
+  if(copyout(p->mm->pagetable, uaddr, (char *)&sa, sizeof(sa)) < 0)
     return -EFAULT;
-  if(copyout(p->mm.pagetable, ulen, (char *)&(int){sizeof(sa)}, sizeof(int)) < 0)
+  if(copyout(p->mm->pagetable, ulen, (char *)&(int){sizeof(sa)}, sizeof(int)) < 0)
     return -EFAULT;
   return 0;
 }
@@ -1008,9 +1008,9 @@ sys_recvfrom(void)
   if(r < 0)
     return r;
   if(uaddr && ulen) {
-    if(copyout(p->mm.pagetable, uaddr, (char *)&from, sizeof(from)) < 0)
+    if(copyout(p->mm->pagetable, uaddr, (char *)&from, sizeof(from)) < 0)
       return -EFAULT;
-    if(copyout(p->mm.pagetable, ulen, (char *)&(int){sizeof(from)}, sizeof(int)) < 0)
+    if(copyout(p->mm->pagetable, ulen, (char *)&(int){sizeof(from)}, sizeof(int)) < 0)
       return -EFAULT;
   }
   return r;
@@ -1071,8 +1071,8 @@ sys_getsockopt(void)
   }
   if(optval == 0 || optlen == 0)
     return -EFAULT;
-  if(copyout(p->mm.pagetable, optval, (char *)&val, sizeof(val)) < 0 ||
-     copyout(p->mm.pagetable, optlen, (char *)&(int){sizeof(val)}, sizeof(int)) < 0)
+  if(copyout(p->mm->pagetable, optval, (char *)&val, sizeof(val)) < 0 ||
+     copyout(p->mm->pagetable, optlen, (char *)&(int){sizeof(val)}, sizeof(int)) < 0)
     return -EFAULT;
   return 0;
 }
@@ -1399,7 +1399,7 @@ uint64 sys_readlinkat() {
     return -r; /* real errno (ENOENT/EINVAL), was a bare -1 (EPERM) */
   if(rcnt == 0)
     return -1; /* not a symlink / no target */
-  if(copyout(myproc()->mm.pagetable, ubuf, kbuf, rcnt) < 0)
+  if(copyout(myproc()->mm->pagetable, ubuf, kbuf, rcnt) < 0)
     return -1;
   return rcnt;
 }
@@ -1455,7 +1455,7 @@ uint64 sys_fstatat() {
       // printf("[sys_fstatat] generic_fstat failed\n");
       return -r;
   }
-  if (copyout(myproc()->mm.pagetable, statbuf, (char *)&kbuf, sizeof(kbuf)) < 0) {
+  if (copyout(myproc()->mm->pagetable, statbuf, (char *)&kbuf, sizeof(kbuf)) < 0) {
       printf("[sys_fstatat] copyout failed\n");
       return -ENOMEM;
   }
@@ -1485,7 +1485,7 @@ sys_fstat(void)
     printf("[sys_fstat] generic_fstat failed\n");
     return -1;
   }
-  if (copyout(myproc()->mm.pagetable, st, (char *)&kbuf, sizeof(kbuf)) < 0) {
+  if (copyout(myproc()->mm->pagetable, st, (char *)&kbuf, sizeof(kbuf)) < 0) {
     printf("[sys_fstat] copyout failed\n");
     return -1;
   }
@@ -1572,7 +1572,7 @@ uint64 sys_statx() {
   xbuf.stx_dev_major = kbuf.st_dev >> 8;
   xbuf.stx_dev_minor = kbuf.st_dev & 0xff;
 
-  if (copyout(myproc()->mm.pagetable, statxbuf, (char *)&xbuf, sizeof(xbuf)) < 0)
+  if (copyout(myproc()->mm->pagetable, statxbuf, (char *)&xbuf, sizeof(xbuf)) < 0)
     return -EFAULT;
   return 0;
 }
@@ -1586,7 +1586,7 @@ uint64 sys_getcwd() {
   if(size < 0 || size > MAXPATH || size < strlen(myproc()->cinfo.path)) {
     return 0;
   }
-  if (copyout(myproc()->mm.pagetable, addr, myproc()->cinfo.path, size) < 0) {
+  if (copyout(myproc()->mm->pagetable, addr, myproc()->cinfo.path, size) < 0) {
     return 0;
   }
   return addr;
@@ -1699,7 +1699,7 @@ uint64 sys_getdents64(void) {
     printf("sys_getdents64: fops->getdents failed\n");
     return -1;
   }
-  if(r > 0 && copyout(myproc()->mm.pagetable, ubuf, kbuf, r) < 0) {
+  if(r > 0 && copyout(myproc()->mm->pagetable, ubuf, kbuf, r) < 0) {
     kfree(kbuf);
     printf("sys_getdents64: copyout failed\n");
     return -1;
@@ -1942,7 +1942,7 @@ uint64 sys_utimensat(void) {
   argint(3, &flags);
   
   if(times_addr) {
-    if(copyin(myproc()->mm.pagetable, (char *)&times, times_addr, sizeof(times)) < 0) {
+    if(copyin(myproc()->mm->pagetable, (char *)&times, times_addr, sizeof(times)) < 0) {
       printf("sys_utimensat: copyin failed\n");
       return -1;
     }
@@ -2007,7 +2007,7 @@ int do_sendfile(struct file *out_f, struct file *in_f, off_t *offset_addr, uint6
   void *kbuf = NULL;
 
   if(offset_addr) {
-    if(copyin(myproc()->mm.pagetable, (char *)&offset, (uint64)offset_addr, sizeof(off_t)) < 0) {
+    if(copyin(myproc()->mm->pagetable, (char *)&offset, (uint64)offset_addr, sizeof(off_t)) < 0) {
       printf("do_sendfile: copyin failed\n");
       return -1;
     }
@@ -2048,7 +2048,7 @@ int do_sendfile(struct file *out_f, struct file *in_f, off_t *offset_addr, uint6
 finished:
   // offset = in_f->fpos; // update the file position of in_f
   if(offset_addr) {
-    if(copyout(myproc()->mm.pagetable, (uint64) offset_addr, (char *)&offset, sizeof(off_t)) < 0) {
+    if(copyout(myproc()->mm->pagetable, (uint64) offset_addr, (char *)&offset, sizeof(off_t)) < 0) {
       Warn("do_sendfile: copyout failed");
       goto bad;
     }
@@ -2216,7 +2216,7 @@ uint64 sys_statfs(void) {
     printf("[sys_statfs] fsops->statfs failed\n");
     return ret;
   }
-  if(copyout(myproc()->mm.pagetable, ubuf_addr, (char *)&kbuf, sizeof(struct statfs)) < 0) {
+  if(copyout(myproc()->mm->pagetable, ubuf_addr, (char *)&kbuf, sizeof(struct statfs)) < 0) {
     printf("[sys_statfs] copyout failed\n");
     return -1;
   }

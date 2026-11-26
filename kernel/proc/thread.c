@@ -140,10 +140,10 @@ no_unused:
  * @details return with the lock held
  */
 void free_thread(struct tcb *t) {
-    // free & unmap the arch trapframe (p->mm.lock held across)
-    acquire(&t->p->mm.lock);
+    // free & unmap the arch trapframe (p->mm->lock held across)
+    acquire(&t->p->mm->lock);
     arch_thread_tf_free(t);
-    release(&t->p->mm.lock);
+    release(&t->p->mm->lock);
 
 
 
@@ -216,10 +216,10 @@ int proc_join_thread(struct proc *p, struct tcb *t, char *name) {
 
     /* the arch gives the joined thread its trapframe (riscv: a
      * slot in the per-process user-VA window; loongarch: on the
-     * kstack). p->mm.lock is held across the hook */
-    acquire(&p->mm.lock);
+     * kstack). p->mm->lock is held across the hook */
+    acquire(&p->mm->lock);
     int tfrc = arch_thread_tf_alloc(t);
-    release(&p->mm.lock);
+    release(&p->mm->lock);
     if (tfrc < 0) {
         /* undo the join (same as the limit-EAGAIN path above): the
          * caller only frees the raw thread -- it must not unlink
@@ -281,7 +281,7 @@ void thread_exit(int status) {
     if(t->clear_child_tid) {
         tid_t clear = 0;
         // thread_wakeup_chan((void*)t->clear_child_tid);
-        copyout(p->mm.pagetable, t->clear_child_tid, (char *)&clear, sizeof(t->tid));
+        copyout(p->mm->pagetable, t->clear_child_tid, (char *)&clear, sizeof(t->tid));
         futex_wake(t->clear_child_tid, 1);
     }
 

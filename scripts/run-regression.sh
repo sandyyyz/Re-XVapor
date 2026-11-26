@@ -15,7 +15,7 @@ TIMEOUT="${2:-420}"
 # 2 CPUs (regression on the multi-core scheduling path)
 SMPN="${SMP:-1}"
 ROOT="$(git rev-parse --show-toplevel)"
-TESTS=(futex_test lifecycle_test panic_test iovec_test dirent_test backlog2_test sigwait_test exec_overlap_test stress_test fault_test pthread_test fp_concur_test ppoll_test shmem_test dynamic_test socketpair_test itimer_test fcntl_test sigwake_test tcp_test udp_test)
+TESTS=(futex_test lifecycle_test panic_test iovec_test dirent_test backlog2_test sigwait_test exec_overlap_test stress_test fault_test pthread_test fp_concur_test ppoll_test shmem_test clone_vm_test dynamic_test socketpair_test itimer_test fcntl_test sigwake_test tcp_test udp_test)
 BUILD_DIR="$ROOT/user/test/regression/build"
 CMD="$(mktemp /tmp/opencode/cmd-reg.XXXXXX)"
 LOG="$(mktemp /tmp/opencode/qemu-reg.XXXXXX)"
@@ -174,6 +174,7 @@ declare -A MARKERS=(
     [fp_concur_test]="ALL FP CONCURRENCY TESTS PASSED"
     [ppoll_test]="ALL PPOLL TESTS PASSED"
     [shmem_test]="ALL SHMEM TESTS PASSED"
+    [clone_vm_test]="ALL CLONE_VM TESTS PASSED"
     [dynamic_test]="ALL DYNAMIC TESTS PASSED"
     [socketpair_test]="ALL SOCKETPAIR TESTS PASSED"
     [itimer_test]="ALL ITIMER TESTS PASSED"

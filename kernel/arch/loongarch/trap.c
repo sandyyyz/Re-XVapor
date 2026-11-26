@@ -227,18 +227,18 @@ usertrapret(void)
    * whenever the mm's PTE generation changed elsewhere (see the
    * comment at last_pagetable) */
   int cid = cpuid();
-  if(last_mmid[cid] != p->mm.mmid
-     || last_tlb_gen[cid] != p->mm.tlb_gen) {
+  if(last_mmid[cid] != p->mm->mmid
+     || last_tlb_gen[cid] != p->mm->tlb_gen) {
     /* b17 ASIDs: a REAL (nonzero) asid on a DIFFERENT mm needs no
      * flush -- the hardware never matches the old mm's entries
      * against it. Same mm with a changed generation, or a degraded
      * (asid 0) mm (which shares asid 0 with every other degraded
      * mm), still flushes everything. */
-    if(p->mm.asid == 0 || last_mmid[cid] == p->mm.mmid)
+    if(p->mm->asid == 0 || last_mmid[cid] == p->mm->mmid)
       invtlb_all();
-    csr_write(LOONGARCH_CSR_ASID, p->mm.asid);
-    last_mmid[cid] = p->mm.mmid;
-    last_tlb_gen[cid] = p->mm.tlb_gen;
+    csr_write(LOONGARCH_CSR_ASID, p->mm->asid);
+    last_mmid[cid] = p->mm->mmid;
+    last_tlb_gen[cid] = p->mm->tlb_gen;
   }
 
   userret(t->trapframe);         /* ertn, never returns */

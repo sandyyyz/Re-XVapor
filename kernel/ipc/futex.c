@@ -204,7 +204,7 @@ static int futex_wait(uint64 uaddr, uint32 val, __nullable __kernel_space const 
     /* re-verify the value under the hash lock: a concurrent futex_wake
      * holds this lock while popping waiters, so a wake can no longer slip
      * in between the value check and the enqueue (lost wakeup). */
-    if (copyin(p->mm.pagetable, (char *) &uval, uaddr, sizeof(uval)) < 0) {
+    if (copyin(p->mm->pagetable, (char *) &uval, uaddr, sizeof(uval)) < 0) {
         release(&futex_hashtable.lock);
         release(&t->lock);
         Warn("futex_wait: failed to read value from user address %p\n", (void *) uaddr);

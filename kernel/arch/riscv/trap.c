@@ -52,7 +52,7 @@ trapinithart(void)
  * old pgfault_kill had); with a handler installed the program can
  * fix the mapping and resume from the faulting instruction (lmbench
  * lat_sig prot mprotects its page back from the handler). Call
- * WITHOUT p->mm.lock held. */
+ * WITHOUT p->mm->lock held. */
 static void
 pgfault_signal(void)
 {
@@ -226,13 +226,13 @@ usertrapret(void)
   {
     static uint64 last_mmid[NCPU], last_gen[NCPU];
     int cid = cpuid();
-    uint64 satp = MAKE_ASID_SATP(p->mm.pagetable, p->mm.asid);
-    if(last_mmid[cid] != p->mm.mmid || last_gen[cid] != p->mm.tlb_gen) {
+    uint64 satp = MAKE_ASID_SATP(p->mm->pagetable, p->mm->asid);
+    if(last_mmid[cid] != p->mm->mmid || last_gen[cid] != p->mm->tlb_gen) {
       if(r_satp() == satp)
         sfence_vma();      /* same table, stale PTEs underneath */
       /* else: the trampoline's csrw satp + sfence flushes */
-      last_mmid[cid] = p->mm.mmid;
-      last_gen[cid] = p->mm.tlb_gen;
+      last_mmid[cid] = p->mm->mmid;
+      last_gen[cid] = p->mm->tlb_gen;
     }
 
     // jump to userret in trampoline.S at the top of memory, which 

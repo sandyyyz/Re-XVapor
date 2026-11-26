@@ -175,6 +175,17 @@ arch_thread_tf_alloc(struct tcb *t)
   return 0;
 }
 
+int
+arch_thread_tf_retarget(struct tcb *t, pagetable_t oldpt)
+{
+  /* the trapframe rides the kstack, not the page table: switching
+   * the shared table changes nothing (and the kstack must NOT be
+   * freed -- allocproc handed it to this thread) */
+  (void)t;
+  (void)oldpt;
+  return 0;
+}
+
 void
 arch_thread_tf_free(struct tcb *t)
 {

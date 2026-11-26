@@ -1931,3 +1931,54 @@ Every mm now carries a hardware ASID alongside its mmid:
 ## Verification
 riscv SMP=1 204/204, SMP=2 204/204; loongarch SMP=1 204/204,
 SMP=2 204/204. ALL GREEN across the whole matrix.
+
+# b18: cross-process CLONE_VM truly shares the mm
+
+## The design
+The mm is a separate kmalloc'd object now (p->mm was an embedded
+struct; ~210 `->mm.` uses became `->mm->` mechanically -- the field
+syntax did not change, the pointer hop is in the field access).
+Every mm carries a refcnt that counts the processes still owing a
+freeproc for it. freeproc's atomic decrement elects exactly ONE
+freeproc to do the teardown (writeback + page tables + the object):
+- fork-failure paths hit it with the count at 1;
+- a CLONE_VM sharer's freeproc just drops its share;
+- the last survivor's freeproc tears down.
+The teardown stays in freeproc on purpose: it runs AFTER the
+per-thread trapframe frees (an earlier cut that tore down at
+proc_exit left trapframe leaves in the table and panicked freewalk;
+zombie keeps its share, which also is exactly what CLONE_VM
+survivors need).
+
+do_clone: CLONE_VM (without CLONE_VFORK, which keeps its documented
+fork-copy semantics) now shares the whole mm (pagetable, VMA list,
+lock, asid, tlb_gen). The allocproc-made mm is switched out and
+freed, the parent's refcnt is bumped, and the child's leader
+trapframe is re-targeted (see below). A stack argument is REQUIRED
+(--EINVAL otherwise): the child would run on the very pages of the
+parent's stack otherwise. clone_vm_test.c (the 22nd regression test)
+proves the sharing: the parent SEES the child's write, the parent's
+mm is fully alive after the sharer exits, and a sharer's exec
+detaches cleanly.
+
+## The two riscv-specific traps
+riscv trapframes live in a per-mm VA window (THREAD_TRAPFRAME):
+- the sharer's leader trapframe was mapped into the (about-to-be-
+  freed) allocproc table. arch_thread_tf_retarget(t, oldpt) frees
+  that slot FROM THE OLD TABLE and takes a fresh slot in the shared
+  one; the caller rebuilds the register image on the fresh page.
+  Order matters both ways: taking the share first (retarget reads
+  t->p->mm, already the shared one), and unmapping through the OLD
+  table (unmapping through the shared one ripped out the PARENT's
+  slot and the parent then returned to user through the child's
+  trapframe -- freewalk: leaf, resurrected parents, the works).
+- a sharer's exec swaps in a fresh mm: the OLD pagetable pointer
+  recorded for the free belongs to the survivors, and the fresh
+  mm's pagetable is still 0 at that point -- the free is gated on a
+  nonzero oldpagetable now (uvmfree(NULL) walked the ether).
+
+loongarch trapframes ride the kstack: tf_retarget is a no-op there.
+
+## Verification
+riscv SMP=1 214/214, SMP=2 214/214; loongarch SMP=1 214/214,
+SMP=2 214/214. ALL GREEN (204 checks + clone_vm_test's 10).
