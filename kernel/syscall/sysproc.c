@@ -380,11 +380,23 @@ sys_getpid(void)
 uint64 sys_clone(void) {
   int flags;
   uint64 stack, tls, ctid, ptid;
+  uint64 a3, a4;
   argint(0, &flags);
   argaddr(1, &stack);
   argaddr(2, &ptid);
-  argaddr(3, &tls);
-  argaddr(4, &ctid);
+  argaddr(3, &a3);
+  argaddr(4, &a4);
+  /* the 4th/5th args are tls/child_tid or child_tid/tls per the
+   * arch's Linux ABI (arch.h ARCH_CLONE_A3_IS_TLS): glibc-loongarch
+   * (generic order) passed child_tid in a3 -- parsed as tls it
+     zeroed ctid and CLONE_CHILD_SETTID's copyout failed */
+  if(ARCH_CLONE_A3_IS_TLS) {
+    tls = a3;
+    ctid = a4;
+  } else {
+    ctid = a3;
+    tls = a4;
+  }
   return do_clone(flags, stack, ptid, tls, ctid);
 }
 

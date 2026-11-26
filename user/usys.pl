@@ -112,3 +112,4 @@ entry("prlimit64");
 entry("syncfs");
 entry("renameat2");
 entry("getrandom");
+entry("statx");

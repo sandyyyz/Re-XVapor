@@ -1,4 +1,5 @@
-OUTPUT_ARCH( "riscv" )
+/* no OUTPUT_ARCH: ld infers it from the input objects, so the
+ * same script links both riscv and loongarch user programs */
 ENTRY( _main )
 
 

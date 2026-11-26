@@ -99,3 +99,4 @@
 #define SYS_syncfs 267
 #define SYS_renameat2 276
 #define SYS_getrandom 278
+#define SYS_statx 291

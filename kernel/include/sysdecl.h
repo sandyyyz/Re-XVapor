@@ -99,3 +99,4 @@ extern uint64 sys_prlimit64(void);
 extern uint64 sys_syncfs(void);
 extern uint64 sys_renameat2(void);
 extern uint64 sys_getrandom(void);
+extern uint64 sys_statx(void);

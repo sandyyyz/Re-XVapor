@@ -28,6 +28,8 @@
 
 extern char end[];              /* first free byte of the kernel image */
 
+void invtlb_all(void);         /* trap.c */
+
 /* TLBELO (cpu-csr.h TLBENTRY_64): V|D|PLV=3|MAT=coherent, PPN at
  * [47:12]. G=0: entries match only the current ASID. */
 #define TLBELO(pa) (((uint64)(pa) & 0xfffffffff000UL) | 0x1fUL)
@@ -175,6 +177,14 @@ mappages(pagetable_t pt, uint64 va, uint64 size, uint64 pa, int perm)
     a += PGSIZE;
     pa += PGSIZE;
   }
+  /* the software refill caches misses as V=0 STLB entries: a page
+   * mapped AFTER such a miss (brk growth over a stack-adjacent
+   * refill's odd half, mmap, ...) would keep hitting the stale
+   * V=0 entry -- PIS/PIL directly, with no new refill (hardware
+   * walkers like riscv's never cache negatives). Drop the whole
+   * TLB after any new user mapping. */
+  if(perm & PTE_U)
+    invtlb_all();
   return 0;
 }
 

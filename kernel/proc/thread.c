@@ -89,9 +89,9 @@ struct tcb *alloc_thread(thread_callback callback) {
 
     t = (struct tcb *)queue_pop_atomic(g_tcb_queues[TCB_UNUSED], 1);
 
-    if (t == NULL)
+    if (t == NULL) {
         goto no_unused;
-
+    }
     acquire(&t->lock);  
 
     // spinlock and threads list head
@@ -140,7 +140,6 @@ no_unused:
  * @details return with the lock held
  */
 void free_thread(struct tcb *t) {
-
     // free & unmap the arch trapframe (p->mm.lock held across)
     acquire(&t->p->mm.lock);
     arch_thread_tf_free(t);
@@ -268,13 +267,11 @@ void thread_exit(int status) {
         p->tg.group_leader = list_first_entry(&p->tg.threads, struct tcb, threads);
     }
     release(&p->tg.lock);
-    
     acquire(&t->lock);
     free_thread(t);
     // tcb_q_change_state(t, TCB_UNUSED);
     if(thread_cnt == 1)
         release(&p->lth_exitlock);
-
     thread_sched();
     
 

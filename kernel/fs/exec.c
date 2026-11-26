@@ -77,6 +77,10 @@ int execve(char *path, char **argv, char **envp)
   }
   if(elf.magic != ELF_MAGIC)
     goto bad;
+  if(elf.machine != ARCH_ELF_MACHINE)
+    /* wrong-arch binary (shared image skeleton carries the other
+     * arch's applets -- see arch.h) */
+    goto bad;
   if((pagetable = proc_pagetable(p)) == 0)
     goto bad;
   
@@ -102,16 +106,19 @@ int execve(char *path, char **argv, char **envp)
       continue;
     }
 
-    if(ph.memsz < ph.filesz)
+    if(ph.memsz < ph.filesz) {
       goto bad;
-    if(ph.vaddr + ph.memsz < ph.vaddr)
+    }
+    if(ph.vaddr + ph.memsz < ph.vaddr) {
       goto bad;
+    }
     /* the image must stay below the mmap window: a PT_LOAD reaching
      * up into [MMAP_MAX_ADDR_START, MAXVA) (trapframe / kernel-stack /
      * trampoline regions) would panic walk() ("walk") or mappages()
      * ("remap") -- a user-triggerable panic via a crafted ELF */
-    if(ph.vaddr + ph.memsz > MMAP_MAX_ADDR_START)
-      goto bad;
+    if(ph.vaddr + ph.memsz > MMAP_MAX_ADDR_START) {
+          goto bad;
+    }
     uint64 sz1;
     // allocate and map memory for the segment into process' pagetable
     /* map with the segment's own permissions: the old unconditional
@@ -148,8 +155,9 @@ int execve(char *path, char **argv, char **envp)
         uvmunmap(pagetable, lo, ((hi < top ? hi : top) - lo) / PGSIZE, 1);
         from = lo;
       }
-      if((sz1 = uvmalloc(pagetable, from, segend, flags2perm(ph.flags))) == 0)
+      if((sz1 = uvmalloc(pagetable, from, segend, flags2perm(ph.flags))) == 0) {
         goto bad;
+      }
       if(nullpage_guard) {
         pte_t *pte0 = walk(pagetable, 0, 0);
         if(pte0 != 0 && (*pte0 & PTE_V))
@@ -158,8 +166,9 @@ int execve(char *path, char **argv, char **envp)
       if(sz1 > sz)
         sz = sz1;
     }
-    if(floadseg(pagetable, f, PGROUNDDOWN(ph.vaddr), PGROUNDDOWN(ph.off), ph.filesz + (ph.vaddr - PGROUNDDOWN(ph.vaddr))) < 0)
+    if(floadseg(pagetable, f, PGROUNDDOWN(ph.vaddr), PGROUNDDOWN(ph.off), ph.filesz + (ph.vaddr - PGROUNDDOWN(ph.vaddr))) < 0) {
       goto bad;
+    }
     if(first == 0) {
       progh_base = PGROUNDDOWN(ph.vaddr);
       first = 1; 

@@ -1,13 +1,31 @@
 /* arch/loongarch/fw.c: the arch-operations API declared in
- * include/arch.h. Powering off needs the 7A1000 PM controller (or
- * QEMU's acpi Ged); until b10-6 wires it up these halt instead. */
+ * include/arch.h.
+ *
+ * Poweroff/reset go through the ACPI GED (Generic Event Device)
+ * register block on the QEMU virt machine: MMIO 0x100e0000 is the
+ * 4-byte event-select, +0x4 the 24-byte mem-hotplug window, so the
+ * 3 byte-sized control regs live at 0x100e001c:
+ *   +0 SLEEP_CTL: write 0x34 = SLP_EN(bit5) | SLP_TYP=5 (S5) --
+ *      hw/acpi/generic_event_device.c ged_regs_write ->
+ *      qemu_system_shutdown_request(SHUTDOWN_CAUSE_GUEST_SHUTDOWN)
+ *   +2 RESET: write 0x42 (ACPI_GED_RESET_VALUE) -> guest reset.
+ * Accesses go through KERNEL_VA (the DMW1 tag), the same style as
+ * the virtio-pci BARs in arch/loongarch/pci.c. */
 #include "types.h"
 #include "arch.h"
+#include "memlayout.h"    /* KERNEL_VA: MMIO goes out the DMW1 tag */
+
+#define GED_REGS_BASE   0x100e001cUL
+#define GED_SLEEP_CTL   KERNEL_VA(GED_REGS_BASE + 0)   /* byte: SLP_EN|SLP_TYP */
+#define GED_RESET       KERNEL_VA(GED_REGS_BASE + 2)   /* byte: 0x42 resets */
 
 void
 arch_shutdown(int code)
 {
     (void)code;
+    *(volatile uint8_t *)GED_SLEEP_CTL = 0x34;
+    /* the write is a request: QEMU shuts the machine down
+     * asynchronously; idle until it does */
     for(;;)
         __asm__ volatile("idle 0");
 }
@@ -15,6 +33,7 @@ arch_shutdown(int code)
 void
 arch_reboot(void)
 {
+    *(volatile uint8_t *)GED_RESET = 0x42;
     for(;;)
         __asm__ volatile("idle 0");
 }

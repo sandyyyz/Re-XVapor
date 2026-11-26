@@ -35,6 +35,7 @@
 56 openat sys_openat
 78 readlinkat sys_readlinkat
 278 getrandom sys_getrandom
+291 statx    sys_statx
 174 getuid sys_getuid
 79 fstatat sys_fstatat
 176 getgid sys_getgid

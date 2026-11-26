@@ -100,4 +100,5 @@ const char *syscall_name[] = {
     [SYS_syncfs] = "sys_syncfs",
     [SYS_renameat2] = "sys_renameat2",
     [SYS_getrandom] = "sys_getrandom",
+    [SYS_statx] = "sys_statx",
 };

@@ -136,4 +136,43 @@ struct statfs {
 #define UTIME_OMIT ((1l << 30) - 2l)
 
 
+/* Linux statx(2) (uapi struct statx, asm-generic): glibc-loongarch's
+ * stat/fstatat/fstat all go through the statx syscall (the arch has
+ * no legacy stat numbers), so PATH searches (busybox ash), ls and
+ * friends need it. Layout frozen by the uapi: 256 bytes. */
+struct statx_timestamp {
+  int64 tv_sec;
+  int32_t tv_nsec;
+  int32_t __reserved;
+};
+
+struct statx {
+  uint32 stx_mask;              /* 0x00: STATX_* valid bits */
+  uint32 stx_blksize;           /* 0x04 */
+  uint64 stx_attributes;        /* 0x08 */
+  uint32 stx_nlink;             /* 0x10 */
+  uint32 stx_uid;               /* 0x14 */
+  uint32 stx_gid;               /* 0x18 */
+  uint16 stx_mode;              /* 0x1c */
+  uint16 __spare0;              /* 0x1e */
+  uint64 stx_ino;               /* 0x20 */
+  uint64 stx_size;              /* 0x28 */
+  uint64 stx_blocks;            /* 0x30 */
+  uint64 stx_attributes_mask;   /* 0x38 */
+  struct statx_timestamp stx_atime; /* 0x40 */
+  struct statx_timestamp stx_btime; /* 0x50 */
+  struct statx_timestamp stx_ctime; /* 0x60 */
+  struct statx_timestamp stx_mtime; /* 0x70 */
+  uint32 stx_rdev_major;        /* 0x80 */
+  uint32 stx_rdev_minor;
+  uint32 stx_dev_major;
+  uint32 stx_dev_minor;
+  uint64 stx_mnt_id;
+  uint32 stx_dio_mem_align;
+  uint32 stx_dio_offset_align;
+  uint64 __spare3[12];
+};
+
+#define STATX_BASIC_STATS 0x000007ff
+
 #endif

@@ -309,11 +309,20 @@ struct trapframe {
 };
 
 /* the arch swtch context (swtch.S): generic code touches ra/sp */
+/* offsets frozen for swtch.S: ra 0, sp 8, fp 16, s[9] 24..88,
+ * f[0] 96, fcsr 352. FP state is eagerly saved/restored by swtch
+ * (like riscv): EUEN.FPE is always on, the kernel never emits FP
+ * instructions, so the FP registers always hold the interrupted
+ * USER thread's state -- without this, two user threads
+ * timesharing a hart clobber each other's FP state. fpu_save()
+ * (swtch.S) captures the live registers for fork/clone children. */
 struct context {
   uint64 ra;
   uint64 sp;
   uint64 fp;
   uint64 s[9];
+  uint64 f[32];
+  uint64 fcsr;
 };
 
 /* the signal trampoline's user VA (the sigret blob lands here with

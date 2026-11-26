@@ -1385,6 +1385,80 @@ sys_fstat(void)
        indicate the error.  The contents of the array pointed to by buf
        are undefined on error.
  */
+/* statx(2) (b11): glibc-loongarch routes stat/lstat/fstatat (and
+ * fstat via AT_EMPTY_PATH -- the shell's PATH search, ls, every
+ * libc) through statx: the arch has no legacy stat syscall numbers,
+ * so ENOSYS here made every bare command fail with
+ * "Function not implemented". Semantics: dirfd-relative lookup like
+ * sys_fstatat, an empty pathname with AT_EMPTY_PATH stats the fd
+ * like sys_fstat (glibc's fstat), and the requested mask is
+ * ignored -- the whole kstat is reported with STATX_BASIC_STATS.
+ * Device ids are reported through the statx major/minor pair;
+ * our kstat dev numbers are small, so they ride the minor field. */
+uint64 sys_statx() {
+  int dirfd, flags;
+  char pathname[MAXPATH];
+  uint64 statxbuf;
+  struct kstat kbuf;
+  struct statx xbuf;
+
+  argint(0, &dirfd);
+  if (argstr(1, pathname, MAXPATH) < 0)
+    return -EFAULT;
+  argint(2, &flags);
+  /* arg 3: mask, ignored (see above) */
+  argaddr(4, &statxbuf);
+
+  if (pathname[0] == '\0' && (flags & 0x1000 /* AT_EMPTY_PATH */)) {
+    struct file *f;
+    if (argfd(0, 0, &f) < 0)
+      return -EBADF;
+    if (f->type == FD_DEVICE) {
+      /* same character-device synthesis as sys_fstat: there is no
+       * on-disk path for the console devices */
+      memset(&kbuf, 0, sizeof(kbuf));
+      kbuf.st_mode = S_IFCHR | 0666;
+      kbuf.st_rdev = f->major;
+      kbuf.st_nlink = 1;
+      kbuf.st_blksize = PGSIZE;
+    } else if (generic_fstat(f->info.path, &kbuf) != 0) {
+      return -ENOENT;
+    }
+  } else {
+    char abs_path[MAXPATH] = {0};
+    if (get_abpath_from_dirfd(pathname, dirfd, abs_path) < 0)
+      return -EINVAL;
+    int r;
+    if ((r = generic_fstat(abs_path, &kbuf)) != 0)
+      return -r;
+  }
+
+  memset(&xbuf, 0, sizeof(xbuf));
+  xbuf.stx_mask = STATX_BASIC_STATS;
+  xbuf.stx_blksize = kbuf.st_blksize ? kbuf.st_blksize : PGSIZE;
+  xbuf.stx_nlink = kbuf.st_nlink;
+  xbuf.stx_uid = kbuf.st_uid;
+  xbuf.stx_gid = kbuf.st_gid;
+  xbuf.stx_mode = kbuf.st_mode;
+  xbuf.stx_ino = kbuf.st_ino;
+  xbuf.stx_size = kbuf.st_size;
+  xbuf.stx_blocks = kbuf.st_blocks;
+  xbuf.stx_atime.tv_sec = kbuf.st_atime_sec;
+  xbuf.stx_atime.tv_nsec = kbuf.st_atime_nsec;
+  xbuf.stx_ctime.tv_sec = kbuf.st_ctime_sec;
+  xbuf.stx_ctime.tv_nsec = kbuf.st_ctime_nsec;
+  xbuf.stx_mtime.tv_sec = kbuf.st_mtime_sec;
+  xbuf.stx_mtime.tv_nsec = kbuf.st_mtime_nsec;
+  xbuf.stx_rdev_major = kbuf.st_rdev >> 8;
+  xbuf.stx_rdev_minor = kbuf.st_rdev & 0xff;
+  xbuf.stx_dev_major = kbuf.st_dev >> 8;
+  xbuf.stx_dev_minor = kbuf.st_dev & 0xff;
+
+  if (copyout(myproc()->mm.pagetable, statxbuf, (char *)&xbuf, sizeof(xbuf)) < 0)
+    return -EFAULT;
+  return 0;
+}
+
 uint64 sys_getcwd() {
   // char *getcwd(char *buf, size_t size);
   uint64 addr;

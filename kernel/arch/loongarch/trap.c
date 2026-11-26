@@ -16,6 +16,7 @@
  */
 #include "types.h"
 #include "arch/loongarch.h"
+#include "memlayout.h"   /* KSTACK_PAGES */
 #include "arch.h"
 #include "spinlock.h"
 #include "trap.h"
@@ -39,7 +40,9 @@ void *trap_ksp;
  * entries return with the SMP batch. */
 static pagetable_t last_pagetable;
 
-static inline void
+/* non-static: vm.c's mappages drops the TLB after new user
+ * mappings (stale V=0 refill entries -- see there) */
+void
 invtlb_all(void)
 {
   /* invtlb op 0: invalidate all entries regardless of ASID/VA */
@@ -77,6 +80,12 @@ trapinithart(void)
 {
   csr_write(LOONGARCH_CSR_EENTRY, (uint64)eentry_vec);
   csr_write(LOONGARCH_CSR_TLBRENTRY, (uint64)tlbrefill_vec);
+
+  /* scalar FPU on for user code (glibc startup touches FP well
+   * before main): the kernel never emits FP instructions and
+   * swtch.S spills the f[]/fcsr per thread, so leaving it always
+   * enabled is safe (b11) */
+  csr_write(LOONGARCH_CSR_EUEN, EUEN_FPE);
 
   /* STLB entries take their page size from STLBPS (shared); the
    * refill handler sets TLBREHI.PS=12 (4K) and tlbfill routes to the
@@ -172,7 +181,7 @@ usertrapret(void)
 
   /* future PLV3 traps build their frame at the top of this
    * thread's kernel stack */
-  trap_ksp = (void *)(t->kstack + PGSIZE);
+  trap_ksp = (void *)(t->kstack + KSTACK_PAGES * PGSIZE);
 
   /* back to PLV3 with interrupts enabled */
   t->trapframe->prmd = 0x7;      /* PPLV=3 | PIE=1 */
@@ -199,13 +208,21 @@ print_hex(uint64 v)
 }
 
 /* exceptions: ESTAT.Ecode, bits [21:16] */
+/* ESTAT.ECODE numbers (QEMU 8.2 target/loongarch EXCCODE_*; the
+ * LoongArch v1.10 spec matches). PIL/PIS/PIF are the demand-fill
+ * faults (TLB refill walks miss); the bring-up batches carried the
+ * 4/5/6 numbers of an older manual -- a busybox data-page store
+ * (ecode 2) fell into "unexpected" instead of the fault path */
 #define EC_INT      0            /* interrupt (see ESTAT.IS) */
-#define EC_PIL      4            /* page-invalidate/privilege load */
-#define EC_PIS      5            /* page-invalidate/privilege store */
-#define EC_PIF      6            /* page-invalidate/privilege fetch */
+#define EC_PIL      1            /* page-invalidate load */
+#define EC_PIS      2            /* page-invalidate store */
+#define EC_PIF      3            /* page-invalidate fetch */
+#define EC_PPI      7            /* page privilege inept */
 #define EC_ADEF     8            /* fetch address error */
 #define EC_SYSCALL  11
-#define EC_ADEM     15           /* memory access (DMW/ADEM) error */
+#define EC_FPD      15           /* float-point disabled -- never
+                                 * fires: EUEN.FPE is always on and
+                                 * swtch owns the FP state */
 
 void
 loongarch_trap(struct trapframe *tf)
@@ -281,8 +298,8 @@ loongarch_trap(struct trapframe *tf)
     syscall();                  /* generic dispatch: a7/a0-a5/retval */
     goto user_epilogue;
 
-  case EC_PIL: case EC_PIS: case EC_PIF:
-  case EC_ADEF: case EC_ADEM:
+  case EC_PIL: case EC_PIS: case EC_PIF: case EC_PPI:
+  case EC_ADEF: case EC_FPD:
     if(!from_user)
       break;                    /* kernel fault: unrecoverable below */
     /* no lazy VMAs on this arch yet (mmap batch), so every user
@@ -297,8 +314,8 @@ loongarch_trap(struct trapframe *tf)
   default:
     if(!from_user)
       break;                    /* kernel exception: below */
-    printf("usertrap: unexpected ecode %d, era %p\n",
-           (int)ecode, tf->era);
+    printf("usertrap: unexpected ecode %d, era %p, badv %p\n",
+           (int)ecode, tf->era, csr_read(LOONGARCH_CSR_BADV));
     list_for_each_entry(t, &p->tg.threads, threads)
       thread_setkilled(t);
     proc_setkilled(p);

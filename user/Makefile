@@ -14,6 +14,17 @@ UPROGS = $(patsubst $(BUILD_DIR)/%.o, $(BUILD_DIR)/%.prog,$(OBJ))
 ULIBSRC = $(wildcard *.c) $(foreach dir, $(ULIB_DIR), $(wildcard $(dir)/*.c))
 ULIB = $(patsubst %.c, $(BUILD_DIR)/%.o, $(ULIBSRC))
 ULIB += $(BUILD_DIR)/$(ULIB_DIR)/usys.o
+
+# arch-flavored pieces: the syscall stub generator (usys.pl for
+# riscv, usys-la.pl for loongarch -- both emitted by sysgen.sh from
+# scripts/syscall.tbl) and the entry-trampoline march
+ifeq ($(ARCH),loongarch)
+USYSSRC = usys-la.pl
+INITCODE_MARCH =
+else
+USYSSRC = usys.pl
+INITCODE_MARCH = -march=rv64g
+endif
 CFLAGS += -I$(KERNEL_DIR)/include -I$(KERNEL_DIR)/fs/lwext4/include 
 OBJCOPY = $(TOOLPREFIX)objcopy
 OBJDUMP = $(TOOLPREFIX)objdump
@@ -45,7 +56,11 @@ $(SUBDIR_PATHS):
 user: MKDIR $(BUILD_DIR)/initcode $(OBJ) $(ULIB) $(UPROGS) uprogs-list.mk
 
 
-$(BUILD_DIR)/%.prog: %.o $(ULIB) | $(BUILD_DIR)
+# prereq must be the BUILD-DIR object: with the source-tree pattern
+# (%.o), a stale in-tree .o (build artifacts once dropped in user/
+# directly) satisfies the prereq and gets linked silently -- valid
+# (but stale) on riscv, a wrong-format link error on loongarch
+$(BUILD_DIR)/%.prog: $(BUILD_DIR)/%.o $(ULIB) | $(BUILD_DIR)
 	$(LD) $(LDFLAGS) -T $U/user.ld -o $@ $^
 
 $(BUILD_DIR):
@@ -59,7 +74,7 @@ $(BUILD_DIR)%.o: $(U)%.c
 	$(CC) $(CFLAGS) -I$(KERNEL_DIR)/include -c $< -o $@
 
 $(BUILD_DIR)/initcode.o: $(U)/asm/initcode.S | $(BUILD_DIR)
-	$(CC) $(CFLAGS) -march=rv64g -nostdinc -I./include -I../kernel/include -I../kernel/fs/lwext4/include -c $< -o $@
+	$(CC) $(CFLAGS) $(INITCODE_MARCH) -nostdinc -I./include -I../kernel/include -I../kernel/fs/lwext4/include -c $< -o $@
 
 # $(BUILD_DIR)/initcode.out: $(INITDIR)/init.o $(ULIB)
 # 	$(LD) $(LDFLAGS) -N -e main -Ttext 0 -o $@ $< $(ULIB)
@@ -74,7 +89,7 @@ $(BUILD_DIR)/initcode: $(INITDIR)/init.o $(ULIB)
 # $(BUILD_DIR)/initcode: $(BUILD_DIR)/initcode.out
 # 	$(OBJCOPY) -S -O binary $(BUILD_DIR)/initcode.out $(BUILD_DIR)/initcode
 
-$(BUILD_DIR)/$(ULIB_DIR)/usys.S : $U/usys.pl
+$(BUILD_DIR)/$(ULIB_DIR)/usys.S : $U/$(USYSSRC)
 	perl $< > $@
 
 $(BUILD_DIR)/$(ULIB_DIR)/usys.o : $(BUILD_DIR)/$(ULIB_DIR)/usys.S

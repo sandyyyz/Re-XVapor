@@ -17,6 +17,14 @@
 #ifndef __ASSEMBLER__
 #include "types.h"
 #include "arch/loongarch.h"   /* PGSIZE for PGMASK */
+
+/* per-thread kernel-stack size, pages. Mirrors the riscv side
+ * (KSTACK_PAGE in the generic memlayout.h, shadowed here by this
+ * arch file of the same name): deep kernel paths (sys_execve ->
+ * execve -> ext4/bio/virtio) carry ~3.5KB of stack locals alone,
+ * and the DMW window needs the whole stack physically contiguous
+ * (thread_arch.c kstack_alloc_contig) */
+#define KSTACK_PAGES 64
 #endif
 
 #define KERNEL_LINK_VA   0x9000000001000000ULL /* DMW1 window, phys 0x1000000 */

@@ -1511,3 +1511,108 @@ queue -> extioi IRQ completion) and prints "read /init via
 ext4+virtio: ELF magic OK"; the image's riscv init then execs
 garbage and faults, so "panic: init exiting" is the expected
 terminal state.
+
+# LoongArch port, batch 11 (`feat/loongarch`): the user land
+
+## What landed
+- the user tree builds for loongarch: sysgen.sh emits two syscall
+  stub generators (usys.pl riscv `li a7/ecall`, new usys-la.pl
+  `li.d $a7/syscall 0`) from the shared scripts/syscall.tbl (numbers
+  follow the Linux loongarch ABI); user/Makefile picks USYSSRC by
+  arch; user.ld dropped OUTPUT_ARCH. Two pre-existing bugs fixed on
+  the way: `%.prog: %.o` matched stale .o files lying in the source
+  tree (silently linking ancient code on riscv, wrong-format objects
+  on loongarch -- now `$(BUILD_DIR)/%.o`, stale .o/.d deleted), and
+  initcode.S gets per-arch march flags.
+- kernel/arch/loongarch/initcode.S is a .incbin of
+  build/user/initcode (same construction as riscv's), replacing the
+  b10-6 .bin flatten mechanism (vectors.S/kernel/Makefile updated);
+  the top-level Makefile builds kernel+user for loongarch (the
+  kernel link embeds the blob).
+- busybox 1.36.1 static cross-build (scripts/busybox-loong64-static,
+  2.1MB): defconfig + CONFIG_STATIC + CONFIG_EXTRA_LDFLAGS
+  "-Wl,-Ttext-segment=0x100000". The low base sidesteps glibc's
+  default 0x120000000 load address, which this kernel's
+  uvmalloc-from-sz exec can't serve (4.6GB of filling from 0; the
+  "hole" semantics are a separate batch).
+- scripts/mkimg-loongarch.sh: builds sdcard-loong.img from the
+  pristine riscv image -- replaces /musl/busybox + /glibc/busybox
+  and re-seats all ~90 /bin applets as hardlinks to one
+  /bin/busybox (multicall dispatch on argv[0]; hardlinks share the
+  inode so the image grows by one binary). TRAP: debugfs's plain
+  `ls` prints a multi-column grid -- parsing names out of it with
+  awk $NF silently dropped most entries (ls/poweroff stayed riscv
+  binaries, exec'd as garbage); `ls -p` prints one record per line.
+- sys_clone parses the 4th/5th clone args per arch
+  (arch.h ARCH_CLONE_A3_IS_TLS): Linux's riscv ABI is
+  CLONE_BACKWARDS_3 (tls in a3, child_tid in a4), loongarch uses
+  the generic order (child_tid a3, tls a4). glibc-loongarch's
+  posix_spawn passed CLONE_CHILD_SETTID's ctid in a3; parsed as tls
+  it zeroed ctid and the SETTID copyout failed with "clone: bad
+  path".
+- CLONE_VM|CLONE_VFORK (posix_spawn, vfork(2)) is served as a plain
+  fork (proc.c): the glibc __spawnix child trampoline only does
+  fd/sigmask setup + execve on its own stack, all of which a copy
+  provides verbatim; a real vfork() caller is limited to
+  execve/_exit by contract. No parent suspension needed (nothing
+  shared to race on). CLONE_VM alone (real mm sharing) stays
+  rejected until mm refcounting.
+- sigret.S: the rt_sigreturn trampoline page, mapped at SIGRETURN in
+  every pagetable (arch_proc_pt_map, riscv-style). Without it the
+  first signal handler return jumped to the unmapped placeholder VA
+  (fetch fault, ecode 3, MAXVA-2*PGSIZE) and killed the process --
+  busybox ash died on the first child exit (SIGCHLD handler return).
+- sys_statx (new syscall 291): glibc-loongarch routes stat/lstat/
+  fstatat/fstat (AT_EMPTY_PATH) through statx -- the arch has no
+  legacy stat numbers. ENOSYS made every bare command fail with
+  "Function not implemented" (the shell's PATH search stats each
+  candidate). Implementation: kstat via the existing fstatat/
+  generic_fstat machinery (device files synthesized like sys_fstat),
+  converted to the 256-byte uapi struct statx (kernel/include/
+  stat.h), stx_mask = STATX_BASIC_STATS.
+- exec validates ELF e_machine against arch.h ARCH_ELF_MACHINE
+  (EM_RISCV 243 / EM_LOONGARCH 258): the shared image skeleton
+  carries the other arch's applets; without the check a riscv
+  busybox loaded "fine" and executed as loongarch instructions
+  (first trap: ecode 13, break).
+- arch_shutdown/arch_reboot (fw.c): the QEMU virt ACPI GED
+  register block at 0x100e001c (event-select 0x100e0000 + 4 +
+  mem-hotplug 24): write 0x34 to SLEEP_CTL (SLP_EN | SLP_TYP=S5) --
+  guest poweroff; write 0x42 to +2 -- guest reset. MMIO goes
+  through KERNEL_VA (the DMW1 tag) like the virtio BARs; the raw
+  VA faulted ("unexpected kernel exception", badv = the register).
+  busybox poweroff -f now turns the machine off (QEMU exits 0).
+
+## Traps hit
+- create_proc's alloc_thread failure path leaked p->lock:
+  allocproc returns with p->lock held, freeproc doesn't drop it
+  (caller contract), and create_proc just `freeproc(p); return 0`.
+  The failed fork then returned to userspace holding a spinlock;
+  noff stayed 2 forever and the next thread_exit hit
+  "panic: sched t locks" (noff=2 into thread_sched). Every do_clone
+  failure site pairs freeproc with release(&np->lock) --
+  create_proc's internal path was the one missing it.
+- kstack_alloc_contig (64 contiguous pages) starved on the SECOND
+  fork: every allocation returns its 16 slop pages to the freelist
+  HEAD, so a later allocation's 80-page sample hit mostly previous
+  slop runs (16 pages each) and found no contiguous 64-run -- with
+  ~60k pages free. EAGAIN from fork, "can't fork: Resource
+  temporarily unavailable". Fix: a boot-time pool of NTHREADS
+  stacks allocated once from the pristine freelist and recycled in
+  arch_thread_tf_free (recycling a dying thread's stack is
+  single-CPU safe: the stack is only written again when the new
+  owning thread first runs, after the dying one swtch'd away;
+  revisit with SMP). This also bounds the old design's
+  never-freed-stack reservation.
+- glibc-loongarch stat == statx (no legacy numbers): any tool that
+  stats paths needs 291; faccessat alone is not enough.
+- stat.h edits landed after the file's #endif (double include ->
+  redefinition errors): when appending to a guarded header, append
+  INSIDE the guard.
+
+## Verification
+riscv 204-check regression green. loongarch boots init ->
+fork+execve glibc busybox ash -> interactive shell: builtins (echo,
+redirection, $?), a 10-iteration fork/exec/exit loop, bare-command
+PATH dispatch (ls /, cat /hello.txt, uname -a) and poweroff -f (QEMU
+exits 0). All b11 TEMP instrumentation removed.

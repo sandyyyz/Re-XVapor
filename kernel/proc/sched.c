@@ -1,10 +1,10 @@
 #include "types.h"
+#include "arch.h"
 #include "queue.h"
 #include "proc.h"
 #include "thread.h"
 #include "sched.h"
 #include "debug.h"
-#include "arch.h"
 
 queue_t unused_p_q, used_p_q, zombie_p_q;
 queue_t *g_pcb_queues[PROC_STATEMAX] = {
@@ -93,10 +93,8 @@ void thread_sched(void) {
     struct tcb *t = mythread();
     if(!holding(&t->lock))
         panic("sched t->lock");
-    if(mycpu()->noff != 1) {
-        Info("noff %d\n", mycpu()->noff);
+    if(mycpu()->noff != 1)
         panic("sched t locks");
-    }
 
     if(t->state == TCB_RUNNING)
     panic("sched t running");

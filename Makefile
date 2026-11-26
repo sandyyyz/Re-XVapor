@@ -129,13 +129,10 @@ export ARCH
 .PHONY: all user kernel qemu qemu-gdb clean
 .default: kernel
 
-ifeq ($(ARCH),riscv)
-# the full system: generic kernel layer + userland + syscall plumbing
+# the full system on both arches: generic kernel + userland + the
+# syscall plumbing (the user tree builds arch-neutral C plus
+# per-arch usys/initcode pieces since b11)
 all: kernel user syscall_gen
-else
-# loongarch bring-up: arch skeleton only (no userland yet)
-all: kernel
-endif
 
 SYSTBL=scripts/syscall.tbl
 SYSDECL=kernel/include/sysdecl.h
@@ -148,13 +145,9 @@ syscall_gen:
 	@echo "Generating syscall files..."
 	./scripts/sysgen.sh $(SYSTBL) $(SYSNUM) $(SYSFUNC) $(SYSDECL) $(USYSPL) $(SYSNAME)
 	@echo "Generating syscall files done."
-ifeq ($(ARCH),riscv)
-# the kernel link embeds build/user/initcode (the first-process blob),
-# so the user tree builds first; loongarch links without it (b10)
+# the kernel link embeds build/user/initcode (the first-process
+# blob) on both arches, so the user tree builds first
 kernel: user syscall_gen
-else
-kernel:	syscall_gen
-endif
 	if [ ! -d $(BUILD_DIR) ]; then mkdir $(BUILD_DIR); fi
 ifeq ($(ARCH),riscv)
 	$(MAKE) -C $(KERNEL_DIR)
@@ -162,20 +155,13 @@ else
 	$(MAKE) -C $(KERNEL_DIR) ARCH=$(ARCH)
 endif
 
-# userland is riscv-only until the loongarch syscall/trampoline layers
-# exist (b10-2+): plain-C user programs would compile, but usys.S and
-# the initcode blob are riscv asm
-ifeq ($(ARCH),riscv)
 user: syscall_gen
 	if [ ! -d $(BUILD_DIR) ]; then mkdir $(BUILD_DIR); fi
 	$(MAKE) -C $(USER_DIR)
-endif
 
 clean:
 	$(MAKE) -C $(KERNEL_DIR) clean ARCH=$(ARCH)
-ifneq ($(ARCH),loongarch)
 	$(MAKE) -C $(USER_DIR) clean
-endif
 	@if [ -d $(BUILD_DIR) ]; then rm -r $(BUILD_DIR); fi
 
 

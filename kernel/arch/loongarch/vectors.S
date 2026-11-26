@@ -168,30 +168,54 @@ tlbrefill_vec:
     # vector and loops forever). CRMD.IE=0 on entry, so nothing nests
     # while in here; the walker only touches kernel-VA data (DMW1),
     # so no refill nests either.
+    # $t0 parks in TLBRSAVE. The C walker clobbers every
+    # caller-saved register the psABI allows ($ra, $a0-$a7, $t1-$t8;
+    # $t0 rides in the CSR): the early batches saved only
+    # ra/a0/a1/sp, and $t1 survived with garbage after the ertn --
+    # glibc's __libc_start_main kept its .data.rel.ro pointer in
+    # $t1 across the store's own refill and stored to the leftover
+    # walkaddr() value (badv -0x40).
     csrwr   $t0, 0x8b            # TLBRSAVE = interrupted $t0
     la.local $t0, refill_stack
     st.d    $sp, $t0, 24           # save entry sp (user or kernel)
     st.d    $ra, $t0, 0
     st.d    $a0, $t0, 8
     st.d    $a1, $t0, 16
+    st.d    $a2, $t0, 32
+    st.d    $a3, $t0, 40
+    st.d    $a4, $t0, 48
+    st.d    $a5, $t0, 56
+    st.d    $a6, $t0, 64
+    st.d    $a7, $t0, 72
+    st.d    $t1, $t0, 80
+    st.d    $t2, $t0, 88
+    st.d    $t3, $t0, 96
+    st.d    $t4, $t0, 104
+    st.d    $t5, $t0, 112
+    st.d    $t6, $t0, 120
+    st.d    $t7, $t0, 128
+    st.d    $t8, $t0, 136
     addi.d  $sp, $t0, 288          # C stack grows down from the top
     csrrd   $a0, 0x89              # TLBRBADV
-    bl      tlb_fill               # proc.c: fill TLBRELO0/1 + tlbfill
+    bl      tlb_fill               # vm.c: fill TLBRELO0/1 + tlbfill
     la.local $t0, refill_stack
     ld.d    $ra, $t0, 0
     ld.d    $a0, $t0, 8
     ld.d    $a1, $t0, 16
+    ld.d    $a2, $t0, 32
+    ld.d    $a3, $t0, 40
+    ld.d    $a4, $t0, 48
+    ld.d    $a5, $t0, 56
+    ld.d    $a6, $t0, 64
+    ld.d    $a7, $t0, 72
+    ld.d    $t1, $t0, 80
+    ld.d    $t2, $t0, 88
+    ld.d    $t3, $t0, 96
+    ld.d    $t4, $t0, 104
+    ld.d    $t5, $t0, 112
+    ld.d    $t6, $t0, 120
+    ld.d    $t7, $t0, 128
+    ld.d    $t8, $t0, 136
     ld.d    $sp, $t0, 24           # restore entry sp
     csrrd   $t0, 0x8b              # restore interrupted $t0
     ertn                            # uses TLBRERA, clears ISTLBR
-
-# embedded first user program: flat binary built from initcode.S,
-# .incbin'd here as the generic userinit's blob (b10-6; the same
-# initcode/initcode_len link pair the riscv side carries)
-.section .rodata.initcode
-.globl initcode
-initcode:
-    .incbin "initcode.bin"
-.globl initcode_len
-initcode_len:
-    .quad . - initcode

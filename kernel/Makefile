@@ -21,12 +21,6 @@ ifeq ($(ARCH),riscv)
 ASM_SRC += $(shell find . -path ./arch -prune -o -type f -name "*.S" -print)
 endif
 ASM_SRC := $(patsubst ./%,%,$(ASM_SRC))
-# loongarch: the first-user-program blob source builds into a raw
-# .bin .incbin'd by vectors.S -- it is NOT a kernel object
-ifeq ($(ARCH),loongarch)
-LOONG_BLOB_SRC := initcode.S
-ASM_SRC := $(filter-out $(addprefix arch/$(ARCH)/,$(LOONG_BLOB_SRC)),$(ASM_SRC))
-endif
 
 OBJS := $(patsubst %.c, $(BUILD_DIR)/%.o, $(SRC))
 OBJS += $(patsubst %.S, $(BUILD_DIR)/%.o, $(ASM_SRC))
@@ -53,28 +47,10 @@ $(BUILD_DIR)/%.o: $(KERNEL_DIR)/%.S
 	$(CC) $(CFLAGS) -c $< -o $@
 
 
-# initcode (the first user program blob) is embedded as link symbols
-# by arch/riscv/initcode.S, which .incbins the riscv user build's
-# blob at COMPILE time (b10-6); loongarch builds its own flat blob
-# below
-ifeq ($(ARCH),riscv)
-$(BUILD_DIR)/arch/riscv/initcode.o: $(USER_BUILD_DIR)/initcode
-endif
-
-# loongarch user blob: linked at user VA 0, flattened to a raw binary
-ifeq ($(ARCH),loongarch)
-LOONG_PROGS := initcode
-LOONG_BLOBS := $(patsubst %,$(BUILD_DIR)/arch/loongarch/%.bin,$(LOONG_PROGS))
-$(BUILD_DIR)/arch/loongarch/%.bin: $(KERNEL_DIR)/arch/loongarch/%.S
-	@mkdir -p $(dir $@)
-	$(CC) $(CFLAGS) -nostdlib -Wl,-Ttext=0,--build-id=none -o $(@:.bin=.elf) $<
-	$(OBJCOPY) -O binary $(@:.bin=.elf) $@
-
-# vectors.S .incbin's the blobs and needs their directory on the
-# assembler include path
-$(BUILD_DIR)/arch/loongarch/vectors.o: $(LOONG_BLOBS)
-$(BUILD_DIR)/arch/loongarch/vectors.o: CFLAGS += -I$(BUILD_DIR)/arch/loongarch
-endif
+# initcode (the first user program blob) is embedded as link
+# symbols by arch/$(ARCH)/initcode.S, which .incbins the user
+# build's blob at COMPILE time (b10-6 riscv, b11 loongarch)
+$(BUILD_DIR)/arch/$(ARCH)/initcode.o: $(USER_BUILD_DIR)/initcode
 
 $(BUILD_DIR)/kernel: $(OBJS) arch/$(ARCH)/kernel.ld $(KERNLINK_DEPS)
 	$(LD) $(LDFLAGS) -T arch/$(ARCH)/kernel.ld -o $(BUILD_DIR)/kernel $(OBJS)

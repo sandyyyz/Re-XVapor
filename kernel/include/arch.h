@@ -100,6 +100,28 @@ void vt_w32(int reg, uint32 v);
  * virtqueue for the RETURNED size (virtio.h legacy layout). */
 uint32 vt_queue_size(uint32 want);
 
+/* ELF e_machine this arch's exec accepts (elf.h struct elfhdr
+ * .machine): exec must reject other-arch binaries with ENOEXEC --
+ * the sdcard image shares its directory skeleton across arches, and
+ * without the check the kernel happily loaded a riscv busybox on
+ * loongarch and executed its bytes as loongarch instructions
+ * (first trap: ecode 13, break, from a riscv opcode) */
+#if defined(ARCH_RISCV)
+#define ARCH_ELF_MACHINE 243 /* EM_RISCV */
+#else
+#define ARCH_ELF_MACHINE 258 /* EM_LOONGARCH */
+#endif
+
+/* clone(2)'s raw syscall argument order (after flags and newsp):
+ * Linux's riscv ABI puts tls in the 4th arg and child_tid in the
+ * 5th (CONFIG_CLONE_BACKWARDS_3); loongarch uses the generic order
+ * (child_tid 4th, tls 5th). sys_clone parses per this flag. */
+#if defined(ARCH_RISCV)
+#define ARCH_CLONE_A3_IS_TLS 1
+#else
+#define ARCH_CLONE_A3_IS_TLS 0
+#endif
+
 /* acknowledge a transport interrupt: mmio reads INTERRUPT_STATUS
  * then writes INTERRUPT_ACK; pci legacy has a single read-to-clear
  * ISR register whose read both returns and acks. Reading it is

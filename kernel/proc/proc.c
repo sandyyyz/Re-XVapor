@@ -390,6 +390,12 @@ struct proc *create_proc() {
 
     if ((t = alloc_thread(thread_forkret)) == 0) {
         freeproc(p);
+        /* allocproc returned with p->lock held and freeproc does not
+         * drop it (its contract: caller releases): without this the
+         * failed fork leaked the lock across the syscall return, the
+         * caller's noff stayed 2 forever and its next thread_exit hit
+         * "sched t locks" (noff=2 into thread_sched) */
+        release(&p->lock);
         return 0;
     }
 
@@ -708,8 +714,9 @@ int do_clone(int flags, uint64 stack, uint64 ptid, uint64 tls, uint64 ctid)
 
   if(flags & CLONE_THREAD) {
     // if CLONE_THREAD, we just create a new thread in the same process
-    if((t = alloc_thread(thread_forkret)) == 0)
+    if((t = alloc_thread(thread_forkret)) == 0) {
       return -EAGAIN; /* tcb pool exhausted */
+    }
     int jret = proc_join_thread(p, t, NULL);
     if(jret < 0) {
       /* unlink from the group and drop the count proc_join_thread
@@ -783,7 +790,7 @@ int do_clone(int flags, uint64 stack, uint64 ptid, uint64 tls, uint64 ctid)
   /*
     create a process
   */
-  if(flags & CLONE_VM) {
+  if((flags & CLONE_VM) && !(flags & CLONE_VFORK)) {
     /* Cross-process CLONE_VM shares the address space, which needs mm
      * reference counting to free safely; the old code just overwrote
      * np's pagetable pointer (leaking it) and let both processes free
@@ -795,6 +802,21 @@ int do_clone(int flags, uint64 stack, uint64 ptid, uint64 tls, uint64 ctid)
     release(&np->lock);
     return -1;
   }
+  /* CLONE_VM|CLONE_VFORK (glibc posix_spawn and vfork(2)) is served
+   * as a PLAIN FORK: the child gets a COPY of the address space
+   * instead of a shared one. That is semantically safe for the only
+   * producers of this flag pair:
+   *  - glibc's __spawnix child trampoline runs on a stack inside the
+   *    parent's image and only does fd/sigmask setup and execve
+   *    before returning to the kernel -- all on its own copy, which
+   *    a fork provides verbatim;
+   *  - a real vfork() caller is contractually limited to execve or
+   *    _exit, the classic "copy semantics" vfork implementation.
+   * The parent does not need suspending either: with a copy there is
+   * nothing shared to race on, and posix_spawn's parent-side
+   * cleanup (waitpid) treats the child like any fork.
+   * CLONE_VFORK alone (without CLONE_VM) is folded in here too --
+   * same reasoning, minus the sharing. */
   if(uvmcopy(p->mm.pagetable, np->mm.pagetable, p->sz) < 0){
     release(&t->lock);
     freeproc(np);
