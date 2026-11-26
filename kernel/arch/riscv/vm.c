@@ -575,3 +575,11 @@ uint64 map_ustack(pagetable_t pagetable, uint64 stack_low, int pages) {
   uvmclear(pagetable, stack_low_aligned); // clear the stack guard page
   return sz1; // return the new high address of the stack
 }
+uint64
+arch_kva_to_pa(void *kva)
+{
+  /* QEMU riscv virt maps RAM at physical 0x80000000 and the kernel
+   * is linked/loaded at the same address: kernel VA == PA for every
+   * address the allocator hands out. */
+  return (uint64)kva;
+}

@@ -165,7 +165,10 @@ void virtio_disk_init(void)
     // set queue size.
     *R(VIRTIO_MMIO_QUEUE_NUM) = NUM;
     memset(disk.pages, 0, sizeof(disk.pages));
-    *R(VIRTIO_MMIO_QUEUE_PFN) = ((uint64)disk.pages) >> PGSHIFT;
+    /* legacy QUEUE_PFN is the PHYSICAL frame number of the queue:
+     * on loongarch the kernel VA carries the DMW tag and must be
+     * translated (arch.h contract; riscv happens to be identity) */
+    *R(VIRTIO_MMIO_QUEUE_PFN) = arch_kva_to_pa(disk.pages) >> PGSHIFT;
 
     // write physical addresses.
     // *R(VIRTIO_MMIO_QUEUE_DESC_LOW) = (uint64)disk.desc;
@@ -309,7 +312,7 @@ virtio_disk_rw_multiple(struct buf *restrict bufs[], int nbuf, int write)
 
     // first
     desc = &disk.desc[idx[0]];
-    desc->addr = (uint64)buf0;
+    desc->addr = arch_kva_to_pa(buf0);
     desc->len = sizeof(struct virtio_blk_req);
     desc->flags = VRING_DESC_F_NEXT;
     desc->next = idx[1];
@@ -317,7 +320,7 @@ virtio_disk_rw_multiple(struct buf *restrict bufs[], int nbuf, int write)
     for (int i = 1; i <= nbuf; i++)
     {
         desc = &disk.desc[idx[i]];
-        desc->addr = (uint64)bufs[i - 1]->data;
+        desc->addr = arch_kva_to_pa(bufs[i - 1]->data);
         desc->len = BSIZE;
         desc->flags = write ? 0 :             // device reads b->data
                               VRING_DESC_F_WRITE; // device writes b->data
@@ -327,7 +330,7 @@ virtio_disk_rw_multiple(struct buf *restrict bufs[], int nbuf, int write)
 
     // last
     desc = &disk.desc[idx[ndesc - 1]];
-    desc->addr = (uint64)&disk.info[idx[0]].status;
+    desc->addr = arch_kva_to_pa(&disk.info[idx[0]].status);
     desc->len = 1;
     desc->flags = VRING_DESC_F_WRITE; // device writes the status
     desc->next = 0;

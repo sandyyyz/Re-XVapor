@@ -90,24 +90,65 @@ trapinithart(void)
   uint64 freq = read_cpucfg(4);
   uint64 init = freq / (TICKS_PER_SECOND * 4);
   csr_write(LOONGARCH_CSR_TCFG, TCFG_EN | (init << 2) | TCFG_PERIOD);
-  csr_write(LOONGARCH_CSR_ECFG, ECFG_LIE_TIMER);
+  /* timer + external (extioi pin0) interrupts */
+  csr_write(LOONGARCH_CSR_ECFG, ECFG_LIE_TIMER | ECFG_LIE_HWI0);
 
   /* DA=0, PG=1, PLV=0, IE=1, DATF/DATM=coherent */
   csr_write(LOONGARCH_CSR_CRMD, 0xb4);
 
 }
 
-/* no external interrupt controller wired yet (the extioi +
- * pch-pic plumbing is the block-device batch): the only interrupt
- * source is the constant timer */
+/* The QEMU 8.2 'virt' interrupt tree (arch/loongarch.h for the
+ * map): device -> pch_pic (MMIO 0x10000000) -> extioi (IOCSR) ->
+ * ESTAT IS bit 2. The pch_pic's default HTMSI vector table sends
+ * every line to extioi 0; program the identity so pch_pic line n
+ * arrives as extioi line n, then enable exactly the lines we
+ * dispatch. The extioi's default ipmap/coremap route everything to
+ * cpu0/pin0 -- no routing writes needed. */
 void
 plicinit(void)
 {
+  /* pch_pic resets FULLY MASKED (int_mask = ~0): unmask the low
+   * bank (this board wires 32 lines) before anything can raise */
+  *(volatile uint32 *)PCH_PIC_INT_MASK = 0;
+
+  for(int line = 0; line < 32; line++)
+    *(volatile uint8 *)(PCH_PIC_HTMSI_VEC + line) = (uint8)line;
+
+  /* enable: extioi 2 (uart RX); the PCIe INTx lines (16-19) come
+   * with the virtio-pci transport batch */
+  iocsr_write32(EXTIOI_ENABLE(0), 1u << IRQ_UART);
 }
 
+/* per-cpu: nothing more (the extioi COREISR view and ECFG are set
+ * up in trapinithart; the shared extioi/pch_pic state in plicinit) */
 void
 plicinithart(void)
 {
+}
+
+/* dispatch one round of external interrupts: read this cpu's extioi
+ * COREISR, run the handler for each pending line, then ack the line
+ * (write-1-clear -- this is also what drops ESTAT IS bit 2). Order:
+ * handler first (the virtio ACK deasserts the device line), then
+ * the COREISR clear, like riscv's devintr/plic_complete pair. */
+static void
+loongarch_extintr(void)
+{
+  uint32 pending = iocsr_read32(EXTIOI_COREISR(0));
+  while(pending) {
+    int line = __builtin_ctz(pending);
+    pending &= ~(1u << line);
+    switch(line) {
+    case IRQ_UART:
+      uartintr();
+      break;
+    default:
+      printf("unexpected ext interrupt: extioi line %d\n", line);
+      break;
+    }
+    iocsr_write32(EXTIOI_COREISR(0), 1u << line);
+  }
 }
 
 /* ---- return to user ---- */
@@ -212,10 +253,14 @@ loongarch_trap(struct trapframe *tf)
       return;                   /* vectors restores from the frame */
     }
     if(estat & ESTAT_IS_IPI) {
-      printf("unexpected IPI\n");
+      printf("unexpected IPI\\n");
       return;
     }
-    printf("unexpected interrupt, estat %p\n", estat);
+    if(estat & ESTAT_IS_EXT) {   /* pch_pic/extioi tree */
+      loongarch_extintr();
+      return;
+    }
+    printf("unexpected interrupt, estat %p\\n", estat);
     return;
   }
 

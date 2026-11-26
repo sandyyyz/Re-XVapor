@@ -376,3 +376,11 @@ copyinstr(pagetable_t pt, char *dst, uint64 srcva, uint64 max)
   }
   return got_null ? 0 : -1;
 }
+
+uint64
+arch_kva_to_pa(void *kva)
+{
+  /* kernel VAs are the DMW1 tag (0x9000...) riding on the physical
+   * address: masking the tag off recovers the PA devices see */
+  return (uint64)kva & ~KERNEL_DMW1_VA;
+}

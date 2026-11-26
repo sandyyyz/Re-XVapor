@@ -64,7 +64,6 @@ tcb_t* mythread(void) {
 
 void thread_forkret(void)
 {
-
   static int thread_first = 1;
 
   // Still holding p->lock from scheduler.

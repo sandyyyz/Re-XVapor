@@ -94,14 +94,19 @@ csr_write(uint64 reg, uint64 v)
 #define EUEN_FPE (1u << 0) /* FPU enable */
 #define EUEN_SXE (1u << 1) /* LSX enable */
 
-/* ESTAT: interrupt pending bits [12:0] (IS field) */
+/* ESTAT: interrupt pending bits [12:0] (IS field). The constant
+ * timer is bit 11 and the IPI is bit 12 (cpu gpio 11/12 in QEMU);
+ * bits 2-9 are the extioi pins 0-7 (QEMU wires each extioi
+ * parent_irq to cpu gpio pin+2, which sets ESTAT bit pin+2
+ * directly). */
 #define ESTAT_IS_TIMER (1u << 11) /* TI: constant timer */
 #define ESTAT_IS_IPI   (1u << 12) /* IPI */
+#define ESTAT_IS_EXT   (1u << 2)  /* HWI0: extioi pin 0 */
 
-/* ECFG: local interrupt enable bits; INT1=timer, INT2=IPI, INT3..11=ext */
+/* ECFG: local interrupt enable bits, mirroring the ESTAT IS bits */
 #define ECFG_LIE_TIMER (1u << 11)
 #define ECFG_LIE_IPI   (1u << 12)
-#define ECFG_LIE_EXT(n) (1u << (n)) /* extioi lines land on 3..11 */
+#define ECFG_LIE_HWI0  (1u << 2)  /* extioi pin 0 (all routed lines) */
 
 /* TCFG: enable + periodic + initval */
 #define TCFG_EN     (1u << 0)
@@ -165,8 +170,51 @@ csr_write(uint64 reg, uint64 v)
  * DMW1 window). The extioi IRQ plumbing for it is b10-7. */
 #define VIRTIO0 (0x9000000000000000ULL | 0x16000000ULL)
 
+/* ---- the QEMU 8.2 'virt' interrupt tree (hw/loongarch/virt.c):
+ * device -> pch_pic (MMIO 0x10000000, 32 lines) -> extioi (IOCSR,
+ * 256 lines) -> cpu ESTAT IS bit 2 (all lines: extioi's default
+ * ipmap routes every group to pin 0). pch_pic line n reaches extioi
+ * line htmsi_vector[n] (we program the identity, so pch_pic n ==
+ * extioi n); the uart is pch_pic 2, the PCIe host's INTx lines are
+ * pch_pic 16-19 (GSI 80-83). (GSI numbering: pch_pic line n ==
+ * GSI 64+n.)
+ *
+ * pch_pic MMIO (DMW1-tagged): the low-register page 0x10000000
+ * REJECTS sub-4-byte reads (b10-6b); the HTMSI vector table at
+ * +0x200 is byte-accessible. */
+#define PCH_PIC_BASE (0x9000000000000000ULL | 0x10000000ULL)
+#define PCH_PIC_INT_MASK (PCH_PIC_BASE + 0x20)  /* 4-byte: 1 = masked;
+                                                 * RESETS TO ALL MASKED */
+#define PCH_PIC_HTMSI_VEC (PCH_PIC_BASE + 0x200) /* byte per line */
+
+/* extioi registers live in per-cpu IOCSR space (region base
+ * 0x1400). All accesses are 4-byte iocsrrd/iocsrwr. */
+#define EXTIOI_IOCSR_BASE   0x1400
+#define EXTIOI_ENABLE(i)    (EXTIOI_IOCSR_BASE + 0x200 + (i) * 4) /* 256 bits */
+#define EXTIOI_COREISR(i)   (EXTIOI_IOCSR_BASE + 0x400 + (i) * 4) /* per-cpu status: write-1-clear */
+
+/* extioi lines we route (== pch_pic lines; plicinit enables them) */
+#define IRQ_UART   2  /* ns16550 (GSI 66) */
+#define IRQ_PCIE0  16 /* gpex INTx A (GSI 80) -- virtio-pci batch */
+
 #ifndef __ASSEMBLER__
 /* arch.h API additions that need the CSR numbers above */
+
+/* IOCSR space access (the extioi lives there). 4-byte forms only:
+ * QEMU's extioi region demands 4-byte accesses (impl.min 4). */
+static inline uint32
+iocsr_read32(uint64 addr)
+{
+  uint32 v;
+  __asm__ volatile("iocsrrd.w %0, %1" : "=r"(v) : "r"(addr));
+  return v;
+}
+
+static inline void
+iocsr_write32(uint64 addr, uint32 v)
+{
+  __asm__ volatile("iocsrwr.w %0, %1" :: "r"(v), "r"(addr));
+}
 
 /* CRMD.IE is bit 2. Note interrupt DELIVERY also needs
  * ESTAT.IS & ECFG.LIE (trap_init arms the timer line). */

@@ -69,6 +69,14 @@ void arch_timer_setnext(void);
  * knows a device is attached; riscv's unassigned reads return 0
  * and the probe fails harmlessly. */
 int arch_virtio_disk_expected(void);
+
+/* translate a kernel virtual address to the physical/DMA address
+ * devices see. riscv kernel VAs are physical (the RAM base equals
+ * the link base); loongarch strips the DMW1 tag. DMA descriptors
+ * and the legacy QUEUE_PFN carry PHYSICAL addresses -- writing
+ * kernel VAs only "works" on riscv because the two happen to be
+ * identical there. */
+uint64 arch_kva_to_pa(void *kva);
 #endif
 
 #endif

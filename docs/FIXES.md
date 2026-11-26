@@ -1373,3 +1373,69 @@ kernel, initcode forks/waits/reaps through the real syscall ABI
 (disk-less: virtio gated off, ext4 mount fails cleanly, initcode
 reports and exits, panic: init exiting -- the expected end state
 for a disk-less boot).
+
+# LoongArch port, batch 10-7 (`feat/loongarch`): the external IRQ tree + console input
+
+First finding kills the original batch plan: QEMU's loongarch virt
+has NO attachable virtio-mmio device. The 0x16000000 platform bus
+looks like riscv's virtio-mmio bus but nothing can ever land there:
+sysbus devices are not user-creatable ("-device virtio-mmio:
+Parameter 'driver' expects a pluggable device type", verified
+against the 8.2 and 9.2 machine code), and the board docs list
+storage under PCI/PCIe only. So arch_virtio_disk_expected() stays 0
+forever on this board (the empty slot REJECTS reads into ADEM,
+b10-6b) and the disk comes with a virtio-pci transport batch
+instead. The extioi/pch_pic interrupt tree that batch was going to
+need is exactly what this batch builds and proves:
+
+- plicinit (trap.c) drives the QEMU 8.2 tree: device -> pch_pic
+  (MMIO 0x10000000, 32 lines) -> extioi (per-cpu IOCSR 0x1400+,
+  256 lines) -> ESTAT.IS bit 2 (extioi's default ipmap routes every
+  group to pin 0, QEMU wires extioi pin n to cpu gpio n+2).
+  Three setup facts from the QEMU sources (hw/intc/):
+  1. pch_pic INT_MASK RESETS TO ALL-MASKED -- unmask before
+     anything can raise;
+  2. pch_pic line n reaches extioi line HTMSI_VEC[n], default 0
+     (every line would land on extioi 0) -- program the identity;
+  3. extioi ENABLE gates per-line: enable exactly what is
+     dispatched (line 2 = the 16550; the gpex INTx lines 16-19 wait
+     for the PCI batch).
+- trapinithart adds ECFG.LIE bit 2; loongarch_extintr (dispatched
+  before the timer/IPI checks in the ecode==0 branch) reads the
+  per-cpu extioi COREISR, runs the handler per pending line, then
+  write-1-clears it -- the handler first, ack second, matching
+  riscv's devintr/plic_complete order.
+- uart.c grows uartgetc/uartintr and IER RX-enable: console INPUT
+  now works (the shared console layer's echo runs in IRQ context,
+  consoleread sleeps/wakes through the generic thread layer).
+  Verified with 5 read/write round trips through the real syscall
+  ABI (each line echoed once by consoleintr, once by the write).
+- arch_kva_to_pa (arch.h contract): DMA descriptors and the legacy
+  QUEUE_PFN carry PHYSICAL addresses. Writing kernel VAs "worked"
+  on riscv only because QEMU riscv maps RAM at exactly the kernel's
+  link base (VA == PA); loongarch strips the DMW1 tag. riscv is the
+  identity by construction, and now by documentation.
+
+Two initcode bugs the interactive test flushed out:
+
+- the .dword length table assembled UNALIGNED (initname's 5-byte
+  .asciz shifted everything by one): .balign 8 before it. QEMU's
+  la464 happens to tolerate unaligned ld.d, but the layout was
+  fragile garbage.
+- the child's user sp came out as msg1's address (0x118): the
+  clone() call left $a1 holding the PREVIOUS syscall's leftover
+  (write's msg1 pointer), which do_clone took as its stack
+  argument and wrote into the child's trapframe. Every earlier
+  demo missed it because the child never touched its stack; the
+  first stack read then landed in the guard page and faulted.
+  LoongArch syscalls do NOT clear argument registers -- initcode
+  now zeroes a0/a1 before clone and documents the rule. (The
+  kernel side is correct: `if(stack) tf->sp = stack` did exactly
+  what the ABI told it to.)
+
+Verification: riscv 204-check green (the kva->pa contract and
+probe ride on every fs test); loongarch boots disk-less with the
+full interrupt tree live, initcode's child exercises
+open/fail/reap through the generic syscall layer, and interactive
+read/write round trips drive consoleintr/consoleread through the
+extioi path.

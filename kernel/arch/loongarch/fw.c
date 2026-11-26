@@ -45,10 +45,13 @@ arch_timer_setnext(void)
 int
 arch_virtio_disk_expected(void)
 {
-  /* b10-6b: no virtio device yet. Reads into the empty platform-bus
-   * slot at 0x16000000 are REJECTED by QEMU 8.2 (they raise ADEM
-   * instead of returning 0), so probing would crash the boot --
-   * see docs/FIXES.md b10-6b. Flips to 1 in the block-device batch,
-   * together with the extioi IRQ wiring. */
+  /* Always 0 on this board, and for a structural reason: QEMU's
+   * loongarch virt never lets a virtio-mmio transport attach to the
+   * 0x16000000 platform bus (sysbus devices are not user-creatable;
+   * verified against the 8.2 and 9.2 machine code -- docs/FIXES.md
+   * b10-7). Storage on this machine is PCI (gpex host at 0x20000000
+   * ECAM): the virtio-pci transport batch replaces this probe
+   * there. Meanwhile the empty slot REJECTS reads (ADEM), so no
+   * probing. */
   return 0;
 }

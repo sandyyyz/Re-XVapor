@@ -1,10 +1,12 @@
 /* LS7A1000 UART0: ns16550a at physical 0x1fe001e0, register stride 1,
- * reached through the kernel's DMW1 window. Polled output only
- * (b10-1); the interrupt-driven console layer comes with b10-2.
+ * reached through the kernel's DMW1 window. Output is polled
+ * (b10-1); RX interrupts feed the shared console layer (b10-7,
+ * extioi IRQ_UART).
  */
 #include "types.h"
 #include "arch/loongarch.h"
 #include "memlayout.h"
+#include "defs.h"
 
 #define UART_BASE KERNEL_VA(0x1fe001e0ULL)
 
@@ -41,6 +43,9 @@ uartinit(void)
   *reg(DLM) = 0;
   *reg(LCR) = LCR_8N1;
   *reg(FCR) = FCR_FIFO_EN | FCR_FIFO_CLR;
+  /* RX interrupts: the line rides pch_pic 2 -> extioi 2 (IRQ_UART),
+   * enabled by plicinit and dispatched from loongarch_trap */
+  *reg(IER) = 0x01;
 }
 
 void
@@ -70,4 +75,24 @@ void
 uartputc(int c)
 {
   uartputc_sync(c);
+}
+
+/* read one input character from the UART; -1 if none is waiting */
+int
+uartgetc(void)
+{
+  if(*reg(LSR) & 0x01)
+    return *reg(RBR);
+  return -1;
+}
+
+/* RX interrupt: drain the FIFO into the shared console layer. The
+ * line is extioi IRQ_UART (pch_pic 2), acked by the extioi
+ * COREISR write in loongarch_trap after this returns. */
+void
+uartintr(void)
+{
+  int c;
+  while((c = uartgetc()) != -1)
+    consoleintr(c);
 }
