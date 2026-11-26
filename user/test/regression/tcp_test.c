@@ -1,3 +1,4 @@
+#define _GNU_SOURCE
 /* AF_INET loopback TCP: socket/bind/listen/accept/connect, stream
  * echo across fork, connection-refused, EOF/EPIPE on peer close,
  * shutdown half-close, setsockopt acceptance, getsockname/peername */
@@ -58,10 +59,10 @@ int main(void) {
 
   /* double bind refused */
   fill_addr(&a, PORT);
-  CHECK(bind(ls, &a, sizeof a) == 0, "bind");
+  CHECK(bind(ls, (struct sockaddr *)&a, sizeof a) == 0, "bind");
   {
     int ls2 = socket(AF_INET, SOCK_STREAM, 0);
-    CHECK(ls2 >= 0 && bind(ls2, &a, sizeof a) == -1 && errno == EADDRINUSE,
+    CHECK(ls2 >= 0 && bind(ls2, (struct sockaddr *)&a, sizeof a) == -1 && errno == EADDRINUSE,
           "second bind EADDRINUSE");
     close(ls2);
   }
@@ -76,7 +77,7 @@ int main(void) {
   /* connect to a port with no listener */
   cs = socket(AF_INET, SOCK_STREAM, 0);
   fill_addr(&a, PORT + 7);
-  CHECK(connect(cs, &a, sizeof a) == -1 && errno == ECONNREFUSED,
+  CHECK(connect(cs, (struct sockaddr *)&a, sizeof a) == -1 && errno == ECONNREFUSED,
         "connect to dead port ECONNREFUSED");
 
   /* echo server: accept, then echo until EOF; on EOF write "bye" so
@@ -85,7 +86,7 @@ int main(void) {
   if (pid == 0) {
     struct sockaddr_in ca;
     socklen_t calen = sizeof ca;
-    int s = accept(ls, &ca, &calen);
+    int s = accept(ls, (struct sockaddr *)&ca, &calen);
     if (s < 0) _exit(1);
     if (calen != sizeof ca || ca.sin_family != AF_INET) _exit(2);
     for (;;) {
@@ -105,7 +106,7 @@ int main(void) {
 
   cs = socket(AF_INET, SOCK_STREAM, 0);
   fill_addr(&a, PORT);
-  CHECK(connect(cs, &a, sizeof a) == 0, "connect");
+  CHECK(connect(cs, (struct sockaddr *)&a, sizeof a) == 0, "connect");
 
   /* peername reports the server port */
   alen = sizeof a;
@@ -147,13 +148,13 @@ int main(void) {
   /* peer close: read EOF then write fails */
   ls = socket(AF_INET, SOCK_STREAM, 0);
   fill_addr(&a, PORT + 1);
-  bind(ls, &a, sizeof a);
+  bind(ls, (struct sockaddr *)&a, sizeof a);
   listen(ls, 1);
   pid = fork();
   if (pid == 0) {
     struct sockaddr_in ca;
     socklen_t calen = sizeof ca;
-    int s = accept(ls, &ca, &calen);
+    int s = accept(ls, (struct sockaddr *)&ca, &calen);
     if (s < 0) _exit(1);
     close(s);
     close(ls);
@@ -162,7 +163,7 @@ int main(void) {
   close(ls);
   cs = socket(AF_INET, SOCK_STREAM, 0);
   fill_addr(&a, PORT + 1);
-  if (connect(cs, &a, sizeof a) != 0) { printf("FAIL connect 2\n"); return 1; }
+  if (connect(cs, (struct sockaddr *)&a, sizeof a) != 0) { printf("FAIL connect 2\n"); return 1; }
   sleep(1); /* let the server accept and close */
   n = read(cs, buf, sizeof buf);
   CHECK(n == 0, "read after peer close gives EOF");
@@ -173,13 +174,13 @@ int main(void) {
   /* accept4 (flags 0) path */
   ls = socket(AF_INET, SOCK_STREAM, 0);
   fill_addr(&a, PORT + 2);
-  bind(ls, &a, sizeof a);
+  bind(ls, (struct sockaddr *)&a, sizeof a);
   listen(ls, 1);
   pid = fork();
   if (pid == 0) {
     struct sockaddr_in ca;
     socklen_t calen = sizeof ca;
-    int s = accept4(ls, &ca, &calen, 0);
+    int s = accept4(ls, (struct sockaddr *)&ca, &calen, 0);
     if (s < 0) _exit(1);
     close(s);
     close(ls);
@@ -188,7 +189,7 @@ int main(void) {
   close(ls);
   cs = socket(AF_INET, SOCK_STREAM, 0);
   fill_addr(&a, PORT + 2);
-  CHECK(connect(cs, &a, sizeof a) == 0, "connect (accept4 server)");
+  CHECK(connect(cs, (struct sockaddr *)&a, sizeof a) == 0, "connect (accept4 server)");
   close(cs);
   waitpid(pid, &status, 0);
   CHECK(WIFEXITED(status) && WEXITSTATUS(status) == 0, "accept4 path works");

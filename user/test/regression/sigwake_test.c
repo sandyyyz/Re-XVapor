@@ -1,3 +1,4 @@
+#define _GNU_SOURCE
 /* signal wake latency: every interruptible blocking wait must be
  * woken IMMEDIATELY by a signal (proc_sendsignal_all_thread ->
  * thread_try_wakeup), not at the next 100ms slice. POSIX delivery

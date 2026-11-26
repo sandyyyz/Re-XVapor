@@ -719,16 +719,14 @@ int do_clone(int flags, uint64 stack, uint64 ptid, uint64 tls, uint64 ctid)
     }
     int jret = proc_join_thread(p, t, NULL);
     if(jret < 0) {
-      /* unlink from the group and drop the count proc_join_thread
-       * took, then free (free_thread returns with t->lock held, and
-       * the lock must be released afterwards) */
-      acquire(&p->tg.lock);
-      list_del_reinit(&t->threads);
-      release(&p->tg.lock);
-      atomic_fetch_dec(&p->tg.thread_cnt);
+      /* proc_join_thread already undid its join on failure (the
+       * thread-limit EAGAIN and the trapframe-alloc failure both
+       * unlink and drop the count themselves): free the raw thread
+       * only (free_thread returns with t->lock held, and the lock
+       * must be released afterwards) */
       free_thread(t);
       release(&t->lock);
-      return jret; /* -EAGAIN (thread limit) or -ENOMEM */
+      return jret; /* -EAGAIN (thread limit) or tf_alloc failure */
     }
   } else {
     // allocate a process

@@ -68,6 +68,16 @@ int arch_hart_start(uint64 hart, uint64 entry);
  * accepts pages from these ranges too. */
 int arch_ram_bank(int i, uint64 *start, uint64 *end);
 
+/* flush stale user TLB entries for the CURRENT address space after
+ * the generic layer rewrote PTEs in place (mprotect's setperm):
+ * riscv's satp reload on the user return already hides stale
+ * entries, loongarch must drop them before the next ertn (an
+ * unmap/perm-drop that leaves a stale entry answersable is a
+ * security hole AND a memory corruptor -- user writes land on
+ * freed pages). Unmaps themselves drop per-VA entries inside the
+ * arch uvmunmap. */
+void arch_tlb_flush_all(void);
+
 /* re-arm the next timer tick (tick rate comes from timer.h). SBI
  * set-timer on riscv; the loongarch constant timer is periodic, so
  * it is a no-op there. */

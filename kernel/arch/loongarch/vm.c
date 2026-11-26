@@ -29,6 +29,7 @@
 extern char end[];              /* first free byte of the kernel image */
 
 void invtlb_all(void);         /* trap.c */
+void invtlb_va(uint64 va);     /* trap.c */
 
 /* TLBELO (cpu-csr.h TLBENTRY_64): V|D|PLV=3|MAT=coherent, PPN at
  * [47:12]. G=0: entries match only the current ASID. */
@@ -217,8 +218,13 @@ walk_span(pagetable_t pt, uint64 va, uint64 *span)
 }
 
 /* remove npages of mappings from va (page-aligned); optionally free
- * the leaf pages. No invtlb: see the file comment. Sparse [0, sz)
- * ranges skip whole absent spans (walk_span). */
+ * the leaf pages. Every dropped leaf also drops its TLB entry
+ * (invtlb_va): the file comment's "the switch to another address
+ * space flushes" is NOT enough -- an unmap inside one address space
+ * must take effect before the next ertn, or a stale entry keeps
+ * answering the VA (user writes landing on freed freelist pages;
+ * see invtlb_va). Sparse [0, sz) ranges skip whole absent spans
+ * (walk_span). */
 void
 uvmunmap(pagetable_t pt, uint64 va, uint64 npages, int do_free)
 {
@@ -235,6 +241,7 @@ uvmunmap(pagetable_t pt, uint64 va, uint64 npages, int do_free)
     if(do_free)
       kfree((void *)PTE2PA(*pte));
     *pte = 0;
+    invtlb_va(a);
     a += PGSIZE;
   }
 }
@@ -355,9 +362,10 @@ uvmclear(pagetable_t pt, uint64 va)
     *pte &= ~((uint64)PTE_U);
 }
 
-/* ---- copy in/out over walkaddr (no lazy-fault materialisation:
- * the bring-up maps everything eagerly; the generic mmap layer
- * brings resolve_user_fault when it links in) ---- */
+/* ---- copy in/out over walkaddr, with lazy-fault materialisation:
+ * a kernel copy onto a never-touched VMA page (a valloc'd buffer
+ * handed to read()/recvfrom() before first use) resolves the page
+ * exactly as a user-mode fault would, then retries ---- */
 
 int
 copyout(pagetable_t pt, uint64 dstva, char *src, uint64 len)
@@ -366,8 +374,10 @@ copyout(pagetable_t pt, uint64 dstva, char *src, uint64 len)
   while(len > 0) {
     va0 = PGROUNDDOWN(dstva);
     pa0 = walkaddr(pt, va0);
-    if(pa0 == 0)
-      return -1;
+    if(pa0 == 0){
+      if(resolve_user_fault(va0, 15) < 0 || (pa0 = walkaddr(pt, va0)) == 0)
+        return -1;
+    }
     n = PGSIZE - (dstva - va0);
     if(n > len)
       n = len;
@@ -386,8 +396,10 @@ copyin(pagetable_t pt, char *dst, uint64 srcva, uint64 len)
   while(len > 0) {
     va0 = PGROUNDDOWN(srcva);
     pa0 = walkaddr(pt, va0);
-    if(pa0 == 0)
-      return -1;
+    if(pa0 == 0){
+      if(resolve_user_fault(va0, 13) < 0 || (pa0 = walkaddr(pt, va0)) == 0)
+        return -1;
+    }
     n = PGSIZE - (srcva - va0);
     if(n > len)
       n = len;
@@ -407,8 +419,10 @@ copyinstr(pagetable_t pt, char *dst, uint64 srcva, uint64 max)
   while(got_null == 0 && max > 0) {
     va0 = PGROUNDDOWN(srcva);
     pa0 = walkaddr(pt, va0);
-    if(pa0 == 0)
-      return -1;
+    if(pa0 == 0){
+      if(resolve_user_fault(va0, 13) < 0 || (pa0 = walkaddr(pt, va0)) == 0)
+        return -1;
+    }
     n = PGSIZE - (srcva - va0);
     if(n > max)
       n = max;

@@ -9,6 +9,7 @@
 #include <string.h>
 #include <unistd.h>
 #include <sys/auxv.h>
+#include <sys/wait.h>
 
 static int fails = 0;
 #define CHECK(cond, name) do { \

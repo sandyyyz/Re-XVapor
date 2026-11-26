@@ -183,7 +183,7 @@ int proc_join_thread(struct proc *p, struct tcb *t, char *name) {
     struct thread_group *tg = &(p->tg);
     t->tg = tg;
     atomic_fetch_inc(&tg->thread_cnt);
-    
+
     acquire(&tg->lock);
     if (tg->group_leader == NULL) {
         tg->group_leader = t;
@@ -193,14 +193,44 @@ int proc_join_thread(struct proc *p, struct tcb *t, char *name) {
     t->p = p;
     release(&tg->lock);
 
+    /* the per-process thread limit (leader + NTHREADS_PER_PROC-1).
+     * riscv enforces it implicitly (its trapframe slot window has
+     * exactly NTHREADS_PER_PROC slots and arch_thread_tf_alloc
+     * EAGAINs when they are all live); loongarch keeps trapframes
+     * on the kstacks, so the kstack pool (all processes) was the
+     * only bound and one process could create far more threads
+     * than the window contract allows. Enforce it once here for
+     * both arches. The check runs AFTER the list_add and undoes the
+     * join itself: the caller's failure path (jret < 0) unlinks
+     * the thread unconditionally, so an early return before the
+     * list_add would del a never-linked node and shred the group
+     * list (a pthread_create at the limit crashed in holding()
+     * reading a NULL-ish lock). */
+    if((int)atomic_read(&tg->thread_cnt) > NTHREADS_PER_PROC) {
+        acquire(&tg->lock);
+        list_del_reinit(&t->threads);
+        release(&tg->lock);
+        atomic_fetch_dec(&tg->thread_cnt);
+        return -EAGAIN;
+    }
+
     /* the arch gives the joined thread its trapframe (riscv: a
      * slot in the per-process user-VA window; loongarch: on the
      * kstack). p->mm.lock is held across the hook */
     acquire(&p->mm.lock);
     int tfrc = arch_thread_tf_alloc(t);
     release(&p->mm.lock);
-    if (tfrc < 0)
+    if (tfrc < 0) {
+        /* undo the join (same as the limit-EAGAIN path above): the
+         * caller only frees the raw thread -- it must not unlink
+         * or drop the count again (double-dec underflowed
+         * tg->thread_cnt and panicked freeproc) */
+        acquire(&tg->lock);
+        list_del_reinit(&t->threads);
+        release(&tg->lock);
+        atomic_fetch_dec(&tg->thread_cnt);
         return tfrc; /* -EAGAIN: window full, or -1 */
+    }
 
     // vmprint(p->mm->pagetable, 0, 0, MAXVA - 512 * PGSIZE, 0);
     if (name == NULL) {

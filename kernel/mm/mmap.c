@@ -267,8 +267,6 @@ uint64 sys_mmap(void) {
     argint(5, &offset);
 
     return do_mmap(addr, length, prot, flags, fd, fp, offset);
-
-
 }
 uint64 sys_munmap(void) {
     /**
@@ -634,6 +632,56 @@ static int setperm(pagetable_t pagetable, uint64 va, uint64 perm)
     return 0;
 }
 
+/* split `vma` so that [addr, end) becomes its own VMA (up to two
+ * splits: head, mid, tail), with the file/shmem references and the
+ * per-piece offsets fixed up. Returns the VMA covering [addr, end),
+ * or 0 on allocation failure (the list is then unchanged). */
+static struct vma_struct *vma_split_range(struct proc *p, struct vma_struct *vma,
+                                          uint64 addr, uint64 end)
+{
+    struct vma_struct *mid = vma, *nvma;
+
+    if(addr <= vma->vm_start && end >= vma->vm_end)
+        return vma;             /* nothing to split off */
+
+    acquire(&p->mm.lock);
+    /* head: [vma->vm_start, addr) stays, mid starts at addr */
+    if(vma->vm_start < addr) {
+        if((nvma = (struct vma_struct *)allocvma()) == 0)
+            goto fail;
+        *nvma = *vma;
+        nvma->vm_start = addr;
+        nvma->offset = vma->offset + (addr - vma->vm_start);
+        if(nvma->type == VMA_FILE && nvma->file)
+            nvma->file->ref++;
+        if(nvma->type == VMA_SHMEM && nvma->shmem)
+            nvma->shmem->ref++;
+        list_add_tail(&nvma->vma_list, &p->mm.vma_list);
+        vma->vm_end = addr;
+        mid = nvma;
+    }
+    /* tail: [end, mid->vm_end) becomes its own VMA */
+    if(mid->vm_end > end) {
+        if((nvma = (struct vma_struct *)allocvma()) == 0)
+            goto fail;           /* head split stays, mid is still right */
+        *nvma = *mid;
+        nvma->vm_start = end;
+        nvma->offset = mid->offset + (end - mid->vm_start);
+        if(nvma->type == VMA_FILE && nvma->file)
+            nvma->file->ref++;
+        if(nvma->type == VMA_SHMEM && nvma->shmem)
+            nvma->shmem->ref++;
+        list_add_tail(&nvma->vma_list, &p->mm.vma_list);
+        mid->vm_end = end;
+    }
+    release(&p->mm.lock);
+    return mid;
+
+fail:
+    release(&p->mm.lock);
+    return 0;
+}
+
 int do_mprotect(uint64 addr, int size, int prot) {
     struct proc *p = myproc();
     struct vma_struct *vma;
@@ -645,13 +693,25 @@ int do_mprotect(uint64 addr, int size, int prot) {
     vma = find_vma(p, addr);
     int inside_vma = (vma != 0 && vma->vm_start <= addr
                       && vma->vm_end >= addr + size);
-    if(!inside_vma) {
-        release(&p->mm.lock);
-        // return -1; // not found or not in the range
-        goto notbymmap; // not by mmap, just set the permission
-    }
-    vma->prot = prot;
     release(&p->mm.lock);
+    if(!inside_vma)
+        goto notbymmap; /* not by mmap, just set the permission */
+    /* mprotect covering a PART of a (possibly much larger) VMA must
+     * split the covered range into its own VMA first: the old code
+     * flipped the WHOLE vma's prot -- ld.so's 16KB PROT_NONE pass
+     * over a segment hole turned a 1.4MB RX mapping PROT_NONE and
+     * the loader died reading the ELF header of the very mapping it
+     * had just created */
+    {
+        uint64 lo = PGROUNDDOWN(addr);
+        uint64 hi = PGROUNDUP(addr + size);
+        struct vma_struct *mid = vma_split_range(p, vma, lo, hi);
+        if(mid == 0)
+            return -ENOMEM;
+        acquire(&p->mm.lock);
+        mid->prot = prot;
+        release(&p->mm.lock);
+    }
 
 notbymmap:
     /* round the page count UP: PGROUNDDOWN(size)/PGSIZE left the last
@@ -672,6 +732,11 @@ notbymmap:
             return -1;
         va += PGSIZE;
     }
+    /* rewritten leaves must not linger as stale TLB entries: a
+     * PROT_NONE page whose old entry still answers reads passes the
+     * protection check it exists for (loongarch: no satp reload
+     * flushes on the user return) */
+    arch_tlb_flush_all();
     return 0;
 }
 /**
@@ -694,3 +759,105 @@ uint64 sys_mprotect(void) {
     argint(2, &prot);
     return do_mprotect(addr, size, prot);
 }
+
+/* Materialize the page for a user address: the generic trap paths
+ * (riscv pgfault, loongarch PIL/PIS/PIF) and copyin/copyout call
+ * this on a missing page. cause: 12 = exec, 13 = read, 15 = write
+ * (the scause encoding riscv traps hand in; loongarch maps
+ * EC_PIF/EC_PIL/EC_PIS onto them). Returns 0 if the page is now
+ * present, -1 if no VMA covers va, the access violates it, or the
+ * mapping failed -- callers turn that into EFAULT (copy paths) or
+ * SIGSEGV (trap paths: the default action kills the group, a
+ * handler may fix the mapping and resume).
+ *
+ * Formerly arch/riscv/trap.c's private copy (the OOM/mappages
+ * failure paths killed the group directly; they now return -1 and
+ * the trap path delivers the same default-kill through SIGSEGV --
+ * the net behavior is unchanged). */
+int
+resolve_user_fault(uint64 va, int cause)
+{
+  struct vma_struct *vma;
+  struct proc *p = myproc();
+
+  acquire(&p->mm.lock);
+  if(!(vma = find_vma(p, va))) {
+    release(&p->mm.lock);
+    return -1;
+  }
+  /* access-type check against the VMA's permissions: a permission
+   * violation (write to a read-only mapping, any access to
+   * PROT_NONE) must not try to map the page (mappages would panic
+   * "remap" on the already-mapped page): deliver SIGSEGV (SEGV_ACCERR)
+   * instead -- the default action kills the group, a handler may
+   * mprotect the mapping and resume */
+  if((cause == 15 && !(vma->prot & PROT_WRITE)) ||
+     (cause == 13 && !(vma->prot & PROT_READ)) ||
+     (cause == 12 && !(vma->prot & PROT_EXEC))) {
+    release(&p->mm.lock);
+    return -1;
+  }
+  /* page already present + access allowed by the VMA: a permission
+   * fault on a mapped page (PTE disagrees with the VMA, e.g. after
+   * mprotect) -- only a signal is a safe answer */
+  {
+    pte_t *pte = walk(p->mm.pagetable, va, 0);
+    if(pte != 0 && (*pte & PTE_V)) {
+      release(&p->mm.lock);
+      return -1;
+    }
+  }
+  /* shared anonymous mapping with a dropped PTE (e.g. mprotect
+   * PERM_DROP): remap the shmem's page for this offset -- a fresh
+   * zero page would break the sharing */
+  if(vma->type == VMA_SHMEM && vma->shmem) {
+    uint64 idx = (va - vma->vm_start) / PGSIZE;
+    if(idx < vma->shmem->npages) {
+      if(mappages(p->mm.pagetable, va, PGSIZE,
+                  (uint64)shmem_page(vma->shmem, idx),
+                  PROT2PTE_FLAGS(vma->prot) | PTE_U) < 0) {
+        release(&p->mm.lock);
+        return -1;
+      }
+      release(&p->mm.lock);
+      return 0;
+    }
+  }
+  char* mem;
+  if(!(mem = kzalloc())) {
+    release(&p->mm.lock);
+    return -1;
+  }
+  /* map with the VMA's protection only: the old code OR-ed PTE_X into
+   * every page (W^X violation: PROT_READ|PROT_WRITE mappings became
+   * executable) */
+  int perm = PROT2PTE_FLAGS(vma->prot) | PTE_U;
+  struct file* fp = vma->file;
+  uint64 fileoff = vma->offset + (va - vma->vm_start); /* was just
+      va - vm_start, ignoring vma->offset: any non-zero-offset file
+      mapping read the wrong bytes */
+  int is_file = (vma->type == VMA_FILE) && fp != NULL;
+  if (is_file) {
+    /* pin the file: fp is used after releasing mm.lock, racing with
+     * a concurrent munmap that would otherwise drop the last ref */
+    filedup(fp);
+  }
+  if(mappages(p->mm.pagetable, va, PGSIZE, (uint64)mem, perm) != 0) {
+    release(&p->mm.lock);
+    kfree(mem);
+    return -1;
+  }
+  release(&p->mm.lock);
+  if(!is_file) {
+    // anonymous vma, just return
+    return 0;
+  }
+  size_t rcnt = 0;
+  if(fp->fops->read(fp, 1, va, fileoff, PGSIZE, &rcnt) != 0) {
+    fileclose(fp, 0);
+    return -1;
+  }
+  fileclose(fp, 0);
+  return 0;
+}
+

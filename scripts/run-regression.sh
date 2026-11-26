@@ -3,9 +3,13 @@
 #   builds the kernel, injects the regression tests into the sdcard
 #   image (from a backup copy), boots QEMU and runs everything.
 # Usage: scripts/run-regression.sh [sdcard image] [timeout secs]
+# ARCH=loongarch runs the same suite on the loongarch port (cross
+# toolchain + loongarch busybox image; the fixtures and the
+# fp-concurrency asm go through per-arch paths).
 set -euo pipefail
 
-IMAGE="${1:-sdcard-rv.img}"
+ARCH="${ARCH:-riscv}"
+IMAGE="${1:-$( [ "$ARCH" = loongarch ] && echo sdcard-loong.img || echo sdcard-rv.img )}"
 TIMEOUT="${2:-420}"
 # SMP mode: SMP=2 builds with secondary-hart support and runs QEMU with
 # 2 CPUs (regression on the multi-core scheduling path)
@@ -13,16 +17,37 @@ SMPN="${SMP:-1}"
 ROOT="$(git rev-parse --show-toplevel)"
 TESTS=(futex_test lifecycle_test panic_test iovec_test dirent_test backlog2_test sigwait_test exec_overlap_test stress_test fault_test pthread_test fp_concur_test ppoll_test shmem_test dynamic_test socketpair_test itimer_test fcntl_test sigwake_test tcp_test udp_test)
 BUILD_DIR="$ROOT/user/test/regression/build"
-BACKUP="$ROOT/scripts/sdcard-rv.img.pristine"
 CMD="$(mktemp /tmp/opencode/cmd-reg.XXXXXX)"
 LOG="$(mktemp /tmp/opencode/qemu-reg.XXXXXX)"
 
-cd "$ROOT"
-echo "==> building kernel (SMP=$SMPN)"
-if [ "$SMPN" -gt 1 ]; then
-    make all SMP=1 CPUS="$SMPN" >/dev/null
+if [ "$ARCH" = loongarch ]; then
+    # no bare loongarch64-linux-gnu-gcc on Ubuntu: the -14 suffix binary
+    CC=loongarch64-linux-gnu-gcc-14
+    # gcc-14 auto-vectorizes into LSX (EXCCODE_SXD: EUEN.SXE is off
+    # and the kernel does not switch vector state) -- keep user tests
+    # scalar like the kernel build (-mno-lsx -mno-lasx there)
+    ARCHCFLAGS="-mno-lsx -mno-lasx"
+    BACKUP="$ROOT/scripts/sdcard-loong.img.pristine"
+    GLIBC_DIR=/usr/loongarch64-linux-gnu/lib
+    LD_SO=ld-linux-loongarch-lp64d.so.1
+    # Ubuntu 24's loongarch gcc bakes PT_INTERP=/lib64/... (the lp64d
+    # ABI moved to /lib64; riscv's toolchain still uses /lib)
+    LIB64DIR=/lib64
 else
-    make all >/dev/null
+    CC=riscv64-linux-gnu-gcc
+    ARCHCFLAGS=""
+    BACKUP="$ROOT/scripts/sdcard-rv.img.pristine"
+    GLIBC_DIR=/usr/riscv64-linux-gnu/lib
+    LD_SO=ld-linux-riscv64-lp64d.so.1
+    LIB64DIR=/lib
+fi
+
+cd "$ROOT"
+echo "==> building kernel (ARCH=$ARCH SMP=$SMPN)"
+if [ "$SMPN" -gt 1 ]; then
+    make all ARCH="$ARCH" SMP=1 CPUS="$SMPN" >/dev/null
+else
+    make all ARCH="$ARCH" >/dev/null
 fi
 
 mkdir -p "$BUILD_DIR"
@@ -35,10 +60,10 @@ for t in "${TESTS[@]}"; do
     # the in-image /lib, exercising PT_INTERP + MAP_FIXED + lazy exec faults
     [ "$t" = "dynamic_test" ] && extra="-lm -static=false"
     if [ "$t" = "dynamic_test" ]; then
-        riscv64-linux-gnu-gcc -O2 -w \
+        "$CC" $ARCHCFLAGS -O2 -w \
             -o "$BUILD_DIR/$t" "user/test/regression/$t.c" -lm
     else
-        riscv64-linux-gnu-gcc -static -O2 -w $extra \
+        "$CC" $ARCHCFLAGS -static -O2 -w $extra \
             -o "$BUILD_DIR/$t" "user/test/regression/$t.c"
     fi
 done
@@ -47,25 +72,55 @@ done
 # (observed: eftype=0 assertion in lwext4, dead binaries). Always
 # start from a pristine copy of the stock image instead.
 if [ ! -f "$BACKUP" ]; then
-    echo "==> creating pristine image backup at $BACKUP"
-    cp "$IMAGE" "$BACKUP"
+    if [ "$ARCH" = loongarch ]; then
+        # the loongarch pristine image is the rv pristine image with
+        # the loongarch busybox swapped in (mkimg-loongarch.sh does
+        # the applet hardlink dance too)
+        echo "==> creating pristine loongarch image at $BACKUP"
+        scripts/mkimg-loongarch.sh "$BACKUP"
+    else
+        echo "==> creating pristine image backup at $BACKUP"
+        cp "$IMAGE" "$BACKUP"
+    fi
 fi
 echo "==> restoring pristine image + injecting tests"
 cp "$BACKUP" "$IMAGE"
 # dynamic-linking support: the glibc loader + runtime libs
-# (ld.so finds libc.so.6 via its built-in /lib search path)
+# (loongarch PT_INTERP is /lib64/... while ld.so searches /lib;
+# riscv's PT_INTERP is /lib/...). The pristine images carry NEITHER
+# directory (debugfs `cd` into a missing dir silently fails and
+# the later writes land nowhere -- loongarch's /lib copy of the
+# libs never existed and ld.so could not find libm.so.6)
 debugfs -w -R 'mkdir /lib' "$IMAGE" >/dev/null 2>&1
+debugfs -w -R "mkdir $LIB64DIR" "$IMAGE" >/dev/null 2>&1
 {
+    echo "cd $LIB64DIR"
+    # debugfs write fails silently on an existing target: the
+    # loongarch pristine image inherits the riscv pristine's /lib
+    # (riscv loader + libc), so remove every target first or the
+    # wrong-arch libs stay and dynamic_test's PT_INTERP open
+    # ENOENTs (the loader name does differ, libc.so.6 does not)
+    for rmfirst in "$LD_SO" libc.so.6 libm.so.6; do
+        debugfs -w -R "rm $LIB64DIR/$rmfirst" "$IMAGE" >/dev/null 2>&1 || true
+        debugfs -w -R "rm /lib/$rmfirst" "$IMAGE" >/dev/null 2>&1 || true
+    done
+    echo "write $GLIBC_DIR/$LD_SO $LD_SO"
+    echo "write $GLIBC_DIR/libc.so.6 libc.so.6"
+    echo "write $GLIBC_DIR/libm.so.6 libm.so.6"
+    # on loongarch the interpreter lives in /lib64 but ld.so's baked
+    # search path still looks in /lib: drop the same three files in
+    # both directories (hardlink-sized cost on the debugfs side is
+    # irrelevant here)
     echo "cd /lib"
-    echo "write /usr/riscv64-linux-gnu/lib/ld-linux-riscv64-lp64d.so.1 ld-linux-riscv64-lp64d.so.1"
-    echo "write /usr/riscv64-linux-gnu/lib/libc.so.6 libc.so.6"
-    echo "write /usr/riscv64-linux-gnu/lib/libm.so.6 libm.so.6"
+    echo "write $GLIBC_DIR/$LD_SO $LD_SO"
+    echo "write $GLIBC_DIR/libc.so.6 libc.so.6"
+    echo "write $GLIBC_DIR/libm.so.6 libm.so.6"
 } > "$ROOT/user/test/inject_lib.cmds"
 debugfs -w -f "$ROOT/user/test/inject_lib.cmds" "$IMAGE" >/dev/null 2>&1
 # backlog2_test needs a fast symlink at / to exercise readlinkat
 debugfs -w -R 'symlink /target.link /hello.txt' "$IMAGE" >/dev/null 2>&1
 # exec_overlap_test needs the overlapping-segment ELF fixtures
-python3 "$ROOT/user/test/regression/gen_overlap_elfs.py" "$BUILD_DIR" >/dev/null
+python3 "$ROOT/user/test/regression/gen_overlap_elfs.py" "$BUILD_DIR" "$ARCH" >/dev/null
 debugfs -w -R "write $BUILD_DIR/overlap_sane.elf overlap_sane.elf" "$IMAGE" >/dev/null
 debugfs -w -R "write $BUILD_DIR/overlap_inside.elf overlap_inside.elf" "$IMAGE" >/dev/null
 for t in "${TESTS[@]}"; do
@@ -96,7 +151,8 @@ printf 'echo hi > /dev/null\nwc -c < /dev/null\n' >> "$CMD"
 printf 'uname -a\nls /\n' >> "$CMD"
 
 echo "==> running QEMU regression (timeout ${TIMEOUT}s, smp=$SMPN)"
-if ! QEMU_SMP="$SMPN" scripts/run-qemu-test.sh "$CMD" "$LOG" "$TIMEOUT"; then
+if ! QEMU_ARCH="$ARCH" QEMU_IMAGE="$IMAGE" QEMU_SMP="$SMPN" \
+        scripts/run-qemu-test.sh "$CMD" "$LOG" "$TIMEOUT"; then
     echo "QEMU runner FAILED - see $LOG"; exit 1
 fi
 

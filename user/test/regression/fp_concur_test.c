@@ -21,7 +21,15 @@ static int failures = 0;
     else { printf("[FAIL] %s\n", name); failures++; } \
 } while (0)
 
+#if defined(__riscv)
+/* riscv psABI: f8-f9 is the first callee-saved FP pair (fs1 == f9) */
 register double fp_guard asm("f9");
+#define READ_GUARD(var) asm volatile("fmv.d %0, fs1" : "=f"(var))
+#elif defined(__loongarch__)
+/* LoongArch psABI: $f24-$f31 are the callee-saved FP registers */
+register double fp_guard asm("$f25");
+#define READ_GUARD(var) asm volatile("fmov.d %0, $f25" : "=f"(var))
+#endif
 
 #define SENT_A 1.23456789
 #define SENT_B 9.87654321
@@ -87,7 +95,7 @@ int main(void) {
         pid = fork();
         if (pid == 0) {
             usleep(SLEEP_US);
-            asm volatile("fmv.d %0, fs1" : "=f"(got));
+            READ_GUARD(got);
             _exit(got == SENT_A ? 42 : 1);
         }
         fp_guard = SENT_B; /* parent-only clobber of the live register */

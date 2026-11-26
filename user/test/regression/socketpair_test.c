@@ -1,3 +1,4 @@
+#define _GNU_SOURCE
 /* socketpair(AF_UNIX, SOCK_STREAM): full-duplex stream pair built
  * from cross-connected pipes.
  * - same-process: each direction works (sv[0]<->sv[1])

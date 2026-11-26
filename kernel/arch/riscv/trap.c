@@ -38,23 +38,6 @@ trapinithart(void)
   w_stvec((uint64)kernelvec);
 }
 
-/* Kill the whole thread group on an unrecoverable user fault: a bad
- * address (NULL/wild deref, stack overflow into the guard page), a
- * permission violation, or OOM while servicing the fault. Used to be
- * panic("usertrap: page fault") -- i.e. ANY userspace segfault took
- * down the kernel. Call WITHOUT p->mm.lock held. */
-static void
-pgfault_kill(struct proc *p, const char *why)
-{
-  struct tcb *t;
-  printf("user fault: pid %d killed (%s at %p)\n", p->pid, why, r_stval());
-  list_for_each_entry(t, &p->tg.threads, threads) {
-    thread_setkilled(t);
-  }
-  proc_setkilled(p);
-  thread_exit(-1);
-}
-
 /* Deliver SIGSEGV for a user page fault. With no handler installed
  * the default action terminates the group (the same net effect the
  * old pgfault_kill had); with a handler installed the program can
@@ -77,94 +60,6 @@ pgfault_signal(void)
  * scause encoding). Returns 0 if the page is now present, -1 if no
  * VMA covers va or the access violates it (callers turn that into
  * EFAULT, the trap path into SIGSEGV). */
-int
-resolve_user_fault(uint64 va, int cause)
-{
-  struct vma_struct *vma;
-  struct proc *p = myproc();
-
-  acquire(&p->mm.lock);
-  if(!(vma = find_vma(p, va))) {
-    release(&p->mm.lock);
-    return -1;
-  }
-  /* access-type check against the VMA's permissions: a permission
-   * violation (write to a read-only mapping, any access to
-   * PROT_NONE) must not try to map the page (mappages would panic
-   * "remap" on the already-mapped page): deliver SIGSEGV (SEGV_ACCERR)
-   * instead -- the default action kills the group, a handler may
-   * mprotect the mapping and resume */
-  if((cause == 15 && !(vma->prot & PROT_WRITE)) ||
-     (cause == 13 && !(vma->prot & PROT_READ)) ||
-     (cause == 12 && !(vma->prot & PROT_EXEC))) {
-    release(&p->mm.lock);
-    return -1;
-  }
-  /* page already present + access allowed by the VMA: a permission
-   * fault on a mapped page (PTE disagrees with the VMA, e.g. after
-   * mprotect) -- only a signal is a safe answer */
-  {
-    pte_t *pte = walk(p->mm.pagetable, va, 0);
-    if(pte != 0 && (*pte & PTE_V)) {
-      release(&p->mm.lock);
-      return -1;
-    }
-  }
-  /* shared anonymous mapping with a dropped PTE (e.g. mprotect
-   * PERM_DROP): remap the shmem's page for this offset -- a fresh
-   * zero page would break the sharing */
-  if(vma->type == VMA_SHMEM && vma->shmem) {
-    uint64 idx = (va - vma->vm_start) / PGSIZE;
-    if(idx < vma->shmem->npages) {
-      if(mappages(p->mm.pagetable, va, PGSIZE,
-                  (uint64)shmem_page(vma->shmem, idx),
-                  PROT2PTE_FLAGS(vma->prot) | PTE_U) < 0) {
-        release(&p->mm.lock);
-        pgfault_kill(p, "shmem remap failed");
-      }
-      release(&p->mm.lock);
-      return 0;
-    }
-  }
-  char* mem;
-  if(!(mem = kzalloc())) {
-    release(&p->mm.lock);
-    pgfault_kill(p, "out of memory");
-  }
-  /* map with the VMA's protection only: the old code OR-ed PTE_X into
-   * every page (W^X violation: PROT_READ|PROT_WRITE mappings became
-   * executable) */
-  int perm = PROT2PTE_FLAGS(vma->prot) | PTE_U;
-  struct file* fp = vma->file;
-  uint64 fileoff = vma->offset + (va - vma->vm_start); /* was just
-      va - vm_start, ignoring vma->offset: any non-zero-offset file
-      mapping read the wrong bytes */
-  int is_file = (vma->type == VMA_FILE) && fp != NULL;
-  if (is_file) {
-    /* pin the file: fp is used after releasing mm.lock, racing with
-     * a concurrent munmap that would otherwise drop the last ref */
-    filedup(fp);
-  }
-  if(mappages(p->mm.pagetable, va, PGSIZE, (uint64)mem, perm) != 0) {
-    release(&p->mm.lock);
-    kfree(mem);
-    pgfault_kill(p, "mappages failed");
-  }
-  release(&p->mm.lock);
-  if(!is_file) {
-    // anonymous vma, just return
-    return 0;
-  }
-  size_t rcnt = 0;
-  if(fp->fops->read(fp, 1, va, fileoff, PGSIZE, &rcnt) != 0) {
-    fileclose(fp, 0);
-    pgfault_kill(p, "file read failed");
-  }
-  fileclose(fp, 0);
-  // release(&p->mm.lock);
-  return 0;
-}
-
 /* trap-path page fault: resolve, or SIGSEGV */
 static void pgfault_handler() {
   if (resolve_user_fault(PGROUNDDOWN(r_stval()), r_scause()) < 0)

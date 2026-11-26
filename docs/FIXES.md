@@ -1765,3 +1765,69 @@ banks beyond [end, PHYSTOP):
 ## Verification
 riscv 204-check regression ALL GREEN. loongarch boots with 1006 MB
 free and runs the busybox smoke path (ls/cat, poweroff -f exits 0).
+
+# b15: the regression-parity batch (loongarch runs the riscv suite)
+
+## What was done
+`ARCH=loongarch scripts/run-regression.sh` now runs the full 21-test /
+204-check suite on the loongarch port with the same ALL GREEN bar as
+riscv. Infrastructure:
+- run-qemu-test.sh: QEMU_ARCH/QEMU_IMAGE/QEMU_BOOT_WAIT (loongarch
+  boots ~16s: ext4 journal recovery), virtio-blk-pci vs mmio device.
+- run-regression.sh: per-arch cross gcc (Ubuntu ships no bare
+  loongarch64-linux-gnu-gcc: the -14 suffix binary), glibc lib
+  injection into BOTH /lib and /lib64 (Ubuntu 24's loongarch
+  PT_INTERP is /lib64/... while ld.so's baked search path is /lib;
+  the pristine images carry neither directory -- debugfs `cd` into
+  a missing dir silently fails and later writes land nowhere),
+  remove-then-write (debugfs write fails silently on an existing
+  target; the inherited riscv libs must not stay), and the loongarch
+  pristine image is generated from the rv pristine via
+  mkimg-loongarch.sh on first use.
+- test sources: dual-arch asm in fp_concur_test (f9/fs1 vs $f25),
+  a loongarch template + EM_LOONGARCH in gen_overlap_elfs.py,
+  _GNU_SOURCE/sockaddr-cast/sys-wait portability for the gcc-14
+  glibc headers, and -mno-lsx -mno-lasx on user code (gcc-14's
+  auto-vectorizer emits LSX; EUEN.SXE is off and the kernel does
+  not switch vector state: dirent_test died EXCCODE_SXD=16).
+
+## Kernel fixes the loongarch run surfaced (all generic, verified on
+## BOTH arches; riscv's run had been hiding them)
+- resolve_user_fault moved from arch/riscv/trap.c to mm/mmap.c and
+  wired into loongarch's PIL/PIS/PIF/PPI trap path (ecode mapped to
+  the scause access encodings; unresolved faults now deliver SIGSEGV
+  like riscv instead of hard-killing) and into loongarch's
+  copyin/copyout/copyinstr (lazily-mapped user buffers handed to
+  read()/recvfrom()). The OOM/map-failure paths return -1; the trap
+  path delivers the same default-kill via SIGSEGV.
+- loongarch TLB staleness: riscv's satp reload on every user return
+  hides stale entries; loongarch ertns into the same address space.
+  uvmunmap now drops each freed leaf with invtlb_va (a stale entry
+  kept answering an unmapped VA: the stress mmap/munmap loop wrote
+  user data onto freelist pages and kalloc later walked a
+  0x0101...-junk freelist), and do_mprotect flushes through the new
+  arch_tlb_flush_all contract after setperm rewrites leaves.
+- the per-process thread limit (NTHREADS_PER_PROC) is enforced in
+  generic proc_join_thread (riscv got it implicitly from its 4-slot
+  trapframe window; loongarch keeps trapframes on kstacks and was
+  bounded only by the global pool -- pthread_test created 5 of 4).
+  Both failure paths (limit and trapframe-alloc) now unwind the
+  join inside proc_join_thread: do_clone's unconditional
+  list_del/drop-count double-decrement underflowed tg->thread_cnt
+  (freeproc panic) and, in the pre-list_add form, del'd a
+  never-linked node and shredded the group list (crash in
+  holding() with a 0xa38 lock).
+- do_mprotect splits the covered range into its own VMA before
+  setting prot (new vma_split_range): the old code flipped the WHOLE
+  vma's prot -- glibc-2.39 ld.so's 16KB PROT_NONE pass over a
+  segment hole turned the 1.4MB RX libc mapping PROT_NONE and the
+  loader SIGSEGV'd reading the ELF header it had just mapped. This
+  is what unblocked dynamic glibc binaries on loongarch (and is
+  correct on riscv too; its older glibc just never did partial
+  mprotects).
+
+## Verification
+riscv 204/204 ALL GREEN. loongarch 204/204 ALL GREEN (same suite,
+same markers, incl. dynamic glibc PIE + pthread + fp concurrency +
+network over loopback). A standalone dynamically-linked hello
+(binary + /lib64 loader + libc/libm in-image) runs and exits 0.

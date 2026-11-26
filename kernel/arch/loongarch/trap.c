@@ -49,6 +49,19 @@ invtlb_all(void)
   __asm__ volatile("invtlb 0x0, $zero, $zero" ::: "memory");
 }
 
+/* drop the TLB entry for one VA (op 1: all ASIDs, matching VA).
+ * Unmaps must do this immediately: unlike riscv, whose satp reload
+ * on every user return flushes the TLB, an ertn re-enters the same
+ * address space here, so a stale entry would keep answering a
+ * since-unmapped VA (the freed page then takes user writes while
+ * it sits on the freelist -- the stress mmap/munmap loop hit
+ * exactly that, corrupting kalloc's freelist to 0x0101... junk) */
+void
+invtlb_va(uint64 va)
+{
+  __asm__ volatile("invtlb 0x1, $zero, %0" :: "r"(va) : "memory");
+}
+
 /* the `cpucfg rd, rj` instruction reads cpucfg[rj]: runtime-indexed,
  * unlike csrrd whose CSR number is an instruction immediate */
 static inline uint64
@@ -302,14 +315,29 @@ loongarch_trap(struct trapframe *tf)
   case EC_ADEF: case EC_FPD:
     if(!from_user)
       break;                    /* kernel fault: unrecoverable below */
-    /* no lazy VMAs on this arch yet (mmap batch), so every user
-     * fault is fatal: kill the group like riscv's pgfault path */
-    printf("user fault: pid %d killed (ecode %d at %p, badv %p)\n",
-           p->pid, (int)ecode, tf->era, csr_read(LOONGARCH_CSR_BADV));
-    list_for_each_entry(t, &p->tg.threads, threads)
-      thread_setkilled(t);
-    proc_setkilled(p);
-    thread_exit(-1);
+    /* demand-fill on a lazily-mapped VMA page: materialize it
+     * exactly like riscv's pgfault path (the generic resolver),
+     * then retry the faulting instruction. EC_PPI (privilege) goes
+     * through resolve too: a present PTE there yields -1 below. */
+    if(ecode == EC_PIL || ecode == EC_PIS || ecode == EC_PIF ||
+       ecode == EC_PPI) {
+      /* map the ecode onto the scause access encodings the resolver
+       * speaks: 15 = write (PIS), 12 = fetch (PIF), 13 = read */
+      int cause = ecode == EC_PIS ? 15 : (ecode == EC_PIF ? 12 : 13);
+      uint64 badv = csr_read(LOONGARCH_CSR_BADV);
+      if(resolve_user_fault(PGROUNDDOWN(badv), cause) == 0)
+        goto user_epilogue;     /* page present: retry the access */
+    }
+    /* no VMA covers the address, the access violates it, or the
+     * materialization failed: SIGSEGV. Without a handler the
+     * default action terminates the group (the old direct-kill
+     * path); with one, the program can fix the mapping and resume */
+    {
+      siginfo_t info;
+      signal_info_init(SIGSEGV, &info, 1);
+      thread_send_signal(t, &info);
+    }
+    goto user_epilogue;
 
   default:
     if(!from_user)

@@ -34,7 +34,7 @@ MAGIC = 0x12345678
 
 # t0 = data-page base; verify the magic word, write to the page and
 # read it back (must be mapped RW by seg2), exit 0/1 via SYS_exit(93).
-CODE_TMPL = """\
+CODE_TMPL_RISCV = """\
     .option norvc
     lui   t0, {page_hi}
     lw    t1, {magic_off}(t0)
@@ -53,17 +53,51 @@ CODE_TMPL = """\
     wfi
 """
 
+# loongarch twin: same semantics (verify the magic, prove seg2's page
+# is RW with a write+readback, exit 0/1/2). lu12i.w takes the page
+# number in bits 12+; ori the low 12 bits of the magic.
+CODE_TMPL_LOONGARCH = """\
+    lu12i.w $t0, {page_hi}
+    ld.w    $t1, $t0, {magic_off}
+    lu12i.w $t2, {magic_hi}
+    ori     $t2, $t2, {magic_lo}
+    bne     $t1, $t2, 1f
+    st.w    $t2, $t0, {magic_off4}
+    ld.w    $t3, $t0, {magic_off4}
+    bne     $t3, $t2, 2f
+    ori     $a0, $zero, 0
+    b       3f
+1:  ori     $a0, $zero, 1
+    b       3f
+2:  ori     $a0, $zero, 2
+3:  ori     $a7, $zero, 93
+    syscall 0
+    idle    0
+"""
+
+ARCH = 'riscv'
+
 
 def assemble(page_base, magic_off):
-    src = CODE_TMPL.format(page_hi=(page_base >> 12) & 0xFFFFF,
-                           magic_off=magic_off & 0xFFF, magic=MAGIC)
+    if ARCH == 'riscv':
+        src = CODE_TMPL_RISCV.format(page_hi=(page_base >> 12) & 0xFFFFF,
+                                     magic_off=magic_off & 0xFFF, magic=MAGIC)
+        ascmd = ['riscv64-linux-gnu-as', '-march=rv64ima']
+        objcopy = 'riscv64-linux-gnu-objcopy'
+    else:
+        src = CODE_TMPL_LOONGARCH.format(page_hi=(page_base >> 12) & 0xFFFFF,
+                                          magic_off=magic_off & 0xFFF,
+                                          magic_off4=(magic_off + 4) & 0xFFF,
+                                          magic_hi=(MAGIC >> 12) & 0xFFFFF,
+                                          magic_lo=MAGIC & 0xFFF)
+        ascmd = ['loongarch64-linux-gnu-as']
+        objcopy = 'loongarch64-linux-gnu-objcopy'
     with tempfile.TemporaryDirectory() as d:
         s = os.path.join(d, 'c.s')
         o = os.path.join(d, 'c.o')
         open(s, 'w').write(src)
-        subprocess.run(['riscv64-linux-gnu-as', '-march=rv64ima', '-o', o, s],
-                       check=True)
-        return subprocess.run(['riscv64-linux-gnu-objcopy', '-O', 'binary',
+        subprocess.run(ascmd + ['-o', o, s], check=True)
+        return subprocess.run([objcopy, '-O', 'binary',
                                o, '/dev/stdout'], check=True,
                               capture_output=True).stdout
 
@@ -79,8 +113,9 @@ def build(base, seg2_vaddr, seg2_filesz, entry, out_path):
         img[off:off + len(data)] = data
 
     e_ident = b'\x7fELF\x02\x01\x01\x00' + b'\x00' * 8
+    machine = 243 if ARCH == 'riscv' else 258  # EM_RISCV / EM_LOONGARCH
     ehdr = struct.pack('<16sHHIQQQIHHHHHH', e_ident,
-                       2, 243, 1, entry, 64, 0, 0, 64, 56, 2, 56, 0, 0)
+                       2, machine, 1, entry, 64, 0, 0, 64, 56, 2, 56, 0, 0)
     w(0, ehdr)
 
     def phdr(off, vaddr, filesz, flags):
@@ -100,7 +135,10 @@ def build(base, seg2_vaddr, seg2_filesz, entry, out_path):
 
 
 def main():
+    global ARCH
     outdir = sys.argv[1] if len(sys.argv) > 1 else '.'
+    if len(sys.argv) > 2 and sys.argv[2] in ('riscv', 'loongarch'):
+        ARCH = sys.argv[2]
     os.makedirs(outdir, exist_ok=True)
     # boundary overlap: seg2 begins inside seg1's last page
     build(0x10000, 0x12080, 0x80, 0x11000,

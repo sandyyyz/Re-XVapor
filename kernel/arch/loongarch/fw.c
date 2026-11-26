@@ -38,6 +38,13 @@ arch_reboot(void)
         __asm__ volatile("idle 0");
 }
 
+void
+arch_tlb_flush_all(void)
+{
+    extern void invtlb_all(void);   /* trap.c */
+    invtlb_all();
+}
+
 int
 arch_ram_bank(int i, uint64 *start, uint64 *end)
 {

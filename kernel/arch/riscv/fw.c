@@ -19,6 +19,14 @@ arch_reboot(void)
              SBI_SRST_RESET_TYPE_COLD_REBOOT, 0, 0, 0, 0, 0);
 }
 
+void
+arch_tlb_flush_all(void)
+{
+    /* every PTE/U/S-mode; a full flush is what the satp reload on
+     * the next user return does anyway */
+    sfence_vma();
+}
+
 int
 arch_ram_bank(int i, uint64 *start, uint64 *end)
 {
