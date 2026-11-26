@@ -1741,3 +1741,27 @@ unit-parameterized design decided earlier this batch:
 ## Candidates (unchanged from b12b, next up)
 - CLONE_VM true sharing (mm refcount), SMP, ASID, PHYSTOP 256MB
   vs QEMU 1G.
+
+# b14: the memory batch (loongarch high RAM bank)
+
+## What was done
+loongarch ran on QEMU's low 256M window only (PHYSTOP = bank0 end)
+while the machine has 1G: hw/loongarch/virt.c splits ram_size into
+256M@0 (VIRT_LOWMEM) + the remainder at physical 0x90000000
+(VIRT_HIGHMEM_BASE). The generic allocator now frees arch-reported
+banks beyond [end, PHYSTOP):
+- arch.h: arch_ram_bank(i, *start, *end) -- the arch enumerates
+  extra RAM banks as kernel-dereferenceable VAs (same space as
+  end/PHYSTOP); riscv reports none (its RAM is one region).
+- loongarch: HIGHMEM_BASE/HIGHMEM_TOP (768M at phys 0x90000000,
+  DMW1-tagged like every allocator page; assumes -m 1G, QEMU's
+  floor for this machine).
+- mm/kalloc.c: kinit freeranges every reported bank after
+  [end, PHYSTOP); kfree accepts pages from those ranges too.
+- kinit prints one boot line with the pages the allocator owns:
+  loongarch -m 1G now shows ~257k pages (1006 MB), bank0-only was
+  ~55k. riscv unchanged.
+
+## Verification
+riscv 204-check regression ALL GREEN. loongarch boots with 1006 MB
+free and runs the busybox smoke path (ls/cat, poweroff -f exits 0).

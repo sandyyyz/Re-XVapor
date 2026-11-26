@@ -165,6 +165,15 @@ csr_write(uint64 reg, uint64 v)
  * (the TLB walker masks it off for TLBELO). */
 #define PHYSTOP (0x9000000000000000ULL | 0x10000000ULL)
 
+/* RAM bank 1: QEMU 8.2 loongarch virt with -m 1G puts 768M at
+ * physical 0x90000000 (VIRT_HIGHMEM_BASE; hw/loongarch/virt.c
+ * splits ram_size into 256M@0 + highram). DMW1-tagged kernel VAs
+ * like everything the allocator hands out. The constants assume
+ * -m 1G (QEMU refuses to boot the machine below that), which is
+ * what every run script passes. */
+#define HIGHMEM_BASE (0x9000000000000000ULL | 0x90000000ULL)
+#define HIGHMEM_TOP  (HIGHMEM_BASE + 0x30000000ULL)
+
 /* the virtio-mmio transport base (kernel-dereferenceable form: the
  * QEMU virt platform bus at phys 0x16000000, tagged through the
  * DMW1 window). The extioi IRQ plumbing for it is b10-7. */

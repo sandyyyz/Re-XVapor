@@ -39,6 +39,18 @@ arch_reboot(void)
 }
 
 int
+arch_ram_bank(int i, uint64 *start, uint64 *end)
+{
+    /* bank 0 is the high RAM region above the 256M low window:
+     * see HIGHMEM_BASE in arch/loongarch.h. There is no bank 1. */
+    if(i != 0)
+        return 0;
+    *start = HIGHMEM_BASE;
+    *end = HIGHMEM_TOP;
+    return 1;
+}
+
+int
 arch_hart_status(uint64 hart)
 {
     /* single-hart bring-up: hart 0 is the boot hart and running */

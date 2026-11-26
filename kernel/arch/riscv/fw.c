@@ -20,6 +20,14 @@ arch_reboot(void)
 }
 
 int
+arch_ram_bank(int i, uint64 *start, uint64 *end)
+{
+    /* riscv RAM is the one contiguous region [end, PHYSTOP) */
+    (void)i; (void)start; (void)end;
+    return 0;
+}
+
+int
 arch_hart_status(uint64 hart)
 {
     int r = sbi_hart_get_status(hart);

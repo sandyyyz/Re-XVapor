@@ -213,7 +213,29 @@ void kinit() {
   initlock(&kmem.lock, "kmem");
   slab_init();
   freerange(end, (void *)PHYSTOP);
+  /* extra arch banks (loongarch's high RAM above the 256M low
+   * window); same space as end/PHYSTOP, so plain freerange works */
+  for(int i = 0;; i++) {
+    uint64 bs, be;
+    if(!arch_ram_bank(i, &bs, &be))
+      break;
+    freerange((void *)bs, (void *)be);
+  }
   slab_selftest();
+
+  /* one boot line: how many pages the allocator owns. Serves the
+   * memory-bank work: loongarch -m 1G should show ~64k (low bank
+   * above the kernel image) + ~196k (the 768M high bank) pages */
+  {
+    uint64 n = 0;
+    struct run *r;
+    acquire(&kmem.lock);
+    for(r = kmem.freelist; r; r = r->next)
+      n++;
+    release(&kmem.lock);
+    printf("kinit: %d pages (%d MB) free\n", (int)n,
+           (int)(n * PGSIZE / (1024 * 1024)));
+  }
 }
 
 void freerange(void *pa_start, void *pa_end) {
@@ -238,7 +260,21 @@ void kfree(void *pa) {
     return;
   }
 
-  if (((uint64)pa % PGSIZE) != 0 || (char *)pa < end || (uint64)pa >= PHYSTOP)
+  /* the page must come from a range kinit freed: [end, PHYSTOP)
+   * or one of the arch's extra RAM banks (loongarch's high RAM) */
+  int ok = ((uint64)pa % PGSIZE) == 0 && (char *)pa >= end &&
+           (uint64)pa < (uint64)PHYSTOP;
+  if(!ok)
+    for(int i = 0;; i++) {
+      uint64 bs, be;
+      if(!arch_ram_bank(i, &bs, &be))
+        break;
+      if((uint64)pa >= bs && (uint64)pa < be) {
+        ok = 1;
+        break;
+      }
+    }
+  if(!ok)
     panic("kfree");
 
   // Fill with junk to catch dangling refs.

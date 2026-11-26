@@ -57,6 +57,17 @@ void arch_reboot(void);
 int arch_hart_status(uint64 hart);
 int arch_hart_start(uint64 hart, uint64 entry);
 
+/* extra RAM banks: the generic allocator (mm/kalloc.c) frees
+ * [end, PHYSTOP) plus every bank the arch reports here. QEMU's
+ * loongarch virt splits RAM into 256M@0 + a high bank at physical
+ * 0x90000000 (hw/loongarch/virt.c VIRT_HIGHMEM_BASE), so the port
+ * reports that second bank; riscv RAM is one contiguous region and
+ * reports none. On call i the arch fills *start and *end (kernel-
+ * dereferenceable VAs in the same space as `end`/PHYSTOP) and
+ * returns 1; it returns 0 when i is past the last bank. kfree
+ * accepts pages from these ranges too. */
+int arch_ram_bank(int i, uint64 *start, uint64 *end);
+
 /* re-arm the next timer tick (tick rate comes from timer.h). SBI
  * set-timer on riscv; the loongarch constant timer is periodic, so
  * it is a no-op there. */
