@@ -1616,3 +1616,53 @@ fork+execve glibc busybox ash -> interactive shell: builtins (echo,
 redirection, $?), a 10-iteration fork/exec/exit loop, bare-command
 PATH dispatch (ls /, cat /hello.txt, uname -a) and poweroff -f (QEMU
 exits 0). All b11 TEMP instrumentation removed.
+
+# LoongArch port, batch 12 (`feat/loongarch`): sparse exec (holes) + the walk() leak
+
+## What landed
+- exec loads PT_LOAD segments SPARSELY (fs/exec.c): uvmalloc maps
+  only the segment's own pages [lo, segend), never the gap below.
+  The old from=sz filled [sz, segend) whole -- fine for low-base
+  images, but a glibc binary's first PT_LOAD sits at the default
+  base 0x120000000: filling meant uvmalloc'ing 4.6GB of page
+  tables and zero pages (busybox needed a -Ttext-segment=0x100000
+  rebuild to dodge it). The interpreter's segments load sparse too.
+  p->sz now means "image top" (highest mapped page incl. stack),
+  not "[0, sz) is fully mapped". scripts/busybox-loong64-static
+  is the DEFAULT-BASE build now.
+- uvmunmap/uvmcopy tolerate holes on BOTH arches (skip
+  unmapped pages): riscv's uvmunmap paniced ("walk"/"not mapped")
+  and both arches' uvmcopy failed on the first gap; every [0, sz)
+  walker (fork's uvmcopy, exit's uvmfree) now skips holes.
+- walk() short-circuits BEFORE kalloc (loongarch vm.c): the old
+  order kalloc'd unconditionally then returned 0 for alloc==0,
+  LEAKING the page. Invisible with compact images; a sparse 4.9GB
+  [0, sz) walk burned the whole freelist on the first fork
+  ("can't fork: Operation not permitted" -- freepages 56340 -> 0
+  inside one clone) and every later kalloc failed.
+
+## Traps hit
+- a probe walk allocating: symptom was page exhaustion with NO
+  page visibly mapped in the holes (uvmcopy HOLE-MAPPED probes
+  found nothing). The leak hid inside walk(), one page per probed
+  hole page -- 1.2M probes per fork. riscv's walk already had the
+  correct short-circuit order; loongarch's rewrite dropped it.
+- testing the default base needs the right IMAGE: an earlier
+  "default-base" run silently used the low-base busybox because
+  mkimg copies from scripts/busybox-loong64-static, which had not
+  been swapped yet.
+- busybox ash runs true/false/echo as NOFORK applets in-process
+  (no fork, no exec) -- they are useless as exec-path tests; use
+  cat/ls/uname to force fork+execve.
+
+## Verification
+riscv 204-check regression green. loongarch with a DEFAULT-BASE
+(0x120000000) glibc busybox: 10x and 30x fork/exec/exit loops
+(~0.5s/iteration incl. two full 4.9GB [0, sz) walks), bare ls/cat/
+uname, poweroff -f (QEMU exits 0).
+
+## Candidates
+- [0, sz) walks are page-granular: a segment-skip walker (skip a
+  whole 1GB L1 span when the mid-table is absent) would cut the
+  4.9GB teardown/copy cost; the walk() fix already makes them
+  correct.

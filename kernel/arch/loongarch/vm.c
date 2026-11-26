@@ -138,8 +138,16 @@ walk(pagetable_t pt, uint64 va, int alloc)
     if(*pde & PTE_V) {
       pt = (uint64 *)PTE2PA(*pde);
     } else {
+      /* short-circuit BEFORE kalloc (riscv's walk order): a
+       * probe walk (alloc == 0) must not take a page off the
+       * freelist. The old unconditional kalloc leaked one page per
+       * hole-page probe -- invisible with compact low-base images,
+       * but a sparse 4.9GB [0, sz) walk (uvmcopy/uvmunmap after a
+       * default-base exec) burned the whole freelist (b12) */
+      if(!alloc)
+        return 0;
       uint64 *np = kalloc();
-      if(!alloc || !np)
+      if(!np)
         return 0;
       *pde = PA2PTE((uint64)np) | PTE_V;
       pt = np;
@@ -279,7 +287,8 @@ uvmfree(pagetable_t pt, uint64 sz)
   freetables(pt, 2);
 }
 
-/* eager copy of [0, sz) from old into (pre-created) new */
+/* eager copy of [0, sz) from old into (pre-created) new; gaps
+ * (sparse images, b12) are skipped, not fatal */
 int
 uvmcopy(pagetable_t old, pagetable_t new, uint64 sz)
 {
@@ -287,7 +296,7 @@ uvmcopy(pagetable_t old, pagetable_t new, uint64 sz)
   for(i = 0; i < sz; i += PGSIZE) {
     uint64 *pte = walk(old, i, 0);
     if(!pte || !(*pte & PTE_V))
-      return -1;
+      continue;                 /* hole in a sparse image */
     void *mem = kalloc();
     if(!mem)
       goto err;

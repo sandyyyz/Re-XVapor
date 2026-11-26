@@ -131,41 +131,52 @@ int execve(char *path, char **argv, char **envp)
      * The old code rejected any overlap with -ENOEXEC; letting
      * uvmalloc mappages() a mapped va again would panic("remap") --
      * a user-triggerable kernel panic. */
-    uint64 lo = PGROUNDDOWN(ph.vaddr);
-    uint64 segend = ph.vaddr + ph.memsz;
-    if(segend > lo) {
-      uint64 hi = PGROUNDUP(segend);
-      uint64 top = PGROUNDUP(sz);
-      /* page 0 stays mapped (the [0,sz) fully-mapped invariant:
-       * uvmcopy/uvmunmap walk it) but supervisor-only, when the image
-       * itself does not cover it: a user-accessible NULL page makes
-       * every NULL-deref read silently return zero (and copyout to
-       * "bad" pointer 1 succeed) instead of faulting. ELFs that
-       * really load at page 0 (initcode) keep it user-accessible. */
-      int nullpage_guard = (sz == 0 && lo >= 2 * PGSIZE);
-      uint64 from = sz;
-      if(lo < top) {
-        /* overlap: free only this segment's own pages (and only the
-         * ones actually mapped) -- they get re-loaded from the file
-         * below. For standard ELFs vaddr == off mod PGSIZE, so a
-         * page's leading bytes come from the previous segment's tail
-         * in the file, exactly like page-granular mmap. Unmapping up
-         * to the image top instead would leave holes below sz that
-         * uvmunmap(0..sz) panics on at exit. */
-        uvmunmap(pagetable, lo, ((hi < top ? hi : top) - lo) / PGSIZE, 1);
-        from = lo;
+      uint64 lo = PGROUNDDOWN(ph.vaddr);
+      uint64 segend = ph.vaddr + ph.memsz;
+      if(segend > lo) {
+        uint64 hi = PGROUNDUP(segend);
+        uint64 top = PGROUNDUP(sz);
+        /* page 0 stays mapped (the [0,sz) fully-mapped invariant:
+         * uvmcopy/uvmunmap walk it) but supervisor-only, when the image
+         * itself does not cover it: a user-accessible NULL page makes
+         * every NULL-deref read silently return zero (and copyout to
+         * "bad" pointer 1 succeed) instead of faulting. ELFs that
+         * really load at page 0 (initcode) keep it user-accessible. */
+        int nullpage_guard = (sz == 0 && lo >= 2 * PGSIZE);
+        /* SPARSE segment loading (b12): map only the segment's own
+         * pages [lo, segend), never the gap below it. The old
+         * from=sz filled the whole [sz, segend) range -- fine for
+         * low-base images, but a glibc binary's first PT_LOAD sits
+         * at its default base 0x120000000: filling from sz meant
+         * uvmalloc'ing 4.6GB of page tables and zero pages (and
+         * failing -- busybox needed a -Ttext-segment=0x100000
+         * rebuild to dodge it). With gaps, p->sz now means "image
+         * top" (highest mapped page), not "[0,sz) is fully
+         * mapped"; every walker of [0,sz) must tolerate holes
+         * (uvmcopy/uvmunmap skip them). */
+        uint64 from = lo;
+        if(lo < top) {
+          /* overlap: free only this segment's own pages (and only the
+           * ones actually mapped) -- they get re-loaded from the file
+           * below. For standard ELFs vaddr == off mod PGSIZE, so a
+           * page's leading bytes come from the previous segment's tail
+           * in the file, exactly like page-granular mmap. Unmapping up
+           * to the image top instead would leave holes below sz that
+           * uvmunmap(0..sz) panics on at exit. */
+          uvmunmap(pagetable, lo, ((hi < top ? hi : top) - lo) / PGSIZE, 1);
+          from = lo;
+        }
+        if((sz1 = uvmalloc(pagetable, from, segend, flags2perm(ph.flags))) == 0) {
+          goto bad;
+        }
+        if(nullpage_guard) {
+          pte_t *pte0 = walk(pagetable, 0, 0);
+          if(pte0 != 0 && (*pte0 & PTE_V))
+            *pte0 &= ~PTE_U;
+        }
+        if(sz1 > sz)
+          sz = sz1;
       }
-      if((sz1 = uvmalloc(pagetable, from, segend, flags2perm(ph.flags))) == 0) {
-        goto bad;
-      }
-      if(nullpage_guard) {
-        pte_t *pte0 = walk(pagetable, 0, 0);
-        if(pte0 != 0 && (*pte0 & PTE_V))
-          *pte0 &= ~PTE_U;
-      }
-      if(sz1 > sz)
-        sz = sz1;
-    }
     if(floadseg(pagetable, f, PGROUNDDOWN(ph.vaddr), PGROUNDDOWN(ph.off), ph.filesz + (ph.vaddr - PGROUNDDOWN(ph.vaddr))) < 0) {
       goto bad;
     }
@@ -213,9 +224,14 @@ int execve(char *path, char **argv, char **envp)
           if (interp_ph.vaddr + interp_ph.memsz < interp_ph.vaddr)
               goto bad;
           uint64 sz1;
-          if ((sz1 = uvmalloc(pagetable, sz, interp_base + interp_ph.vaddr + interp_ph.memsz, flags2perm(interp_ph.flags))) == 0)
+          /* sparse like the main image (b12): map the interpreter's
+           * own segment pages, not the gap from the image top */
+          uint64 iseg_lo = interp_base + PGROUNDDOWN(interp_ph.vaddr);
+          uint64 iseg_hi = interp_base + interp_ph.vaddr + interp_ph.memsz;
+          if ((sz1 = uvmalloc(pagetable, iseg_lo, iseg_hi, flags2perm(interp_ph.flags))) == 0)
               goto bad;
-          sz = sz1;
+          if(sz1 > sz)
+              sz = sz1;
 
           uint margin_size = 0;
           if ((interp_ph.vaddr % PGSIZE) != 0)

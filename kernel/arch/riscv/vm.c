@@ -238,9 +238,13 @@ uvmunmap(pagetable_t pagetable, uint64 va, uint64 npages, int do_free)
 
   for(a = va; a < va + npages*PGSIZE; a += PGSIZE){
     if((pte = walk(pagetable, a, 0)) == 0)
-      panic("uvmunmap: walk");
+      /* sparse images (b12): exec maps only the segments' own
+       * pages, so [0, sz) can carry gaps -- skip them like
+       * loongarch's uvmunmap (the old "walk" panic assumed the
+       * [0,sz)-fully-mapped invariant) */
+      continue;
     if((*pte & PTE_V) == 0)
-      panic("uvmunmap: not mapped");
+      continue;
     if(PTE_FLAGS(*pte) == PTE_V)
       // 叶PTE末12位应该是0？
       panic("uvmunmap: not a leaf");
@@ -399,10 +403,11 @@ uvmcopy(pagetable_t old, pagetable_t new, uint64 sz)
   char *mem;
 
   for(i = 0; i < sz; i += PGSIZE){
+    /* sparse images (b12): gaps in [0, sz) are simply not copied */
     if((pte = walk(old, i, 0)) == 0)
-      panic("uvmcopy: pte should exist");
+      continue;
     if((*pte & PTE_V) == 0)
-      panic("uvmcopy: page not present");
+      continue;
     pa = PTE2PA(*pte);
     flags = PTE_FLAGS(*pte);
     if((mem = kalloc()) == 0)
