@@ -58,7 +58,13 @@
 #define VP_STATUS        0x12   /* 8 RW */
 #define VP_ISR           0x13   /* 8 RO, read-to-clear */
 
-static uint64 vt_base;   /* CPU VA of the assigned BAR0 window */
+/* per-unit BAR0 windows: each disk gets a 0x100-wide port slice
+ * of the I/O window (BAR0 sizes 0x80), starting at port 0x4000 */
+#define VT_MAX_UNITS 4
+#define VT_BAR_STRIDE 0x100
+
+static uint64 vt_bases[VT_MAX_UNITS];  /* CPU VAs of assigned BAR0s */
+static int vt_cur;                     /* current register window */
 
 static uint16
 cfg16(int dev, int off)
@@ -88,16 +94,30 @@ cfg32w(int dev, int off, uint32 v)
   *p = v;
 }
 
-int
-arch_virtio_init(void)
+void
+vt_select(int unit)
 {
+  if(unit < 0 || unit >= VT_MAX_UNITS || vt_bases[unit] == 0)
+    return;                     /* not init'ed: reads return 0 */
+  vt_cur = unit;
+}
+
+int
+arch_virtio_init(int unit)
+{
+  if(unit < 0 || unit >= VT_MAX_UNITS)
+    return 0;
+  int found = 0;
   int dev;
   for(dev = 1; dev < 32; dev++) {   /* 0 is the host bridge */
     if(cfg16(dev, PCI_VID) != 0x1af4)
       continue;
     if(cfg16(dev, PCI_DID) != 0x1001)  /* legacy/transitional blk */
       continue;
-
+    if(found < unit) {            /* an earlier unit's device */
+      found++;
+      continue;
+    }
     /* size BAR0 (I/O): write all ones, read the mask back, restore */
     cfg32w(dev, PCI_BAR0, 0xffffffff);
     uint32 mask = cfg32(dev, PCI_BAR0) & ~0x3ULL;
@@ -105,9 +125,11 @@ arch_virtio_init(void)
                                        * window has plenty */
     cfg32w(dev, PCI_BAR0, 0);
 
-    /* assign: port 0x4000 == the CPU-side I/O window base */
-    cfg32w(dev, PCI_BAR0, PCI_IO_PORT_BASE);
-    vt_base = PCI_IO_WINDOW;
+    /* assign this unit's BAR0: port 0x4000 + unit*stride */
+    uint32 port = PCI_IO_PORT_BASE + unit * VT_BAR_STRIDE;
+    cfg32w(dev, PCI_BAR0, port);
+    vt_bases[unit] = PCI_IO_WINDOW + (port - PCI_IO_PORT_BASE);
+    vt_cur = unit;                    /* init implies select */
 
     /* I/O space + bus master (DMA) */
     cfg16w(dev, PCI_CMD, cfg16(dev, PCI_CMD) | PCI_CMD_IO | PCI_CMD_MASTER);
@@ -128,6 +150,8 @@ vt_queue_size(uint32 want)
 }
 
 /* the register dispatch: width per the legacy map */
+#define vt_base vt_bases[vt_cur]
+
 static volatile void *
 reg_addr(int reg, int width)
 {

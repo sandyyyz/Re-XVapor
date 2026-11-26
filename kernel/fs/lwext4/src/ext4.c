@@ -450,16 +450,44 @@ Finish:
 
 static struct ext4_mountpoint *ext4_get_mount(const char *path)
 {
+	/* longest-prefix match, not first match: the root mount "/" is
+	 * s_mp[0] and prefix-matches every path, so a first-match scan
+	 * would route every file (including those under a second mount
+	 * like "/mnt/") to the root disk */
+	struct ext4_mountpoint *best = NULL;
+	size_t best_len = 0;
+
 	for (size_t i = 0; i < CONFIG_EXT4_MOUNTPOINTS_COUNT; ++i) {
 
 		if (!s_mp[i].mounted)
 			continue;
 
-		if (!strncmp(s_mp[i].name, path, strlen(s_mp[i].name)))
-			return &s_mp[i];
+		size_t len = strlen(s_mp[i].name);
+		if (!len)
+			continue;
+
+		/* exact prefix: "/mnt/" owns everything under it */
+		if (len > best_len && !strncmp(s_mp[i].name, path, len)) {
+			best = &s_mp[i];
+			best_len = len;
+			continue;
+		}
+
+		/* the mount point itself, named without the trailing
+		 * slash: "/mnt" is the same directory as "/mnt/" (the
+		 * vfs layer paths carry no trailing slash, so without
+		 * this the mount point routes to the covering fs --
+		 * ls /mnt listed the cover's directory) */
+		if (len > 1 && s_mp[i].name[len - 1] == '/' &&
+		    strlen(path) == len - 1 &&
+		    !strncmp(s_mp[i].name, path, len - 1) &&
+		    len - 1 > best_len) {
+			best = &s_mp[i];
+			best_len = len - 1;
+		}
 	}
 
-	return NULL;
+	return best;
 }
 
 int ext4_sb_mark_clean(const char *path)

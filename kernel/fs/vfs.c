@@ -28,7 +28,7 @@ void init_vfs_mtable() {
   memset(&vfs_mount_table, 0, sizeof(vfs_mount_table));
   initlock(&vfs_mount_table.lock, "vfs_mount_table");
   for (int i = 0; i < MAX_MOUNTS; i++) {
-    vfs_mount_table.mount_points[i].mp = NULL;
+    vfs_mount_table.mount_points[i].mp[0] = '\0';
     vfs_mount_table.mount_points[i].type = VFS_TYPE_UNKNOWN;
   }
 }
@@ -223,13 +223,33 @@ void fsinit(int dev) {
 
 
 int vfs_mount(struct vfs_filesystem *fs, char *path) {
+  acquire(&vfs_mount_table.lock);
   for(int i = 0; i < MAX_MOUNTS; i++) {
-    if (vfs_mount_table.mount_points[i].mp == NULL) {
-      vfs_mount_table.mount_points[i].mp = path;
+    if (vfs_mount_table.mount_points[i].mp[0] == '\0') {
+      strncpy(vfs_mount_table.mount_points[i].mp, path, MAXPATH - 1);
       vfs_mount_table.mount_points[i].type = fs->type;
+      release(&vfs_mount_table.lock);
       return 0;
     }
   }
+  release(&vfs_mount_table.lock);
+  return -1;
+}
+
+/* drop the mount-table record for `path` (umount(2)); returns 0 if
+ * a record was removed, -1 when the path is not a live mount point */
+int vfs_unmount(char *path) {
+  acquire(&vfs_mount_table.lock);
+  for(int i = 0; i < MAX_MOUNTS; i++) {
+    if (vfs_mount_table.mount_points[i].mp[0] != '\0' &&
+        strncmp(vfs_mount_table.mount_points[i].mp, path, MAXPATH) == 0) {
+      vfs_mount_table.mount_points[i].mp[0] = '\0';
+      vfs_mount_table.mount_points[i].type = VFS_TYPE_UNKNOWN;
+      release(&vfs_mount_table.lock);
+      return 0;
+    }
+  }
+  release(&vfs_mount_table.lock);
   return -1;
 }
 

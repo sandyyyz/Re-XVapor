@@ -28,6 +28,12 @@
  * QEMU virtio_queue_update_rings). */
 #define VQ_MAX 256
 
+/* how many virtio disks the driver manages: unit 0 is the root
+ * disk, unit 1+ are the mount(2) batch's extra disks (dev numbers
+ * ROOTDEV + unit; the arch transports cap at 4 -- see
+ * arch/riscv/virtio.c and arch/loongarch/pci.c) */
+#define VIRTIO_MAX_UNITS 4
+
 static struct disk
 {
     char pages[3 * PGSIZE];
@@ -71,30 +77,51 @@ static struct disk
 
     struct spinlock vdisk_lock;
 
-} __attribute__((aligned(PGSIZE))) disk;
+} __attribute__((aligned(PGSIZE))) disks[VIRTIO_MAX_UNITS];
 
-/* set by virtio_disk_init when the MMIO probe finds no device (e.g.
- * the loongarch board until its block-device batch): every rw then
- * fails fast instead of waiting for an interrupt that never comes */
-static int disk_present = 0;
+/* per-unit presence: an absent disk's rw fails fast instead of
+ * waiting for an interrupt that never comes (e.g. a boot without
+ * the second drive) */
+static int disk_present[VIRTIO_MAX_UNITS];
 
-void virtio_disk_init(void)
+/* dev <-> unit: dev numbers are ROOTDEV + unit (bio's cache key) */
+int
+virtio_unit_of_dev(uint dev)
+{
+    if(dev < ROOTDEV || dev >= ROOTDEV + VIRTIO_MAX_UNITS)
+        return -1;
+    return dev - ROOTDEV;
+}
+
+void virtio_disk_init(int unit)
 {
     uint32 status = 0;
 
-    initlock(&disk.vdisk_lock, "virtio_disk");
+    if(unit < 0 || unit >= VIRTIO_MAX_UNITS)
+        return;
+    /* idempotent: sys_mount may call this for an already-up unit
+     * (a second mount of the same disk); re-running the setup would
+     * reconfigure a live queue */
+    if(disk_present[unit])
+        return;
+    struct disk *d = &disks[unit];
+
+    initlock(&d->vdisk_lock, "virtio_disk");
 
     /* the arch finds and readies its transport (mmio magic probe
      * on riscv; pci scan + BAR assignment on loongarch): no
      * transport, no disk -- fail the boot's root-fs mount, not the
      * kernel (every rw then fails fast instead of sleeping for an
      * interrupt that never comes) */
-    if(!arch_virtio_init()) {
-        Warn("virtio disk not present -- no root fs");
-        disk_present = 0;
+    if(!arch_virtio_init(unit)) {
+        if(unit == 0)
+            Warn("virtio disk not present -- no root fs");
+        else
+            Log("virtio disk unit %d not present", unit);
+        disk_present[unit] = 0;
         return;
     }
-    disk_present = 1;
+    disk_present[unit] = 1;
 
     // set ACKNOWLEDGE status bit
     status |= VIRTIO_CONFIG_S_ACKNOWLEDGE;
@@ -139,23 +166,23 @@ void virtio_disk_init(void)
         panic("virtio disk has no queue 0");
     if (qsize > VQ_MAX) {
         Warn("virtio disk queue size %d too large -- no root fs", qsize);
-        disk_present = 0;
+        disk_present[unit] = 0;
         return;
     }
-    disk.nq = qsize;
+    d->nq = qsize;
 
     // allocate and zero queue memory.
-    // disk.desc = kalloc();
-    // disk.avail = kalloc();
-    // disk.used = kalloc();
-    // if(!disk.desc || !disk.avail || !disk.used)
+    // d->desc = kalloc();
+    // d->avail = kalloc();
+    // d->used = kalloc();
+    // if(!d->desc || !d->avail || !d->used)
     //   panic("virtio disk kalloc");
-    // memset(disk.desc, 0, PGSIZE);
-    // memset(disk.avail, 0, PGSIZE);
-    // memset(disk.used, 0, PGSIZE);
+    // memset(d->desc, 0, PGSIZE);
+    // memset(d->avail, 0, PGSIZE);
+    // memset(d->used, 0, PGSIZE);
 
     // allocate and zero queue memory.
-    memset(disk.pages, 0, sizeof(disk.pages));
+    memset(d->pages, 0, sizeof(d->pages));
 
     /* the legacy layout (QEMU virtio_queue_update_rings): the desc
      * table, then the avail ring, then the used ring page-aligned
@@ -165,14 +192,14 @@ void virtio_disk_init(void)
      * tag). */
     uint64 avail_off = qsize * sizeof(struct virtq_desc);
     uint64 used_off = PGROUNDUP(avail_off + 4 + 2 * qsize);
-    disk.desc = (struct virtq_desc *)disk.pages;
-    disk.avail = (struct virtq_avail *)(disk.pages + avail_off);
-    disk.used = (struct virtq_used *)(disk.pages + used_off);
-    vt_w32(VT_QUEUE_PFN, arch_kva_to_pa(disk.pages) >> PGSHIFT);
+    d->desc = (struct virtq_desc *)d->pages;
+    d->avail = (struct virtq_avail *)(d->pages + avail_off);
+    d->used = (struct virtq_used *)(d->pages + used_off);
+    vt_w32(VT_QUEUE_PFN, arch_kva_to_pa(d->pages) >> PGSHIFT);
 
     // all descriptors start out unused.
-    for (uint32 i = 0; i < disk.nq; i++)
-        disk.free[i] = 1;
+    for (uint32 i = 0; i < d->nq; i++)
+        d->free[i] = 1;
 
     // the arch trap layer routes the transport's IRQ to
     // virtio_disk_intr (plic/extioi wiring).
@@ -180,13 +207,13 @@ void virtio_disk_init(void)
 
 // find a free descriptor, mark it non-free, return its index.
 static int
-alloc_desc()
+alloc_desc(struct disk *d)
 {
-    for (uint32 i = 0; i < disk.nq; i++)
+    for (uint32 i = 0; i < d->nq; i++)
     {
-        if (disk.free[i])
+        if (d->free[i])
         {
-            disk.free[i] = 0;
+            d->free[i] = 0;
             return i;
         }
     }
@@ -195,29 +222,29 @@ alloc_desc()
 
 // mark a descriptor as free.
 static void
-free_desc(int i)
+free_desc(struct disk *d, int i)
 {
-    if (i >= (int)disk.nq)
+    if (i >= (int)d->nq)
         panic("free_desc 1");
-    if (disk.free[i])
+    if (d->free[i])
         panic("free_desc 2");
-    disk.desc[i].addr = 0;
-    disk.desc[i].len = 0;
-    disk.desc[i].flags = 0;
-    disk.desc[i].next = 0;
-    disk.free[i] = 1;
-    thread_wakeup_chan(&disk.free[0]);
+    d->desc[i].addr = 0;
+    d->desc[i].len = 0;
+    d->desc[i].flags = 0;
+    d->desc[i].next = 0;
+    d->free[i] = 1;
+    thread_wakeup_chan(&d->free[0]);
 }
 
 // free a chain of descriptors.
 static void
-free_chain(int i)
+free_chain(struct disk *d, int i)
 {
     while (1)
     {
-        int flag = disk.desc[i].flags;
-        int nxt = disk.desc[i].next;
-        free_desc(i);
+        int flag = d->desc[i].flags;
+        int nxt = d->desc[i].next;
+        free_desc(d, i);
         if (flag & VRING_DESC_F_NEXT)
             i = nxt;
         else
@@ -228,15 +255,15 @@ free_chain(int i)
 // allocate three descriptors (they need not be contiguous).
 // disk transfers always use three descriptors.
 static int
-alloc_descs(int *restrict idx, int n)
+alloc_descs(struct disk *d, int *restrict idx, int n)
 {
     for (int i = 0; i < n; i++)
     {
-        idx[i] = alloc_desc();
+        idx[i] = alloc_desc(d);
         if (idx[i] < 0)
         {
             for (int j = 0; j < i; j++)
-                free_desc(idx[j]);
+                free_desc(d, idx[j]);
             return -1;
         }
     }
@@ -246,12 +273,17 @@ alloc_descs(int *restrict idx, int n)
 static int
 virtio_disk_rw_multiple(struct buf *restrict bufs[], int nbuf, int write)
 {
-    // uint64 sector = b->blockno * (BSIZE / 512);
+    int unit = virtio_unit_of_dev(bufs[0]->dev);
+    if (unit < 0 || !disk_present[unit])
+        return -1; /* no such device: fail fast, callers turn this into EIO */
+    struct disk *d = &disks[unit];
+    /* the register window is a per-arch global shared by all units:
+     * select ours. Safe under d->vdisk_lock (every register touch
+     * is in a d->vdiosk_lock critical section; units serialize
+     * per-unit, and window switches cannot interleave inside one) */
     int ndesc = nbuf + 2;
-    if (ndesc > (int)disk.nq)
+    if (ndesc > (int)d->nq)
         return -1;
-    if (!disk_present)
-        return -1; /* no device: fail fast, callers turn this into EIO */
 
     /* A single virtio request covers nbuf * 512 bytes starting at
      * one sector, so the buffers must map consecutive block
@@ -261,7 +293,11 @@ virtio_disk_rw_multiple(struct buf *restrict bufs[], int nbuf, int write)
         if (bufs[i]->blockno != bufs[0]->blockno + i)
             return -1;
 
-    acquire(&disk.vdisk_lock);
+    acquire(&d->vdisk_lock);
+    /* the vt_* register window is global: switch it to this unit
+     * under the unit's lock before any register access (queue
+     * notify below, and the ISR ack in the completion path) */
+    vt_select(unit);
 
     // the spec's Section 5.2 says that legacy block operations use
     // three descriptors: one for type/reserved/sector, one for the
@@ -271,18 +307,18 @@ virtio_disk_rw_multiple(struct buf *restrict bufs[], int nbuf, int write)
     int idx[VQ_MAX];
     while (1)
     {
-        if (alloc_descs(idx, ndesc) == 0)
+        if (alloc_descs(d, idx, ndesc) == 0)
             break;
         /* Descriptors exhausted: in-flight I/O completions (handled in
          * virtio_disk_intr) free their chains and wake us. Dropping
          * the request here silently lost writes. */
-        thread_sleep(&disk.free[0], &disk.vdisk_lock, 0);
+        thread_sleep(&d->free[0], &d->vdisk_lock, 0);
     }
 
     // format the three descriptors.
     // qemu's virtio-blk.c reads them.
 
-    struct virtio_blk_req *buf0 = &disk.ops[idx[0]];
+    struct virtio_blk_req *buf0 = &d->ops[idx[0]];
     struct virtq_desc *desc;
 
 // if(write)
@@ -294,7 +330,7 @@ virtio_disk_rw_multiple(struct buf *restrict bufs[], int nbuf, int write)
     buf0->sector = bufs[0]->blockno * (BSIZE / 512);
 
     // first
-    desc = &disk.desc[idx[0]];
+    desc = &d->desc[idx[0]];
     desc->addr = arch_kva_to_pa(buf0);
     desc->len = sizeof(struct virtio_blk_req);
     desc->flags = VRING_DESC_F_NEXT;
@@ -302,7 +338,7 @@ virtio_disk_rw_multiple(struct buf *restrict bufs[], int nbuf, int write)
 
     for (int i = 1; i <= nbuf; i++)
     {
-        desc = &disk.desc[idx[i]];
+        desc = &d->desc[idx[i]];
         desc->addr = arch_kva_to_pa(bufs[i - 1]->data);
         desc->len = BSIZE;
         desc->flags = write ? 0 :             // device reads b->data
@@ -312,26 +348,26 @@ virtio_disk_rw_multiple(struct buf *restrict bufs[], int nbuf, int write)
     }
 
     // last
-    desc = &disk.desc[idx[ndesc - 1]];
-    desc->addr = arch_kva_to_pa(&disk.info[idx[0]].status);
+    desc = &d->desc[idx[ndesc - 1]];
+    desc->addr = arch_kva_to_pa(&d->info[idx[0]].status);
     desc->len = 1;
     desc->flags = VRING_DESC_F_WRITE; // device writes the status
     desc->next = 0;
 
     /* Record struct buf for virtio_disk_intr(), which clears
      * b->disk and wakes us when the device reports completion. */
-    disk.info[idx[0]].status = 0xff; // device writes 0 on success
-    disk.info[idx[0]].b = bufs[0];
+    d->info[idx[0]].status = 0xff; // device writes 0 on success
+    d->info[idx[0]].b = bufs[0];
     bufs[0]->disk = 1; /* must be set before notify: the completion
                        * interrupt may arrive before we sleep */
 
     // tell the device the first index in our chain of descriptors.
-    disk.avail->ring[disk.avail->idx % disk.nq] = idx[0];
+    d->avail->ring[d->avail->idx % d->nq] = idx[0];
 
     __sync_synchronize();
 
     // tell the device another avail ring entry is available.
-    disk.avail->idx += 1; // not % NUM ...
+    d->avail->idx += 1; // not % NUM ...
 
     __sync_synchronize();
 
@@ -343,12 +379,12 @@ virtio_disk_rw_multiple(struct buf *restrict bufs[], int nbuf, int write)
     // (and the old async path relied on the interrupt to free the
     // chain, which starved when NUM descriptors ran out).
     while (bufs[0]->disk == 1)
-        thread_sleep(bufs[0], &disk.vdisk_lock, 0);
+        thread_sleep(bufs[0], &d->vdisk_lock, 0);
 
-    int res = -(disk.info[idx[0]].status != 0);
-    free_chain(idx[0]);
+    int res = -(d->info[idx[0]].status != 0);
+    free_chain(d, idx[0]);
 
-    release(&disk.vdisk_lock);
+    release(&d->vdisk_lock);
     return res;
 }
 
@@ -367,9 +403,17 @@ int virtio_disk_rw_bufs(struct buf *bufs[], int n, int write)
     return virtio_disk_rw_multiple(bufs, n, write);
 }
 
-void virtio_disk_intr()
+void virtio_disk_intr(void)
 {
-    acquire(&disk.vdisk_lock);
+  /* any unit's line can raise this (the arch dispatch cannot tell
+   * the disks apart): walk every present unit's used ring -- the
+   * one that did not interrupt simply has no new entries */
+  for(int unit = 0; unit < VIRTIO_MAX_UNITS; unit++) {
+    if(!disk_present[unit])
+      continue;
+    struct disk *d = &disks[unit];
+    acquire(&d->vdisk_lock);
+    vt_select(unit);
 
     // the device won't raise another interrupt until we tell it
     // we've seen this interrupt, which the following line does.
@@ -381,21 +425,22 @@ void virtio_disk_intr()
 
     __sync_synchronize();
 
-    // the device increments disk.used->idx when it
+    // the device increments d->used->idx when it
     // adds an entry to the used ring.
 
-    while (disk.used_idx != disk.used->idx)
+    while (d->used_idx != d->used->idx)
     {
         __sync_synchronize();
-        int id = disk.used->ring[disk.used_idx % disk.nq].id;
-        disk.used_idx += 1;
+        int id = d->used->ring[d->used_idx % d->nq].id;
+        d->used_idx += 1;
         /* A non-zero status means the device failed the request.
          * Wake the waiter; virtio_disk_rw_multiple reports the
-         * failure via disk.info[id].status. */
-        struct buf *b = disk.info[id].b;
+         * failure via d->info[id].status. */
+        struct buf *b = d->info[id].b;
         b->disk = 0; // disk is done with buf
         thread_wakeup_chan(b);
     }
 
-    release(&disk.vdisk_lock);
+    release(&d->vdisk_lock);
+  }
 }

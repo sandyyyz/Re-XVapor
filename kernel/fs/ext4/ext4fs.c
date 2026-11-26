@@ -142,60 +142,120 @@ void ext4_shutdown_flush(void) {
     ext4_journal_stop("/");
 }
 
-int ext4_init()
-{
-    const char *mount_point = "/";
-    int r;
+/* mount the ext4 filesystem living on disk `unit` at `mount_point`
+ * (lwext4 routes paths by mount-point prefix). The boot path calls
+ * this with unit 0 and "/"; sys_mount calls it for extra disks
+ * (the vfs mount table is told separately -- vfs_mount). */
+/* per-unit mount bookkeeping: a unit mounts once (repeat mount(2)
+ * fails cleanly instead of re-registering the lwext4 device); the
+ * names let umount find the unit and keep stray umounts away from
+ * lwext4 internals (umounting an already-unmounted s_mp entry runs
+ * ext4_fs_fini/bcache_fini a second time and corrupts state) */
+static int mounted_units[BLOCKDEV_MAX_UNITS] = {0};
+static char mounted_names[BLOCKDEV_MAX_UNITS][MAXPATH] = {{0}};
 
-    struct ext4_blockdev *blockdev = ext4_blockdev_get();
-    r = ext4_device_register(blockdev, "ext4_bd");
-    if (r != EOK)
+int ext4_mount_unit(int unit, const char *mount_point)
+{
+    int r;
+    if(unit < 0 || unit >= BLOCKDEV_MAX_UNITS || mounted_units[unit])
+        return -1;
+    mounted_units[unit] = 1;
+
+    struct ext4_blockdev *blockdev = ext4_blockdev_get(unit);
+    if(!blockdev)
+        goto fail;
+    char devname[16] = "ext4_bd";
+    /* append the unit as a decimal digit (units are 0..9 by the
+     * blockdev/virtio caps; no snprintf in the kernel) */
+    if(unit > 9)
+        goto fail;
+    devname[7] = '0' + unit;
+    devname[8] = '\0';
+    r = ext4_device_register(blockdev, devname);
+    if (r != EOK && r != EEXIST)
     {
         printf("[ext4] device register error! r=%d\n", r);
-        return -1;
+        goto fail;
     }
 
-    r = ext4_mount("ext4_bd", mount_point, false);
+    r = ext4_mount(devname, mount_point, false);
     if (r != EOK)
     {
         printf("[ext4] mount error! r=%d\n", r);
-        return -1;
+        goto fail;
     }
 
     /* install the mount-point lock: from now on every lwext4 API call is
      * serialized, making the whole ext4 stack safe against concurrent
-     * access from multiple threads */
+     * access from multiple threads (all mount points share the one
+     * mp lock -- the ext4 stack is globally serialized by design) */
     initsleeplock(&ext4_mp_slock, "ext4_mp");
     r = ext4_mount_setup_locks(mount_point, &ext4_mp_locks);
     if (r != EOK)
     {
         printf("[ext4] mount setup locks error! r=%d\n", r);
-        return -1;
+        goto fail;
     }
 
     r = ext4_recover(mount_point);
     if (r != EOK && r != ENOTSUP)
     {
         printf("[ext4] recover error! r=%d\n", r);
-        return -1;
+        goto fail;
     }
 
     r = ext4_journal_start(mount_point);
     if (r != EOK)
     {
         printf("[ext4] journal start error! r=%d\n", r);
-        return -1;
+        goto fail;
     }
 
     r = ext4_cache_write_back(mount_point, true);
     if (r != EOK)
     {
         printf("[ext4] cache write back error! r=%d\n", r);
-        return -1;
+        goto fail;
     }
 
-    // printf("[ext4] ext4 filesystem initialized successfully!\n");
+    strncpy(mounted_names[unit], mount_point, MAXPATH - 1);
     return 0;
+
+fail:
+    mounted_units[unit] = 0;
+    return -1;
+}
+
+/* umount the disk mounted at `mount_point` (the trailing-'/' form
+ * sys_mount normalized); returns 0, -1 when nothing is mounted
+ * there. This is the only sanctioned teardown path: it journals
+ * down, flushes the cache and clears the unit's mount record. */
+int ext4_umount_unit(const char *mount_point)
+{
+    int unit = -1;
+    for(int i = 0; i < BLOCKDEV_MAX_UNITS; i++)
+        if(mounted_units[i] && strncmp(mounted_names[i], mount_point, MAXPATH) == 0) {
+            unit = i;
+            break;
+        }
+    if(unit < 0)
+        return -1;
+
+    ext4_journal_stop(mount_point);
+    ext4_cache_write_back(mount_point, false);
+    int r = ext4_umount(mount_point);
+    if(r != EOK) {
+        printf("[ext4] umount error! r=%d\n", r);
+        return -1;
+    }
+    mounted_units[unit] = 0;
+    mounted_names[unit][0] = '\0';
+    return 0;
+}
+
+int ext4_init()
+{
+    return ext4_mount_unit(0, "/");
 }
 
 int init_ext4fs() {
@@ -548,6 +608,7 @@ isdir:
     if(fp->type == FD_DEVICE) {
         dev_t dev = ext4_inode_get_dev(&inode);
         fp->major = major(dev);
+        fp->minor = minor(dev);
     }
         
     return r;

@@ -490,6 +490,14 @@ static uint64 generic_mknod(char *path, mode_t mode, dev_t dev) {
     printf("sys_mknod: fsops->mknod is NULL\n");
     return -1;
   }
+  /* userland hands us glibc's makedev encoding (minor in bits 0-7,
+   * major in bits 8-19); the kernel-internal form (and with it the
+   * inode's stored dev, ext4_vfopen's major()/minor() decode and
+   * fstat's linux_encode_rdev) is major in bits 16-31. Normalize
+   * here so the whole chain round-trips makedev(major, minor) */
+  unsigned umajor = (dev >> 8) & 0xfff;
+  unsigned uminor = dev & 0xff;
+  dev = ((dev_t)umajor << 16) | uminor;
   if (fs->fsops->mknod(path, mode, dev) < 0) {
     printf("sys_mknod: fsops->mknod failed\n");
     return -1;
@@ -1084,14 +1092,124 @@ sys_shutdown(void)
 }
 
 
-/* mounting is not supported: return a real error instead of fake
- * success, so callers (busybox mount et al.) fail loudly */
+/* mount(2) (the mount batch): mount the ext4 filesystem living on
+ * the block device named by `source` at directory `target`. Only
+ * ext4 on the extra virtio disks is supported:
+ *   - the source must be a block special file whose rdev decodes
+ *     to major BLOCKMAJOR (blockdev.c) -- the unit (disk) is its
+ *     minor number; mknod the node first (makedev(1, N), N >= 1)
+ *   - the target directory must live on an already-mounted fs
+ *     (lwext4 routes paths by mount-point prefix, so nested mounts
+ *     work; the root's "/" is unit 0 and not remountable)
+ * The flags/data args are ignored (MS_RDONLY et al. unsupported). */
 uint64 sys_mount() {
-  return -ENOSYS;
+  char src[MAXPATH], dir[MAXPATH], fstype[16];
+  int flags;
+  uint64 data;
+
+  if(argstr(0, src, MAXPATH) < 0)
+    return -EFAULT;
+  if(argstr(1, dir, MAXPATH) < 0)
+    return -EFAULT;
+  if(argstr(2, fstype, sizeof(fstype)) < 0)
+    return -EFAULT;
+  argint(3, &flags);
+  argaddr(4, &data);
+  (void)flags; (void)data;
+
+  if(fstype[0] != '\0' && strncmp(fstype, "ext4", sizeof(fstype)) != 0)
+    return -ENODEV;
+
+  /* resolve the source to a disk unit via its inode: the rdev
+   * round-trips mknod's makedev(major, minor) (generic_mknod
+   * normalizes the encoding on the way in, generic_fstat's
+   * linux_encode_rdev restores it on the way out) */
+  char abs_path[MAXPATH] = {0};
+  struct kstat kbuf;
+  if(get_abpath_from_dirfd(src, AT_FDCWD, abs_path) < 0)
+    return -EINVAL;
+  int r;
+  if((r = generic_fstat(abs_path, &kbuf)) != 0)
+    return -r;
+  if((kbuf.st_mode & S_IFMT) != S_IFBLK)
+    return -ENOTBLK;
+  unsigned bmajor = (kbuf.st_rdev >> 8) & 0xfff;
+  unsigned bminor = kbuf.st_rdev & 0xff;
+  if(bmajor != BLOCKMAJOR)
+    return -ENOTBLK;
+  int unit = bminor;
+  if(unit < 1)
+    return -EINVAL;   /* unit 0 is the root disk, already mounted */
+
+  /* the target must be a directory on a mounted filesystem (the
+   * mount table below needs a live fs type to resolve paths) */
+  struct vfs_filesystem *fs = vfs_resolve_fs(dir);
+  if(fs == 0)
+    return -ENOENT;
+
+  /* lwext4 keys its mount points by a path with a trailing '/'
+   * (ext4.c rejects anything else with ENOTSUP); normalize here and
+   * hand the vfs table the user's original form */
+  char lw_dir[MAXPATH];
+  strncpy(lw_dir, dir, MAXPATH - 1);
+  lw_dir[MAXPATH - 1] = '\0';
+  int dlen = strlen(lw_dir);
+  if(dlen + 1 >= MAXPATH)
+    return -EINVAL;
+  if(lw_dir[dlen - 1] != '/') {
+    lw_dir[dlen] = '/';
+    lw_dir[dlen + 1] = '\0';
+  }
+
+  /* bring the disk's driver + transport up, mount ext4, record the
+   * mount point (vfs_resolve_fs routes paths by longest prefix) */
+  virtio_disk_init(unit);
+  if(ext4_mount_unit(unit, lw_dir) < 0)
+    return -EBUSY;
+  if(vfs_mount(fs, dir) < 0)
+    return -ENOMEM;
+  return 0;
 }
 
+/* umount2(2): flush + tear down the ext4 mount at `target` and
+ * drop its mount-table record (MS_* flags ignored) */
 uint64 sys_umount2() {
-  return -ENOSYS;
+  char dir[MAXPATH];
+  int flags;
+
+  if(argstr(0, dir, MAXPATH) < 0)
+    return -EFAULT;
+  argint(1, &flags);
+  (void)flags;
+
+  /* only real mount points, never the root */
+  if(strncmp(dir, "/", MAXPATH) == 0)
+    return -EINVAL;
+  if(vfs_resolve_fs(dir) == 0)
+    return -ENOENT;
+
+  /* same trailing-'/' normalization as sys_mount: lwext4 stored
+   * the mount point with the slash, ext4_umount matches on it */
+  char lw_dir[MAXPATH];
+  strncpy(lw_dir, dir, MAXPATH - 1);
+  lw_dir[MAXPATH - 1] = '\0';
+  int dlen = strlen(lw_dir);
+  if(dlen + 1 >= MAXPATH)
+    return -EINVAL;
+  if(lw_dir[dlen - 1] != '/') {
+    lw_dir[dlen] = '/';
+    lw_dir[dlen + 1] = '\0';
+  }
+
+  /* ext4_umount_unit guards the teardown: a umount of an
+   * already-unmounted point must fail here, not reach lwext4 (the
+   * raw ext4_umount matches unmounted s_mp entries by name alone
+   * and re-runs ext4_fs_fini/bcache_fini on torn-down state) */
+  if(ext4_umount_unit(lw_dir) < 0)
+    return -ENOENT;
+  if(vfs_unmount(dir) < 0)
+    return -EINVAL;
+  return 0;
 }
 
 static void set_omode(struct file *f, int omode) {

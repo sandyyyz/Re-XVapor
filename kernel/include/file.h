@@ -66,6 +66,8 @@ struct file {
   int flags;
   struct pipe *pipe; // FD_PIPE
   short major;       // FD_DEVICE
+  short minor;       // FD_DEVICE (the disk unit for block devices:
+                     // major == BLOCKMAJOR, minor == virtio unit)
 
   // support vfs
   struct file_ops *fops; // file operations

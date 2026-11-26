@@ -394,7 +394,10 @@ devintr()
 
     if(irq == UART0_IRQ){
       uartintr();
-    } else if(irq == VIRTIO0_IRQ){
+    } else if(irq >= VIRTIO0_IRQ && irq < VIRTIO0_IRQ + 8){
+      /* any virtio-mmio slot's line (the mount batch's extra disks
+       * claim the following plic sources); virtio_disk_intr walks
+       * every unit's used ring, so the exact line does not matter */
       virtio_disk_intr();
     } else if(irq){
       printf("unexpected interrupt irq=%d\n", irq);

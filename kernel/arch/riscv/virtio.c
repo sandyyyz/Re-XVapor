@@ -1,11 +1,12 @@
-/* arch/riscv/virtio.c: the virtio-mmio transport for the generic
- * disk driver (fs/virtio_disk.c) -- the arch_virtio_init/vt_*
- * contract in arch.h.
+/* arch/riscv/virtio.c: the virtio-mmio transports for the generic
+ * disk driver (fs/virtio_disk.c) -- the arch_virtio_init(unit)/
+ * vt_select/vt_* contract in arch.h.
  *
  * QEMU's riscv virt exposes the virtio-mmio transports at
- * VIRTIO0+; unassigned MMIO reads return 0, so probing a bus
- * without a disk fails harmlessly (unlike loongarch's platform
- * bus, which REJECTS reads -- see arch/loongarch/pci.c).
+ * VIRTIO0 + unit*0x1000; unassigned MMIO reads return 0, so
+ * probing a slot without a disk fails harmlessly (unlike
+ * loongarch's platform bus, which REJECTS reads -- see
+ * arch/loongarch/pci.c).
  *
  * The register map is LEGACY (mmio version 1): 32-bit registers at
  * the offsets in virtio.h, the pre-1.0 queue layout (32-bit PFN)
@@ -14,11 +15,26 @@
 #include "arch.h"
 #include "virtio.h"
 
-#define R(r) ((volatile uint32 *)(VIRTIO0 + (r)))
+/* per-unit mmio bases: QEMU's riscv virt lays the virtio-mmio
+ * slots out contiguously from VIRTIO0 (0x10001000 + unit*0x1000) */
+#define VIRTIO_MMIO_STRIDE 0x1000
+
+static uint64 vt_mmio_base;   /* current register window (vt_select) */
+
+#define R(r) ((volatile uint32 *)(vt_mmio_base + (r)))
+
+void
+vt_select(int unit)
+{
+  vt_mmio_base = VIRTIO0 + unit * VIRTIO_MMIO_STRIDE;
+}
 
 int
-arch_virtio_init(void)
+arch_virtio_init(int unit)
 {
+  /* the window this unit's registers live in (init implies select:
+   * the driver's queue setup follows immediately) */
+  vt_select(unit);
   /* probe before any setup: without a device every read returns 0,
    * and the queue setup would panic ("no queue 0") while a rw on
    * the ghost device would sleep forever. Tolerate absence (boot

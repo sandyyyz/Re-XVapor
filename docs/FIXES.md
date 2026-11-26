@@ -1666,3 +1666,78 @@ uname, poweroff -f (QEMU exits 0).
   whole 1GB L1 span when the mid-table is absent) would cut the
   4.9GB teardown/copy cost; the walk() fix already makes them
   correct.
+
+# b13: the mount batch (multi-disk mount(2))
+
+## What was done
+Full chain for mounting a second virtio disk at runtime, per the
+unit-parameterized design decided earlier this batch:
+- transport: arch_virtio_init(unit) + vt_select(unit) in arch.h;
+  riscv virtio.c grew a mmio-base window (VIRTIO_MMIO_STRIDE 0x1000)
+  and trap.c/plic.c route + enable all 8 virtio lines
+  (0xff << VIRTIO0_IRQ); loongarch pci.c keeps vt_bases[4]
+  (VT_BAR_STRIDE 0x100 from port 0x4000), scanning for the unit-th
+  1af4:1001 device (extioi 16-19 already fan into virtio_disk_intr).
+- driver: virtio_disk.c holds disks[VIRTIO_MAX_UNITS=4] +
+  disk_present[]; every helper takes struct disk *d; rw_multiple
+  derives the unit from bufs[0]->dev and vt_select()s under
+  d->vdisk_lock; virtio_disk_intr walks all present units.
+  virtio_disk_init is idempotent (present check first -- a second
+  mount(2) of the same disk must not reconfigure a live queue).
+- blockdev: blockdevs[BLOCKDEV_MAX_UNITS=4] with a shared iface
+  (ph_refctr counts live mounts); bread/bwrite use dev =
+  ROOTDEV + unit; ext4_blockdev_get(unit); BLOCKDEV_MAX_UNITS
+  moved to blockdev.h.
+- ext4: ext4_mount_unit(unit, mount_point) (device_register, mount,
+  locks, recover, journal, cache write-back) with a per-unit mount
+  guard + name record; ext4_umount_unit is the only sanctioned
+  teardown (journal stop, cache flush, ext4_umount, record clear).
+  ext4_init() = ext4_mount_unit(0, "/").
+- vfs: struct mount_point owns its path copy (mp[MAXPATH], was a
+  char* that would dangle on mount(2)'s stack buffer); vfs_unmount
+  drops records; mount/unmount take the table lock.
+- sys_mount: source must be a block node with rdev major BLOCKMAJOR;
+  its minor is the unit. The trailing-'/' normalization lwext4
+  requires happens in-kernel (ext4.c rejects "/mnt" with ENOTSUP).
+  sys_umount2 routes through ext4_umount_unit and refuses "/".
+
+## Key fixes found on the way
+- generic_mknod normalized the dev argument (glibc makedev encoding
+  in, kernel (major<<16) form stored) but init passed the kernel
+  form directly (1 << 16): console decoded major 256 and /dev/zero
+  reads failed - the whole backlog2 device block. init now passes
+  glibc's encoding (1 << 8 / 2 << 8). The makedev chain round-trips:
+  mknod(makedev(m,n)) -> inode (m<<16)|n -> fstat makedev(m,n).
+- struct file gained `minor` (ext4_vfopen stores it); st_rdev for
+  device fds still reports f->major.
+- lwext4 ext4_get_mount picked the FIRST prefix-matching mount
+  point, and s_mp[0] is the root "/": every path routed to the root
+  disk. Now longest-prefix match.
+- The same function missed that the vfs layer names a mount point
+  WITHOUT the trailing slash: "/mnt" (ls of the mount point)
+  strncmp-failed against "/mnt/" and fell through to the root fs.
+  A mount point now also owns its own slashless name.
+- umount(2) of an already-unmounted point used to reach lwext4's
+  ext4_umount, which matches s_mp entries by NAME ALONE (mounted
+  flag unchecked) and re-ran ext4_fs_fini/bcache_fini on torn-down
+  state (later poweroff failed with EIO). ext4_umount_unit's record
+  check rejects it with ENOENT up front.
+- Second disks must be mkfs'd to lwext4's feature set: default
+  mkfs.ext4 adds 64bit + metadata_csum and drops filetype (mount
+  fails with ENOTSUP); use
+  -O ^64bit,^metadata_csum,has_journal,filetype.
+
+## Verification
+- riscv: full 204-check regression ALL GREEN (after the init dev
+  fix; the mid-batch run caught the regression 199/5).
+- loongarch, two virtio disks: mknod /dev/vd2 b 1 1; mount -t
+  ext4 /dev/vd2 /mnt; mkdir sub; write/read back through
+  umount + remount (data persists on disk 2); ls of the mount
+  point lists the disk's contents (pre-fix it showed the cover
+  fs's); double umount fails ENOENT; double mount of a mounted
+  unit fails cleanly; poweroff -f exits 0 and the host sees the
+  image "clean" with the files intact.
+
+## Candidates (unchanged from b12b, next up)
+- CLONE_VM true sharing (mm refcount), SMP, ASID, PHYSTOP 256MB
+  vs QEMU 1G.

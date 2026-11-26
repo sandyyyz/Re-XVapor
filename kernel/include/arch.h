@@ -65,12 +65,23 @@ void arch_timer_setnext(void);
 /* find and initialize the block device's virtio transport. Returns
  * 1 if a legacy virtio disk transport is ready to drive, 0 if no
  * disk (the driver then fails fast and the kernel boots without a
- * root fs). riscv probes the virtio-mmio transport at VIRTIO0
- * (unassigned reads return 0); loongarch scans PCI for a
- * transitional virtio-blk and assigns its BARs (there is no
- * firmware to do it). The register map the driver then uses is the
- * vt_* contract below. */
-int arch_virtio_init(void);
+ * root fs). riscv probes the virtio-mmio transports at VIRTIO0 +
+ * unit*0x1000 (unassigned reads return 0); loongarch scans PCI for
+ * transitional virtio-blk devices and assigns their BARs (there is
+ * no firmware to do it), unit-th match wins. `unit` is 0-based;
+ * unit 0 is the root disk, unit 1+ the mount(2) batch's extra
+ * disks. A successful call also makes the unit the CURRENT register
+ * window (see vt_select). The register map the driver then uses is
+ * the vt_* contract below. */
+int arch_virtio_init(int unit);
+
+/* make `unit` the transport the vt_* register functions below (and
+ * vt_queue_size/vt_isr_ack) operate on. The unit must have been
+ * arch_virtio_init'ed before. The window is a per-arch global:
+ * with several disks in flight, the driver must select the unit
+ * (under the unit's own lock) before touching its registers --
+ * virtio_disk.c does this around every queue manipulation. */
+void vt_select(int unit);
 
 /* translate a kernel virtual address to the physical/DMA address
  * devices see. riscv kernel VAs are physical (the RAM base equals

@@ -34,6 +34,7 @@
 #include "defs.h"
 #include "param.h"
 #include "buf.h"
+#include "blockdev.h"
 #include "debug.h"
 #include "thread.h"
 #include "sleeplock.h"
@@ -69,9 +70,41 @@ static int blockdev_lock(struct ext4_blockdev *bdev);
 static int blockdev_unlock(struct ext4_blockdev *bdev);
 
 /******************************************************************************/
-EXT4_BLOCKDEV_STATIC_INSTANCE(blockdev, BSIZE, (uint64)1 << 32, blockdev_open,
-			      blockdev_bread, blockdev_bwrite, blockdev_close,
-			      blockdev_lock, blockdev_unlock);
+/* per-unit block devices (the mount batch): each virtio disk unit gets
+ * its own ext4_blockdev bound to bio dev ROOTDEV + unit. lwext4 hands
+ * the bdev pointer back on every callback, so the unit (and with it
+ * the bio dev number) is recovered from the pointer's array slot. */
+static uint8_t blockdev_bbuf[BLOCKDEV_MAX_UNITS][BSIZE];
+static struct ext4_blockdev_iface blockdev_iface = {
+    .open = blockdev_open,
+    .bread = blockdev_bread,
+    .bwrite = blockdev_bwrite,
+    .close = blockdev_close,
+    .lock = blockdev_lock,
+    .unlock = blockdev_unlock,
+    .ph_bsize = BSIZE,
+    .ph_bcnt = (uint64)1 << 32,
+    .ph_bbuf = blockdev_bbuf[0],   /* lwext4 writes cache lines through
+                                    * the iface's ph_bbuf -- shared by
+                                    * the units (calls are serialized
+                                    * by the mp lock) */
+};
+static struct ext4_blockdev blockdevs[BLOCKDEV_MAX_UNITS] = {
+    [0 ... BLOCKDEV_MAX_UNITS - 1] = {
+        .bdif = &blockdev_iface,
+        .part_offset = 0,
+        .part_size = ((uint64)1 << 32) * BSIZE,
+    },
+};
+
+static int
+blockdev_unit(struct ext4_blockdev *bdev)
+{
+    int unit = bdev - blockdevs;
+    if(unit < 0 || unit >= BLOCKDEV_MAX_UNITS)
+        return 0;
+    return unit;
+}
 
 /******************************************************************************/
 static int blockdev_open(struct ext4_blockdev *bdev)
@@ -91,6 +124,7 @@ static int blockdev_bread(struct ext4_blockdev *bdev, void *buf, uint64_t blk_id
 			 uint32_t blk_cnt)
 {
 	uint64 bp = (uint64)buf;
+	int dev = ROOTDEV + blockdev_unit(bdev);
 
 	/* Fast path: when every block in a run is missing from the xv6
 	 * buffer cache (typical for sequential 4096-byte reads), submit
@@ -102,7 +136,7 @@ static int blockdev_bread(struct ext4_blockdev *bdev, void *buf, uint64_t blk_id
 		bool all_miss = true;
 
 		for (uint32_t i = 0; i < n; i++) {
-			bs[i] = bget(ROOTDEV, blk_id + i);
+			bs[i] = bget(dev, blk_id + i);
 			if (bs[i] == 0) {
 				/* buffer pool exhausted: unwind what we hold */
 				while (i > 0)
@@ -137,7 +171,7 @@ static int blockdev_bread(struct ext4_blockdev *bdev, void *buf, uint64_t blk_id
 	}
 
 	for(uint32_t i = 0; i < blk_cnt; i++) {
-		struct buf *b = bread(ROOTDEV, blk_id + i);
+		struct buf *b = bread(dev, blk_id + i);
 		if (!b) {
 			/* device read failure; lwext4 propagates EIO */
 			return EIO;
@@ -155,6 +189,7 @@ static int blockdev_bwrite(struct ext4_blockdev *bdev, const void *buf,
 			  uint64_t blk_id, uint32_t blk_cnt)
 {
 	uint64 bp = (uint64)buf;
+	int dev = ROOTDEV + blockdev_unit(bdev);
 	/* Batch runs of consecutive 512-byte blocks (one 4096-byte ext4
 	 * block = 8) into a single virtio request: one sleep/interrupt
 	 * round-trip instead of eight. */
@@ -163,7 +198,7 @@ static int blockdev_bwrite(struct ext4_blockdev *bdev, const void *buf,
 		struct buf *bs[BATCH_MAX];
 
 		for (uint32_t i = 0; i < n; i++) {
-			bs[i] = bget(ROOTDEV, blk_id + i);
+			bs[i] = bget(dev, blk_id + i);
 			if (bs[i] == 0) {
 				while (i > 0)
 					brelse(bs[--i]);
@@ -206,9 +241,11 @@ static int blockdev_unlock(struct ext4_blockdev *bdev)
 }
 
 /******************************************************************************/
-struct ext4_blockdev *ext4_blockdev_get(void)
+struct ext4_blockdev *ext4_blockdev_get(int unit)
 {
-	return &blockdev;
+	if(unit < 0 || unit >= BLOCKDEV_MAX_UNITS)
+		return 0;
+	return &blockdevs[unit];
 }
 /******************************************************************************/
 

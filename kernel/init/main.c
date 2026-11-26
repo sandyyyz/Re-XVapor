@@ -78,7 +78,9 @@ main()
     plicinithart();  // ask PLIC for device interrupts
     binit();         // buffer cache    fileinit();      // file table
     initfss();      // init all filesystems
-    virtio_disk_init(); // emulated hard disk
+    virtio_disk_init(0); // emulated hard disk (root disk, unit 0)
+    /* extra disks (unit 1+) come up on demand from mount(2) --
+     * sys_mount inits the unit before registering it with ext4 */
     userinit();      // first user process
     __sync_synchronize();
     started = 1;

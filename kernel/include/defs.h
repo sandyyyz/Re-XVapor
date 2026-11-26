@@ -212,7 +212,8 @@ int             plic_claim(void);
 void            plic_complete(int);
 
 // virtio_disk.c
-void            virtio_disk_init(void);
+void            virtio_disk_init(int unit);
+int             virtio_unit_of_dev(uint dev);
 int             virtio_disk_rw(struct buf *, int);
 int             virtio_disk_rw_bufs(struct buf *bufs[], int n, int write);
 void            virtio_disk_intr(void);

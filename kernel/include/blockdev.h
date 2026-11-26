@@ -33,6 +33,10 @@
 #include <ext4_blockdev.h>
 
 /**@brief   File blockdev get.*/
-struct ext4_blockdev *ext4_blockdev_get(void);
+struct ext4_blockdev *ext4_blockdev_get(int unit);
+
+/* how many block-device instances the layer manages (must match the
+ * driver's VIRTIO_MAX_UNITS; unit 0 is the root disk) */
+#define BLOCKDEV_MAX_UNITS 4
 
 #endif /* BLOCKDEV_H_ */

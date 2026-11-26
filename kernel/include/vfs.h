@@ -38,7 +38,8 @@ typedef enum vfs_type {
  */
   
 struct mount_point {
-    char *mp; // Mount point 
+    char mp[MAXPATH]; // mount point path (owned copy: mount(2) hands
+                      // us a stack buffer, the old char* would dangle)
     vfs_type_t type; // Filesystem type
 };
 
@@ -92,6 +93,7 @@ void install_rootfs(void);
 int get_absolute_path(const char *path, const char *cwd, char *absolute_path, size_t dstsz);
 void init_vfs_mtable();
 int vfs_mount(struct vfs_filesystem *fs, char *path);
+int vfs_unmount(char *path);
 int addfs(struct vfs_filesystem *fs);
 
 #endif

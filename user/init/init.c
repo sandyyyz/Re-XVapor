@@ -274,12 +274,13 @@ int main(void)
   mkdir("/proc", 0755);
   mkdir("/tmp", 0755);
 
-  /* dev encodes major in bits 16-31 (kernel/include/file.h): null is
-   * major 0 (DEVNULL), console is major 1 (CONSOLE), zero is major
-   * 2 (DEVZERO) */
+  /* the mknod(2) dev argument is glibc's makedev encoding (major in
+   * bits 8-19, minor in bits 0-7; generic_mknod normalizes it to the
+   * kernel-internal form on the way in): null is major 0 (DEVNULL),
+   * console is major 1 (CONSOLE), zero is major 2 (DEVZERO) */
   mknod("/dev/null", S_IFCHR | 0666, 0);
-  mknod("/dev/console", S_IFCHR | 0666, 1 << 16);
-  mknod("/dev/zero", S_IFCHR | 0666, 2 << 16);
+  mknod("/dev/console", S_IFCHR | 0666, 1 << 8);
+  mknod("/dev/zero", S_IFCHR | 0666, 2 << 8);
   int pid;
   
 #ifdef SHELL
