@@ -196,18 +196,46 @@ mappages(pagetable_t pt, uint64 va, uint64 size, uint64 pa, int perm)
   return 0;
 }
 
+/* probe va's leaf PTE for a [0, sz) walker: when the mapping (or an
+ * intermediate table) is absent, return 0 and set *span to the
+ * bytes the absent level covers (1GB for a missing level-2 entry,
+ * 2MB for a missing level-1 entry), so whole-gap skipping turns a
+ * 4.9GB sparse-image walk from ~1.2M walks into a handful */
+static uint64 *
+walk_span(pagetable_t pt, uint64 va, uint64 *span)
+{
+  for(int level = 2; level > 0; level--) {
+    uint64 *pde = &pt[PX(level, va)];
+    if(!(*pde & PTE_V)) {
+      *span = 1UL << PXSHIFT(level);
+      return 0;
+    }
+    pt = (pagetable_t)PTE2PA(*pde);
+  }
+  *span = PGSIZE;
+  return &pt[PX(0, va)];
+}
+
 /* remove npages of mappings from va (page-aligned); optionally free
- * the leaf pages. No invtlb: see the file comment. */
+ * the leaf pages. No invtlb: see the file comment. Sparse [0, sz)
+ * ranges skip whole absent spans (walk_span). */
 void
 uvmunmap(pagetable_t pt, uint64 va, uint64 npages, int do_free)
 {
-  for(uint64 a = va; a < va + npages * PGSIZE; a += PGSIZE) {
-    uint64 *pte = walk(pt, a, 0);
-    if(!pte || !(*pte & PTE_V))
-      continue;                 /* bring-up: skip instead of panic */
+  uint64 end = va + npages * PGSIZE;
+  for(uint64 a = va; a < end; ) {
+    uint64 span;
+    uint64 *pte = walk_span(pt, a, &span);
+    if(a + span > end)
+      span = end - a;           /* clip the last span */
+    if(!pte || !(*pte & PTE_V)) {
+      a += span;                /* absent span: skip whole */
+      continue;
+    }
     if(do_free)
       kfree((void *)PTE2PA(*pte));
     *pte = 0;
+    a += PGSIZE;
   }
 }
 
@@ -288,15 +316,20 @@ uvmfree(pagetable_t pt, uint64 sz)
 }
 
 /* eager copy of [0, sz) from old into (pre-created) new; gaps
- * (sparse images, b12) are skipped, not fatal */
+ * (sparse images, b12) are skipped whole-span, not page by page */
 int
 uvmcopy(pagetable_t old, pagetable_t new, uint64 sz)
 {
   uint64 i;
-  for(i = 0; i < sz; i += PGSIZE) {
-    uint64 *pte = walk(old, i, 0);
-    if(!pte || !(*pte & PTE_V))
-      continue;                 /* hole in a sparse image */
+  for(i = 0; i < sz; ) {
+    uint64 span;
+    uint64 *pte = walk_span(old, i, &span);
+    if(i + span > sz)
+      span = sz - i;
+    if(!pte || !(*pte & PTE_V)) {
+      i += span;                /* hole in a sparse image */
+      continue;
+    }
     void *mem = kalloc();
     if(!mem)
       goto err;
@@ -305,6 +338,7 @@ uvmcopy(pagetable_t old, pagetable_t new, uint64 sz)
       goto err;
     }
     copy64(mem, (void *)PTE2PA(*pte), PGSIZE);
+    i += PGSIZE;
   }
   return 0;
 err:

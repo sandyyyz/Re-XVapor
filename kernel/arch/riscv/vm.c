@@ -225,26 +225,50 @@ mappages(pagetable_t pagetable, uint64 va, uint64 size, uint64 pa, int perm)
 }
 // pte == 0
 // Remove npages of mappings starting from va. va must be
+
+/* probe va's leaf PTE for a [0, sz) walker: when the mapping (or an
+ * intermediate table) is absent, return 0 and set *span to the
+ * bytes the absent level covers (1GB for a missing level-2 entry,
+ * 2MB for a missing level-1 entry) -- loongarch's twin (b12) */
+static pte_t *
+walk_span(pagetable_t pagetable, uint64 va, uint64 *span)
+{
+  for(int level = 2; level > 0; level--) {
+    pte_t *pte = &pagetable[PX(level, va)];
+    if((*pte & PTE_V) == 0) {
+      *span = 1UL << PXSHIFT(level);
+      return 0;
+    }
+    pagetable = (pagetable_t)PTE2PA(*pte);
+  }
+  *span = PGSIZE;
+  return &pagetable[PX(0, va)];
+}
+
 // page-aligned. The mappings must exist.
 // Optionally free the physical memory.
+// Sparse images (b12): [0, sz) can carry gaps; absent spans are
+// skipped whole (a missing mid-table covers 1GB / 2MB -- see
+// walk_span), not page by page.
 void
 uvmunmap(pagetable_t pagetable, uint64 va, uint64 npages, int do_free)
 {
-  uint64 a;
+  uint64 a, end;
   pte_t *pte;
 
   if((va % PGSIZE) != 0)
     panic("uvmunmap: not aligned");
 
-  for(a = va; a < va + npages*PGSIZE; a += PGSIZE){
-    if((pte = walk(pagetable, a, 0)) == 0)
-      /* sparse images (b12): exec maps only the segments' own
-       * pages, so [0, sz) can carry gaps -- skip them like
-       * loongarch's uvmunmap (the old "walk" panic assumed the
-       * [0,sz)-fully-mapped invariant) */
+  end = va + npages*PGSIZE;
+  for(a = va; a < end; ){
+    uint64 span;
+    pte = walk_span(pagetable, a, &span);
+    if(a + span > end)
+      span = end - a;
+    if(pte == 0 || (*pte & PTE_V) == 0){
+      a += span;                /* absent span: skip whole */
       continue;
-    if((*pte & PTE_V) == 0)
-      continue;
+    }
     if(PTE_FLAGS(*pte) == PTE_V)
       // 叶PTE末12位应该是0？
       panic("uvmunmap: not a leaf");
@@ -253,6 +277,7 @@ uvmunmap(pagetable_t pagetable, uint64 va, uint64 npages, int do_free)
       kfree((void*)pa);
     }
     *pte = 0;
+    a += PGSIZE;
   }
 }
 
@@ -402,12 +427,16 @@ uvmcopy(pagetable_t old, pagetable_t new, uint64 sz)
   uint flags;
   char *mem;
 
-  for(i = 0; i < sz; i += PGSIZE){
-    /* sparse images (b12): gaps in [0, sz) are simply not copied */
-    if((pte = walk(old, i, 0)) == 0)
+  for(i = 0; i < sz; ){
+    /* sparse images (b12): gaps in [0, sz) are skipped whole-span */
+    uint64 span;
+    pte = walk_span(old, i, &span);
+    if(i + span > sz)
+      span = sz - i;
+    if(pte == 0 || (*pte & PTE_V) == 0){
+      i += span;
       continue;
-    if((*pte & PTE_V) == 0)
-      continue;
+    }
     pa = PTE2PA(*pte);
     flags = PTE_FLAGS(*pte);
     if((mem = kalloc()) == 0)
@@ -419,6 +448,7 @@ uvmcopy(pagetable_t old, pagetable_t new, uint64 sz)
       kfree(mem);
       goto err;
     }
+    i += PGSIZE;
   }
   return 0;
 
