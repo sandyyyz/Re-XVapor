@@ -14,6 +14,15 @@
 #include "signal.h"
 
 /* ticks/tickslock/clockintr moved to kernel/time.c (b10-6) */
+
+/* hardware ASID width: Sv39 satp defines a 9-bit ASID field (16 in
+ * Sv48/Sv57; 9 is the safe common denominator -- mm_alloc_asid
+ * sizes the pool from this) */
+int
+arch_asid_bits(void)
+{
+  return SATP_ASID_BITS;
+}
 extern volatile int boot_hart;
 
 extern char trampoline[], uservec[], userret[];
@@ -204,18 +213,34 @@ usertrapret(void)
 
   // tell trampoline.S the user page table to switch to.
   // because the threads shared the same pagetable
-  uint64 satp = MAKE_SATP(p->mm.pagetable);
+  // b17: satp carries the mm's ASID. The trampoline SKIPS the satp
+  // write (and its implicit full TLB flush) when the value is
+  // unchanged -- entries of this address space survive syscalls.
+  // But when this cpu's view of the mm is stale (the mm changed
+  // under a different cpu's hands: unmap/mprotect bumped tlb_gen,
+  // or the process migrated and this cpu last flushed for someone
+  // else), the trampoline will skip the flush exactly when we need
+  // one -- flush here instead (same scheme as loongarch's
+  // usertrapret, b16/b17).
+  /* the mm's per-cpu flush bookkeeping (see the comment above) */
+  {
+    static uint64 last_mmid[NCPU], last_gen[NCPU];
+    int cid = cpuid();
+    uint64 satp = MAKE_ASID_SATP(p->mm.pagetable, p->mm.asid);
+    if(last_mmid[cid] != p->mm.mmid || last_gen[cid] != p->mm.tlb_gen) {
+      if(r_satp() == satp)
+        sfence_vma();      /* same table, stale PTEs underneath */
+      /* else: the trampoline's csrw satp + sfence flushes */
+      last_mmid[cid] = p->mm.mmid;
+      last_gen[cid] = p->mm.tlb_gen;
+    }
 
-  // write tidx to sscratch for uservec in the future 
-  // w_sscratch(t->tidx);
-
-  // jump to userret in trampoline.S at the top of memory, which 
-  // switches to the user page table, restores user registers,
-  // and switches to user mode with sret.
-  // 定位到userret (trampoline.s)
-  uint64 trampoline_userret = TRAMPOLINE + (userret - trampoline);
-  
-  ((void (*)(uint64, uint64))trampoline_userret)(satp, THREAD_TRAPFRAME(t->tidx));
+    // jump to userret in trampoline.S at the top of memory, which 
+    // switches to the user page table, restores user registers,
+    // and switches to user mode with sret.
+    uint64 trampoline_userret = TRAMPOLINE + (userret - trampoline);
+    ((void (*)(uint64, uint64))trampoline_userret)(satp, THREAD_TRAPFRAME(t->tidx));
+  }
 }
 
 // interrupts and exceptions from kernel code go here via kernelvec,

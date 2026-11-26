@@ -279,6 +279,11 @@ uvmunmap(pagetable_t pagetable, uint64 va, uint64 npages, int do_free)
     *pte = 0;
     a += PGSIZE;
   }
+  /* b17: with the trampoline skipping the satp write for the same
+   * address space, unmapping no longer gets a free full TLB flush
+   * from every user return -- invalidate explicitly (the loongarch
+   * twin drops each page with invtlb_va as it goes) */
+  sfence_vma();
 }
 
 // create an empty user page table.

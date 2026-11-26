@@ -411,6 +411,7 @@ int execve(char *path, char **argv, char **envp)
   oldpagetable = p->mm.pagetable;
   p->mm.pagetable = pagetable;
   p->mm.mmid = __sync_fetch_and_add(&mm_next_id, 1); /* new mm incarnation */
+  p->mm.asid = mm_alloc_asid();
   p->sz = sz;
   /* fresh mmap area for the new image: max_vma still pointed below
    * the old program's last mapping */

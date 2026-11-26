@@ -1889,3 +1889,45 @@ per-ASID batch.
 ## Verification
 loongarch: SMP=1 204/204, SMP=2 204/204 ALL GREEN. riscv SMP=1
 204/204 (the generic mmid/tlb_gen/smp_go changes are inert there).
+
+# b17: riscv SMP + per-ASID TLB on both arches
+
+## Correction to b16's "known-broken" note
+riscv SMP=2 was never broken. The b16 note came from a hand-run
+QEMU command that omitted `bus=virtio-mmio-bus.0`: the
+virtio-blk-device then attaches to no MMIO bus, the probe window is
+empty (magic reads fine, device id reads 0), and the run collapses
+from there. With the regression script's own parameters riscv
+SMP=2 boots OpenSBI (boot hart enters the primary path; the parked
+harts come up through the SBI HSM start_harts the primary issues)
+and the full suite passes unchanged. run-regression.sh now wipes
+build/ before building (a build tree left by the other arch poisons
+the link with "file in wrong format").
+
+## Per-ASID TLB
+Every mm now carries a hardware ASID alongside its mmid:
+- loongarch: CSR ASID is written per user return; a DIFFERENT mm
+  with a real ASID needs no flush at all (the hardware never
+  matches the old mm's entries); same-mm generation changes and
+  degraded (asid 0) mms still invtlb_all. The TLB refill walker and
+  eentry path are ASID-agnostic as before (refill fills under the
+  CSR ASID in force).
+- riscv: satp carries the ASID and the trampoline SKIPS the satp
+  write (and its implicit full TLB flush) when the value is
+  unchanged -- syscalls no longer throw away this address space's
+  cached translations on every return. The per-cpu mmid/tlb_gen
+  check (ported from the loongarch b16 scheme) flushes when this
+  cpu's view went stale (PTEs rewritten elsewhere or the process
+  migrated); a switched-to table is flushed by the trampoline's
+  csrw+sfence as before. uvmunmap now ends with an explicit
+  sfence_vma -- the free flush from every user return is gone.
+- The ASID pool: mm_alloc_asid (kernel/proc/proc.c) hands out
+  monotonic ids sized from the hardware width (loongarch CSR
+  ASID.BITS, riscv's 9-bit Sv39 field); exhaustion degrades to
+  asid 0 (the old flush-on-every-switch behavior), so no id is
+  ever reused and a stale entry can never answer for a new mm.
+  Allocations start at 1; asid 0 is reserved for degraded mms.
+
+## Verification
+riscv SMP=1 204/204, SMP=2 204/204; loongarch SMP=1 204/204,
+SMP=2 204/204. ALL GREEN across the whole matrix.

@@ -194,6 +194,13 @@ w_pmpaddr0(uint64 x)
 
 //设置模式位为SATP_SV39，以及设置物理页号
 #define MAKE_SATP(pagetable) (SATP_SV39 | (((uint64)pagetable) >> 12))
+/* RV64 Sv39 satp: bits 63:44 are a 16-bit ASID field... Sv39
+ * defines ASID as 9 bits there; QEMU honors 9. 0 is reserved for
+ * degraded mms (mm.h) -- real ids start at 1. */
+#define SATP_ASID_BITS   9
+#define SATP_ASID_SHIFT  44
+#define MAKE_ASID_SATP(pagetable, asid) \
+        (MAKE_SATP(pagetable) | (((uint64)(asid)) << SATP_ASID_SHIFT))
 
 // supervisor address translation and protection;
 // holds the address of the page table.

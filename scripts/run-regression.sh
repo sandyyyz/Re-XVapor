@@ -44,6 +44,9 @@ fi
 
 cd "$ROOT"
 echo "==> building kernel (ARCH=$ARCH SMP=$SMPN)"
+# a build tree left by the OTHER arch poisons the link ("file in
+# wrong format") -- always start clean
+rm -rf build
 if [ "$SMPN" -gt 1 ]; then
     make all ARCH="$ARCH" SMP=1 CPUS="$SMPN" >/dev/null
 else

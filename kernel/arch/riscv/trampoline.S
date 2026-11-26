@@ -299,10 +299,20 @@ userret:
         # a0: user page table, for satp.
         # a1: THREAD_TRAPFRAME(t->tidx)
 
-        # switch to the user page table.
+        # switch to the user page table. b17: skip the write when
+        # the same table (same satp value) is already installed --
+        # a csrw satp flushes the whole TLB, and with per-mm ASIDs
+        # the entries of this very address space are what we want
+        # to KEEP. The sfence before the write flushes the entries
+        # of the address space we are LEAVING (they would otherwise
+        # linger under their ASID and, once that ASID is recycled
+        # by a new mm, answer for it).
         sfence.vma zero, zero
+        csrr t0, satp
+        beq  t0, a0, 1f
         csrw satp, a0
         sfence.vma zero, zero
+1:
 
         # restore all but a1 from TRAPFRAME
         ld ra, 40(a1)

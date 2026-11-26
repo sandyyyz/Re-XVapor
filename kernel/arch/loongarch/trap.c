@@ -28,6 +28,14 @@
 
 extern char eentry_vec[], tlbrefill_vec[];
 extern volatile int boot_hart;   /* init/main.c: riscv trap.c does the same */
+
+/* hardware ASID width: CSR ASID[63:32] is the read-only ASIDBITS
+ * (mm_alloc_asid sizes the pool from this) */
+int
+arch_asid_bits(void)
+{
+  return (int)(csr_read(LOONGARCH_CSR_ASID) >> 32);
+}
 extern void userret(struct trapframe *);
 
 /* vectors.S: PLV3 traps switch to this stack before building the
@@ -221,7 +229,14 @@ usertrapret(void)
   int cid = cpuid();
   if(last_mmid[cid] != p->mm.mmid
      || last_tlb_gen[cid] != p->mm.tlb_gen) {
-    invtlb_all();
+    /* b17 ASIDs: a REAL (nonzero) asid on a DIFFERENT mm needs no
+     * flush -- the hardware never matches the old mm's entries
+     * against it. Same mm with a changed generation, or a degraded
+     * (asid 0) mm (which shares asid 0 with every other degraded
+     * mm), still flushes everything. */
+    if(p->mm.asid == 0 || last_mmid[cid] == p->mm.mmid)
+      invtlb_all();
+    csr_write(LOONGARCH_CSR_ASID, p->mm.asid);
     last_mmid[cid] = p->mm.mmid;
     last_tlb_gen[cid] = p->mm.tlb_gen;
   }

@@ -125,6 +125,34 @@ struct proc proc[NPROC];
 /* monotonically unique mm incarnations (see mm.h) */
 uint64 mm_next_id = 1;
 
+/* hardware ASID allocator: monotonic until the hardware pool is
+ * exhausted, then degrade to 0 (every usertrapret flushes -- the
+ * pre-b17 behavior). ASID 0 is RESERVED for degraded mms: real
+ * allocations start at 1. The hardware width is read from CSR ASID
+ * (bits 63:32, ASIDBITS) -- cached here after the first call. */
+static uint64 asid_pool_size;
+uint64
+mm_alloc_asid(void)
+{
+  static uint64 next_asid = 1;
+  if(asid_pool_size == 0) {
+    extern int arch_asid_bits(void);
+    asid_pool_size = 1UL << arch_asid_bits();
+    if(asid_pool_size < 4)   /* degenerate hardware: never track */
+      asid_pool_size = 0;
+  }
+  if(asid_pool_size == 0)
+    return 0;
+  uint64 a = __sync_fetch_and_add(&next_asid, 1);
+  if(a >= asid_pool_size) {
+    /* exhausted: everything below keeps asid 0. (A full flush of
+     * every cpu and a reset would reclaim the pool; not worth it
+     * before the id space is actually this large in practice.) */
+    return 0;
+  }
+  return a;
+}
+
 /* ITIMER_REAL expiry, called from clockintr once per tick (after the
  * tick counter advanced). Sends SIGALRM to each expired process's
  * group leader and rearms by the interval. The scan is O(NPROC) at
@@ -368,6 +396,7 @@ allocproc(void)
   initlock(&p->mm.lock, "mm_lock");
   p->mm.pagetable = proc_pagetable(p);
   p->mm.mmid = __sync_fetch_and_add(&mm_next_id, 1);
+  p->mm.asid = mm_alloc_asid();
   INIT_LIST_HEAD(&p->mm.vma_list);
   p->mm.max_vma = MMAP_MAX_ADDR_START;
 

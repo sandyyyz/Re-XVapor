@@ -17,6 +17,12 @@ typedef struct mm_struct {
      * skip a needed flush (b16, lifecycle_test's forked children
      * executed through the dead /bin/true's stale TLB entries) */
     uint64 mmid;
+    /* hardware address-space id for this mm incarnation (0 =
+     * degraded: flush on every switch). ASIDs isolate TLB entries
+     * between mms so a switch does not flush the whole TLB; the
+     * allocator degrades to 0 when the hardware pool is exhausted
+     * (b17). */
+    uint64 asid;
     /* bumped on every PTE modification that can invalidate cached
      * translations on OTHER cpus (unmap, permission rewrite); the
      * per-cpu TLB-state check in usertrapret compares it so a
@@ -25,5 +31,6 @@ typedef struct mm_struct {
     volatile uint64 tlb_gen;
 } mm_struct_t;
 extern uint64 mm_next_id;
+uint64 mm_alloc_asid(void);  /* kernel/proc/proc.c */
 
 #endif
