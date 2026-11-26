@@ -1439,3 +1439,75 @@ full interrupt tree live, initcode's child exercises
 open/fail/reap through the generic syscall layer, and interactive
 read/write round trips drive consoleintr/consoleread through the
 extioi path.
+
+# LoongArch port, batch 10-8 (`feat/loongarch`): virtio-pci block device
+
+## What landed
+- arch.h: the disk transport contract -- `arch_virtio_init()` (find
+  and ready the transport; replaced the boolean
+  arch_virtio_disk_expected probe gate), `vt_r8/16/32` +
+  `vt_w8/16/32` (register access by VT_* number, width owned by the
+  transport), `vt_queue_size(want)` (queue-size settlement: mmio
+  legacy takes the ask capped by the device max, pci legacy is
+  fixed/read-only) and `vt_isr_ack()`. arch_kva_to_pa stays.
+- arch/riscv/virtio.c: the mmio transport (moved out of the driver):
+  magic/version-1/device-id probe, 32-bit register map,
+  read-INTERRUPT_STATUS/write-INTERRUPT_ACK isr clear.
+- arch/loongarch/pci.c: the pci transport. QEMU's loongarch virt has
+  no attachable virtio-mmio (b10-7), so storage is PCI -- and with
+  no firmware the kernel must do its own ECAM scan + BAR assignment:
+  scan bus 0 for the transitional device (1af4:1001), size BAR0
+  (write-ones probe), assign the port range at the board's I/O
+  window (CPU VA 0x18004000 == port 0x4000), set COMMAND IO|MASTER.
+  The legacy pci register map (HOST_FEATURES 0x00 ... ISR 0x13
+  read-to-clear) implements vt_*; GUEST_PAGESZ writes are ignored
+  (pci legacy is fixed 4K); QUEUE_NUM is read-only (device-fixed
+  256) so vt_queue_size just returns it.
+- fs/virtio_disk.c: rewritten onto the transport contract. The
+  virtqueue is now sized by what vt_queue_size RETURNS (mmio 32,
+  pci 256): legacy layout (desc, then avail, then used
+  page-aligned) computed from qsize; bookkeeping arrays capped at
+  VQ_MAX 256. The queue stays one physically contiguous region (a
+  static 3-page array: legacy QUEUE_PFN is a single 32-bit frame
+  number, and every descriptor address is physical via
+  arch_kva_to_pa).
+- arch/loongarch/trap.c + loongarch.h: extioi lines 16-19 (the
+  gpex host's INTx A-D after the standard slot swizzle) enabled and
+  dispatched to virtio_disk_intr.
+- Makefile: loongarch QEMU args -- virtio-blk-pci-transitional +
+  -net none (keeps the disk at slot 1 INTA); the drive attach moved
+  to the common QEMUOPTS (riscv unchanged).
+
+## Traps hit
+- QEMU 8.2 has no force-legacy property any more (removed); the
+  transitional device simply exposes both BAR0 (legacy I/O window)
+  and BAR4 (modern), and the guest picks. Our driver speaks legacy
+  (BAR0) -- that's what version 1 on the mmio side meant too.
+- legacy pci QUEUE_NUM is READ-ONLY (the queue size is the
+  device's, default 256) -- the mmio legacy register of the same
+  name is writable. Same name, different semantics: the
+  vt_queue_size contract absorbs the difference, and the driver
+  must lay out the virtqueue for the RETURNED size, not its ask.
+- The 3-page virtqueue: qsize 256 needs desc page 0, avail page 1,
+  used page 2 (used_off = PGROUNDUP(4096 + 4 + 512) = 8192) --
+  2 pages were only enough for qsize <= 128.
+- initcode's open path string was "init" (relative), written in
+  b10-7 when no disk existed to test against: generic_open resolved
+  it against the (empty) cwd and returned ENOENT before any I/O.
+  Symptom spotted via TEMP prints: mount "succeeded" with zero
+  directory reads. Fix: "/init".
+- vfs_mount is a bookkeeping stub (registers the mount point, no
+  I/O): install_rootfs "succeeds" without touching the disk, so the
+  FIRST real disk access in a boot is the first open() -- do not
+  read mount success as "disk works".
+
+## Verification
+riscv 204-check regression green (transport rewrite is behavior-
+preserving there: same register sequence, same 32-entry ask).
+loongarch boots with the disk: ext4 mounts, journal replays (a
+write lands during mount), initcode's child walks open/read
+through the full generic stack (ext4 -> bio/bdev batch -> virtio
+queue -> extioi IRQ completion) and prints "read /init via
+ext4+virtio: ELF magic OK"; the image's riscv init then execs
+garbage and faults, so "panic: init exiting" is the expected
+terminal state.

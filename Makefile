@@ -31,10 +31,13 @@ CFLAGS_ARCH = -march=la464 -mabi=lp64d -mno-lsx -mno-lasx -fno-pic -fno-asynchro
 QEMU = qemu-system-loongarch64
 # QEMU 8.2 'virt' (Loongson-3A5000/LS7A1000): no SBI/UEFI payload for
 # direct kernel boot; -kernel is loaded by the built-in loader and the
-# CPU enters in direct address mode. virtio-mmio attaches to the
-# platform bus at 0x16000000 (per the machine DTB).
+# CPU enters in direct address mode. NO virtio-mmio can be attached
+# (the platform bus is empty by construction; sysbus devices are not
+# user-creatable -- see docs/FIXES.md b10-7), so storage is PCI:
+# the transitional device speaks the LEGACY register map our driver
+# uses; -net none keeps it at slot 1 INTA (IRQ 16 via the swizzle).
 QEMU_MACHINE = -machine virt
-QEMU_EXTRA =
+QEMU_EXTRA = -device virtio-blk-pci-transitional,drive=x0 -net none
 FSIMG = sdcard-loong.img
 else
 $(error unknown ARCH '$(ARCH)': expected riscv or loongarch)
@@ -204,10 +207,8 @@ endif
 
 
 QEMUOPTS = $(QEMU_MACHINE) -kernel $(BUILD_DIR)/kernel/kernel -m 1G -smp $(CPUS) -nographic
-ifeq ($(ARCH),riscv)
 QEMUOPTS += -drive file=$(FSIMG),if=none,format=raw,id=x0
 QEMUOPTS += $(QEMU_EXTRA)
-endif
 QEMUOPTS += -no-reboot
 
 qemu:

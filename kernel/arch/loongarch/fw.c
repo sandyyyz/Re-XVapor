@@ -41,17 +41,3 @@ arch_timer_setnext(void)
     /* the constant timer is periodic (TCFG_PERIOD) and re-arms
      * itself; nothing to do on tick */
 }
-
-int
-arch_virtio_disk_expected(void)
-{
-  /* Always 0 on this board, and for a structural reason: QEMU's
-   * loongarch virt never lets a virtio-mmio transport attach to the
-   * 0x16000000 platform bus (sysbus devices are not user-creatable;
-   * verified against the 8.2 and 9.2 machine code -- docs/FIXES.md
-   * b10-7). Storage on this machine is PCI (gpex host at 0x20000000
-   * ECAM): the virtio-pci transport batch replaces this probe
-   * there. Meanwhile the empty slot REJECTS reads (ADEM), so no
-   * probing. */
-  return 0;
-}

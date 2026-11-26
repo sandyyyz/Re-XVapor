@@ -115,9 +115,10 @@ plicinit(void)
   for(int line = 0; line < 32; line++)
     *(volatile uint8 *)(PCH_PIC_HTMSI_VEC + line) = (uint8)line;
 
-  /* enable: extioi 2 (uart RX); the PCIe INTx lines (16-19) come
-   * with the virtio-pci transport batch */
-  iocsr_write32(EXTIOI_ENABLE(0), 1u << IRQ_UART);
+  /* enable: extioi 2 (uart RX) + 16-19 (the gpex host's four INTx
+   * lines -- the virtio-pci disk rides one after the slot swizzle) */
+  iocsr_write32(EXTIOI_ENABLE(0), (1u << IRQ_UART) |
+                (0xfu << IRQ_PCIE0));
 }
 
 /* per-cpu: nothing more (the extioi COREISR view and ECFG are set
@@ -142,6 +143,10 @@ loongarch_extintr(void)
     switch(line) {
     case IRQ_UART:
       uartintr();
+      break;
+    case IRQ_PCIE0 + 0: case IRQ_PCIE0 + 1:
+    case IRQ_PCIE0 + 2: case IRQ_PCIE0 + 3:
+      virtio_disk_intr();
       break;
     default:
       printf("unexpected ext interrupt: extioi line %d\n", line);

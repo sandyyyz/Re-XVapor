@@ -62,13 +62,15 @@ int arch_hart_start(uint64 hart, uint64 entry);
  * it is a no-op there. */
 void arch_timer_setnext(void);
 
-/* whether to probe the virtio-mmio transport at VIRTIO0 for a
- * disk. QEMU 8.2's loongarch virt REJECTS reads into an empty
- * platform-bus slot (they raise ADEM, BADV=0 -- see
- * docs/FIXES.md b10-6b), so the arch must only say yes once it
- * knows a device is attached; riscv's unassigned reads return 0
- * and the probe fails harmlessly. */
-int arch_virtio_disk_expected(void);
+/* find and initialize the block device's virtio transport. Returns
+ * 1 if a legacy virtio disk transport is ready to drive, 0 if no
+ * disk (the driver then fails fast and the kernel boots without a
+ * root fs). riscv probes the virtio-mmio transport at VIRTIO0
+ * (unassigned reads return 0); loongarch scans PCI for a
+ * transitional virtio-blk and assigns its BARs (there is no
+ * firmware to do it). The register map the driver then uses is the
+ * vt_* contract below. */
+int arch_virtio_init(void);
 
 /* translate a kernel virtual address to the physical/DMA address
  * devices see. riscv kernel VAs are physical (the RAM base equals
@@ -77,6 +79,32 @@ int arch_virtio_disk_expected(void);
  * kernel VAs only "works" on riscv because the two happen to be
  * identical there. */
 uint64 arch_kva_to_pa(void *kva);
+
+/* the virtio transport register surface (register numbers in
+ * virtio.h): the disk driver speaks LEGACY virtqueue semantics
+ * through these. Widths are the transport's own (e.g. QUEUE_NUM is
+ * 16-bit on pci, 32-bit on mmio) -- the impl maps each register to
+ * its address and natural width. */
+uint32 vt_r8(int reg);
+uint32 vt_r16(int reg);
+uint32 vt_r32(int reg);
+void vt_w8(int reg, uint32 v);
+void vt_w16(int reg, uint32 v);
+void vt_w32(int reg, uint32 v);
+
+/* select queue 0 and settle its size: the driver asks for `want`
+ * descriptors; the transport returns the size the device will
+ * actually use (mmio legacy takes the ask capped by the device max;
+ * pci legacy is fixed -- the returned size is the device's own), or
+ * 0 if the device has no queue 0. The caller must lay out the
+ * virtqueue for the RETURNED size (virtio.h legacy layout). */
+uint32 vt_queue_size(uint32 want);
+
+/* acknowledge a transport interrupt: mmio reads INTERRUPT_STATUS
+ * then writes INTERRUPT_ACK; pci legacy has a single read-to-clear
+ * ISR register whose read both returns and acks. Reading it is
+ * what lowers the IRQ line (level-triggered end to end). */
+void vt_isr_ack(void);
 #endif
 
 #endif

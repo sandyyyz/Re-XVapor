@@ -147,7 +147,7 @@ msgoke:
 msgbad: .ascii  "initcode: /init read returned wrong magic\n"
 msgbade:
 initname:
-        .asciz  "init"
+        .asciz  "/init"
 rbuf:   .space  32
 status: .space  8
         .balign 8

@@ -1,16 +1,35 @@
 //
 // virtio device definitions.
-// for both the mmio interface, and virtio descriptors.
-// only tested with qemu.
+// the transport register surface (vt_*, arch.h) plus the shared
+// virtqueue structures. only tested with qemu.
 //
 // the virtio spec:
 // https://docs.oasis-open.org/virtio/virtio/v1.1/virtio-v1.1.pdf
 //
 
-// virtio mmio control registers, mapped starting at 0x10001000.
-// from qemu virtio_mmio.h
+/* ---- the transport register numbers (arch.h vt_* contract) ----
+ * The disk driver speaks LEGACY virtqueue semantics (32-bit PFN
+ * queue, no modern feature negotiation); each arch maps these onto
+ * its transport: riscv drives virtio-mmio (register map below),
+ * loongarch drives virtio-pci BAR0 legacy I/O (mapped in
+ * arch/loongarch/pci.c). */
+enum {
+  VT_STATUS,          /* 8-bit: ACK/DRIVER/DRIVER_OK/FEATURES_OK */
+  VT_HOST_FEATURES,  /* 32-bit RO */
+  VT_GUEST_FEATURES, /* 32-bit WO */
+  VT_GUEST_PAGESZ,   /* mmio-only: PFN units; no-op on pci (4K) */
+  VT_QUEUE_SEL,      /* queue select */
+  VT_QUEUE_NUM_MAX,  /* RO */
+  VT_QUEUE_NUM,      /* WO */
+  VT_QUEUE_PFN,      /* 32-bit: physical page of the queue */
+  VT_QUEUE_NOTIFY,   /* WO: kick the queue */
+};
+
+// virtio mmio control registers (the RISCV transport map; qemu
+// virtio_mmio.h). LEGACY (version 1): the queue registers are the
+// pre-1.0 layout this driver speaks.
 #define VIRTIO_MMIO_MAGIC_VALUE		0x000 // 0x74726976 ("virt")
-#define VIRTIO_MMIO_VERSION		0x004 // 2 for virtio 1.0
+#define VIRTIO_MMIO_VERSION		0x004 // 1 = LEGACY (this driver), 2 = modern
 #define VIRTIO_MMIO_DEVICE_ID		0x008 // 2 = blk, 0 = none present
 #define VIRTIO_MMIO_VENDOR_ID		0x00c // 0x554d4551 ("QEMU")
 #define VIRTIO_MMIO_DEVICE_FEATURES	0x010

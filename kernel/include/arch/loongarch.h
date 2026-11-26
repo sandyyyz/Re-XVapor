@@ -194,8 +194,12 @@ csr_write(uint64 reg, uint64 v)
 #define EXTIOI_COREISR(i)   (EXTIOI_IOCSR_BASE + 0x400 + (i) * 4) /* per-cpu status: write-1-clear */
 
 /* extioi lines we route (== pch_pic lines; plicinit enables them) */
-#define IRQ_UART   2  /* ns16550 (GSI 66) */
-#define IRQ_PCIE0  16 /* gpex INTx A (GSI 80) -- virtio-pci batch */
+#define IRQ_UART    2  /* ns16550 (GSI 66) */
+#define IRQ_PCIE0  16  /* gpex INTx A..D (GSI 80-83): any virtio-pci
+                       * device's INTx lands here after the standard
+                       * slot swizzle -- all four dispatch to the disk
+                       * driver (a spurious call re-checks the used
+                       * ring and is harmless) */
 
 #ifndef __ASSEMBLER__
 /* arch.h API additions that need the CSR numbers above */

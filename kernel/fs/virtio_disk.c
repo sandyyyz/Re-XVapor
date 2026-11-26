@@ -1,13 +1,14 @@
 //
-// driver for qemu's virtio disk device (virtio 1.0, MMIO).
-// synchronous writes, batched requests (see backlog-3).
+// driver for qemu's virtio disk device: synchronous writes,
+// batched requests (see backlog-3).
 //
-
+// LEGACY virtqueue semantics, spoken through the arch transport
+// contract (arch.h): vt_* registers + arch_virtio_init/vt_queue_size.
+// riscv drives virtio-mmio (arch/riscv/virtio.c); loongarch drives
+// virtio-pci BAR0 legacy I/O (arch/loongarch/pci.c).
 //
-// driver for qemu's virtio disk device.
-// uses qemu's mmio interface to virtio.
-//
-// qemu ... -drive file=fs.img,if=none,format=raw,id=x0 -device virtio-blk-device,drive=x0,bus=virtio-mmio-bus.0
+// qemu riscv ...  -drive file=fs.img,if=none,format=raw,id=x0 -device virtio-blk-device,drive=x0,bus=virtio-mmio-bus.0
+// qemu loongarch: -drive file=fs.img,if=none,format=raw,id=x0 -device virtio-blk-pci-transitional,drive=x0
 //
 
 #include "types.h"
@@ -19,16 +20,23 @@
 #include "virtio.h"
 #include "buf.h"
 
-// the address of virtio mmio register r.
-#define R(r) ((volatile uint32 *)(VIRTIO0 + (r)))
+/* the legacy queue register is a single PFN: the whole virtqueue
+ * must be ONE physically contiguous region (the linker keeps this
+ * static array contiguous; the kernel image loads contiguously).
+ * 3 pages cover any queue size up to VQ_MAX: desc (16B/entry) in
+ * page 0, avail right after, used page-aligned (legacy layout --
+ * QEMU virtio_queue_update_rings). */
+#define VQ_MAX 256
 
 static struct disk
 {
-    char pages[2 * PGSIZE];
+    char pages[3 * PGSIZE];
+    uint32 nq;  /* active queue size (transport-chosen: mmio takes
+                 * the driver's ask, pci is fixed) */
 
     // a set (not a ring) of DMA descriptors, with which the
     // driver tells the device where to read and write individual
-    // disk operations. there are NUM descriptors.
+    // disk operations. there are nq descriptors.
     // most commands consist of a "chain" (a linked list) of a couple of
     // these descriptors.
     struct virtq_desc *desc;
@@ -41,12 +49,12 @@ static struct disk
 
     // a ring in which the device writes descriptor numbers that
     // the device has finished processing (just the head of each chain).
-    // there are NUM used ring entries.
+    // there are nq used ring entries.
     struct virtq_used *used;
 
     // our own book-keeping.
-    char free[NUM];  // is a descriptor free?
-    uint16 used_idx; // we've looked this far in used[2..NUM].
+    char free[VQ_MAX];  // is a descriptor free?
+    uint16 used_idx;    // we've looked this far in used[2..nq].
 
     // track info about in-flight operations,
     // for use when completion interrupt arrives.
@@ -55,11 +63,11 @@ static struct disk
     {
         struct buf *b;
         char status;
-    } info[NUM];
+    } info[VQ_MAX];
 
     // disk command headers.
     // one-for-one with descriptors, for convenience.
-    struct virtio_blk_req ops[NUM];
+    struct virtio_blk_req ops[VQ_MAX];
 
     struct spinlock vdisk_lock;
 
@@ -76,29 +84,13 @@ void virtio_disk_init(void)
 
     initlock(&disk.vdisk_lock, "virtio_disk");
 
-    /* arch gate before touching any config: on QEMU loongarch an
-     * empty platform-bus slot REJECTS reads (ADEM), so the arch
-     * decides whether probing is even possible (arch.h). */
-    if(!arch_virtio_disk_expected()) {
-        Warn("virtio disk not expected on this board -- no root fs");
-        disk_present = 0;
-        return;
-    }
-
-    /* probe before touching any config: unassigned MMIO reads 0, so
-     * without this the queue setup below panics ("no queue 0") and
-     * a rw on the ghost device would sleep forever. Tolerate absence
-     * (boot without a root fs) instead.
-     * Version must be 1 (LEGACY virtio-mmio): the register layout
-     * this driver speaks below (QueueNum@0x30, QueuePFN@0x40, ...)
-     * IS the legacy layout, and QEMU riscv/loongarch expose legacy
-     * devices. Version 2 (modern) moved every register -- a v2
-     * device must be rejected, not driven with legacy offsets. */
-    if(*R(VIRTIO_MMIO_MAGIC_VALUE) != 0x74726976 ||
-       *R(VIRTIO_MMIO_VERSION) != 1 ||
-       *R(VIRTIO_MMIO_DEVICE_ID) != 2 ||
-       *R(VIRTIO_MMIO_VENDOR_ID) != 0x554d4551){
-        Warn("virtio disk not present at %p -- no root fs", VIRTIO0);
+    /* the arch finds and readies its transport (mmio magic probe
+     * on riscv; pci scan + BAR assignment on loongarch): no
+     * transport, no disk -- fail the boot's root-fs mount, not the
+     * kernel (every rw then fails fast instead of sleeping for an
+     * interrupt that never comes) */
+    if(!arch_virtio_init()) {
+        Warn("virtio disk not present -- no root fs");
         disk_present = 0;
         return;
     }
@@ -106,14 +98,15 @@ void virtio_disk_init(void)
 
     // set ACKNOWLEDGE status bit
     status |= VIRTIO_CONFIG_S_ACKNOWLEDGE;
-    *R(VIRTIO_MMIO_STATUS) = status;
+    vt_w8(VT_STATUS, status);
 
     // set DRIVER status bit
     status |= VIRTIO_CONFIG_S_DRIVER;
-    *R(VIRTIO_MMIO_STATUS) = status;
+    vt_w8(VT_STATUS, status);
 
-    // negotiate features
-    uint64 features = *R(VIRTIO_MMIO_DEVICE_FEATURES);
+    // negotiate features (legacy: no FEATURES_OK handshake needed;
+    // harmless where the register exists)
+    uint64 features = vt_r32(VT_HOST_FEATURES);
     features &= ~(1 << VIRTIO_BLK_F_RO);
     features &= ~(1 << VIRTIO_BLK_F_SCSI);
     features &= ~(1 << VIRTIO_BLK_F_CONFIG_WCE);
@@ -121,36 +114,35 @@ void virtio_disk_init(void)
     features &= ~(1 << VIRTIO_F_ANY_LAYOUT);
     features &= ~(1 << VIRTIO_RING_F_EVENT_IDX);
     features &= ~(1 << VIRTIO_RING_F_INDIRECT_DESC);
-    *R(VIRTIO_MMIO_DRIVER_FEATURES) = features;
+    vt_w32(VT_GUEST_FEATURES, features);
 
     // tell device that feature negotiation is complete.
     status |= VIRTIO_CONFIG_S_FEATURES_OK;
-    *R(VIRTIO_MMIO_STATUS) = status;
-
-    // re-read status to ensure FEATURES_OK is set.
-    // status = *R(VIRTIO_MMIO_STATUS);
-    // if(!(status & VIRTIO_CONFIG_S_FEATURES_OK))
-    //   panic("virtio disk FEATURES_OK unset");
+    vt_w8(VT_STATUS, status);
 
     // tell device we're completely ready.
     status |= VIRTIO_CONFIG_S_DRIVER_OK;
-    *R(VIRTIO_MMIO_STATUS) = status;
+    vt_w8(VT_STATUS, status);
 
-    *R(VIRTIO_MMIO_GUEST_PAGE_SIZE) = PGSIZE;
+    // mmio-only: the PFN unit size (the pci legacy transport is
+    // fixed 4K and ignores this)
+    vt_w32(VT_GUEST_PAGESZ, PGSIZE);
 
     // initialize queue 0.
-    *R(VIRTIO_MMIO_QUEUE_SEL) = 0;
+    vt_w16(VT_QUEUE_SEL, 0);
 
-    // ensure queue 0 is not in use.
-    // if(*R(VIRTIO_MMIO_QUEUE_READY))
-    //   panic("virtio disk should not be ready");
-
-    // check maximum queue size.
-    uint32 max = *R(VIRTIO_MMIO_QUEUE_NUM_MAX);
-    if (max == 0)
+    // queue size: mmio takes the driver's ask (capped by the
+    // device max), pci legacy is fixed -- the transport returns the
+    // size the device will actually use
+    uint32 qsize = vt_queue_size(NUM);
+    if (qsize == 0)
         panic("virtio disk has no queue 0");
-    if (max < NUM)
-        panic("virtio disk max queue too short");
+    if (qsize > VQ_MAX) {
+        Warn("virtio disk queue size %d too large -- no root fs", qsize);
+        disk_present = 0;
+        return;
+    }
+    disk.nq = qsize;
 
     // allocate and zero queue memory.
     // disk.desc = kalloc();
@@ -162,44 +154,35 @@ void virtio_disk_init(void)
     // memset(disk.avail, 0, PGSIZE);
     // memset(disk.used, 0, PGSIZE);
 
-    // set queue size.
-    *R(VIRTIO_MMIO_QUEUE_NUM) = NUM;
+    // allocate and zero queue memory.
     memset(disk.pages, 0, sizeof(disk.pages));
-    /* legacy QUEUE_PFN is the PHYSICAL frame number of the queue:
-     * on loongarch the kernel VA carries the DMW tag and must be
-     * translated (arch.h contract; riscv happens to be identity) */
-    *R(VIRTIO_MMIO_QUEUE_PFN) = arch_kva_to_pa(disk.pages) >> PGSHIFT;
 
-    // write physical addresses.
-    // *R(VIRTIO_MMIO_QUEUE_DESC_LOW) = (uint64)disk.desc;
-    // *R(VIRTIO_MMIO_QUEUE_DESC_HIGH) = (uint64)disk.desc >> 32;
-    // *R(VIRTIO_MMIO_DRIVER_DESC_LOW) = (uint64)disk.avail;
-    // *R(VIRTIO_MMIO_DRIVER_DESC_HIGH) = (uint64)disk.avail >> 32;
-    // *R(VIRTIO_MMIO_DEVICE_DESC_LOW) = (uint64)disk.used;
-    // *R(VIRTIO_MMIO_DEVICE_DESC_HIGH) = (uint64)disk.used >> 32;
-
-    // queue is ready.
-    // *R(VIRTIO_MMIO_QUEUE_READY) = 0x1;
+    /* the legacy layout (QEMU virtio_queue_update_rings): the desc
+     * table, then the avail ring, then the used ring page-aligned
+     * after it -- all relative to the single PFN below. The PFN and
+     * every descriptor address are PHYSICAL (arch_kva_to_pa; riscv
+     * kernel VAs happen to be physical, loongarch strips the DMW
+     * tag). */
+    uint64 avail_off = qsize * sizeof(struct virtq_desc);
+    uint64 used_off = PGROUNDUP(avail_off + 4 + 2 * qsize);
     disk.desc = (struct virtq_desc *)disk.pages;
-    disk.avail = (struct virtq_avail *)(disk.pages + NUM * sizeof(struct virtq_desc));
-    disk.used = (struct virtq_used *)(disk.pages + PGSIZE);
+    disk.avail = (struct virtq_avail *)(disk.pages + avail_off);
+    disk.used = (struct virtq_used *)(disk.pages + used_off);
+    vt_w32(VT_QUEUE_PFN, arch_kva_to_pa(disk.pages) >> PGSHIFT);
 
-    // all NUM descriptors start out unused.
-    for (int i = 0; i < NUM; i++)
+    // all descriptors start out unused.
+    for (uint32 i = 0; i < disk.nq; i++)
         disk.free[i] = 1;
 
-    // tell device we're completely ready.
-    // status |= VIRTIO_CONFIG_S_DRIVER_OK;
-    // *R(VIRTIO_MMIO_STATUS) = status;
-
-    // plic.c and trap.c arrange for interrupts from VIRTIO0_IRQ.
+    // the arch trap layer routes the transport's IRQ to
+    // virtio_disk_intr (plic/extioi wiring).
 }
 
 // find a free descriptor, mark it non-free, return its index.
 static int
 alloc_desc()
 {
-    for (int i = 0; i < NUM; i++)
+    for (uint32 i = 0; i < disk.nq; i++)
     {
         if (disk.free[i])
         {
@@ -214,7 +197,7 @@ alloc_desc()
 static void
 free_desc(int i)
 {
-    if (i >= NUM)
+    if (i >= (int)disk.nq)
         panic("free_desc 1");
     if (disk.free[i])
         panic("free_desc 2");
@@ -265,7 +248,7 @@ virtio_disk_rw_multiple(struct buf *restrict bufs[], int nbuf, int write)
 {
     // uint64 sector = b->blockno * (BSIZE / 512);
     int ndesc = nbuf + 2;
-    if (ndesc > NUM)
+    if (ndesc > (int)disk.nq)
         return -1;
     if (!disk_present)
         return -1; /* no device: fail fast, callers turn this into EIO */
@@ -284,8 +267,8 @@ virtio_disk_rw_multiple(struct buf *restrict bufs[], int nbuf, int write)
     // three descriptors: one for type/reserved/sector, one for the
     // data, one for a 1-byte status result.
 
-    // allocate the three descriptors.
-    int idx[NUM];
+    // allocate the descriptors.
+    int idx[VQ_MAX];
     while (1)
     {
         if (alloc_descs(idx, ndesc) == 0)
@@ -343,7 +326,7 @@ virtio_disk_rw_multiple(struct buf *restrict bufs[], int nbuf, int write)
                        * interrupt may arrive before we sleep */
 
     // tell the device the first index in our chain of descriptors.
-    disk.avail->ring[disk.avail->idx % NUM] = idx[0];
+    disk.avail->ring[disk.avail->idx % disk.nq] = idx[0];
 
     __sync_synchronize();
 
@@ -352,7 +335,7 @@ virtio_disk_rw_multiple(struct buf *restrict bufs[], int nbuf, int write)
 
     __sync_synchronize();
 
-    *R(VIRTIO_MMIO_QUEUE_NOTIFY) = 0; // value is queue number
+    vt_w16(VT_QUEUE_NOTIFY, 0); // value is queue number
 
     // Wait for virtio_disk_intr() to say request has finished.
     // Writes must be synchronous as well: bio's bwrite ignores errors,
@@ -394,7 +377,7 @@ void virtio_disk_intr()
     // the "used" ring, in which case we may process the new
     // completion entries in this interrupt, and have nothing to do
     // in the next interrupt, which is harmless.
-    *R(VIRTIO_MMIO_INTERRUPT_ACK) = *R(VIRTIO_MMIO_INTERRUPT_STATUS) & 0x3;
+    vt_isr_ack();
 
     __sync_synchronize();
 
@@ -404,7 +387,7 @@ void virtio_disk_intr()
     while (disk.used_idx != disk.used->idx)
     {
         __sync_synchronize();
-        int id = disk.used->ring[disk.used_idx % NUM].id;
+        int id = disk.used->ring[disk.used_idx % disk.nq].id;
         disk.used_idx += 1;
         /* A non-zero status means the device failed the request.
          * Wake the waiter; virtio_disk_rw_multiple reports the
