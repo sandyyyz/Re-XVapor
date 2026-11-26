@@ -54,20 +54,28 @@ arch_thread_kstack(int idx)
  * stacks were never freed (the pre-pool design), so the pool
  * bounds the permanent reservation at NTHREADS*64 pages.
  *
- * Recycling a dying thread's stack is single-CPU safe: the push
- * happens in free_thread, but the stack is only WRITTEN again when
- * the owning new thread first runs (swtch restores ra/sp; the
- * eentry path builds the trapframe at the top) -- by then the
- * dying thread has swtch'd away through thread_sched. Revisit
- * with SMP (deferred reclamation). */
+ * Recycling a dying thread's stack is safe once the pool INDEX is
+ * protected (b16: the push happens on one cpu in free_thread while
+ * another cpu allocates): the push itself stays lock-free, but the
+ * stack is only WRITTEN again when the owning new thread first runs
+ * (swtch restores ra/sp; the eentry path builds the trapframe at
+ * the top) -- by then the dying thread has swtch'd away through
+ * thread_sched on its own cpu. */
 static uint64 kstack_pool[NTHREADS];
 static int kstack_pool_free;   /* # of free stacks in the pool */
 static int kstack_pool_init_done;
+/* zero-initialized .bss lock == unlocked; initlock() only fills the
+ * debug name, and this pool comes up before any generic init hook
+ * runs -- the pool init inside kstack_pool_alloc() is under the
+ * lock already (primary cpu, before smp_go releases the others) */
+static struct spinlock kstack_pool_lock;
 static uint64 kstack_alloc_contig(void);
 
 static uint64
 kstack_pool_alloc(void)
 {
+  uint64 ks;
+  acquire(&kstack_pool_lock);
   if(!kstack_pool_init_done) {
     for(int i = 0; i < NTHREADS; i++) {
       uint64 ks = kstack_alloc_contig();
@@ -77,17 +85,23 @@ kstack_pool_alloc(void)
     }
     kstack_pool_init_done = 1;
   }
-  if(kstack_pool_free == 0)
+  if(kstack_pool_free == 0) {
+    release(&kstack_pool_lock);
     return 0; /* all NTHREADS stacks in use */
-  return kstack_pool[--kstack_pool_free];
+  }
+  ks = kstack_pool[--kstack_pool_free];
+  release(&kstack_pool_lock);
+  return ks;
 }
 
 static void
 kstack_pool_free_stack(uint64 ks)
 {
+  acquire(&kstack_pool_lock);
   if(kstack_pool_free >= NTHREADS)
     panic("kstack_pool_free: overflow");
   kstack_pool[kstack_pool_free++] = ks;
+  release(&kstack_pool_lock);
 }
 
 /* allocate KSTACK_PAGES physically contiguous pages (see the file

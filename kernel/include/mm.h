@@ -8,6 +8,22 @@ typedef struct mm_struct {
     uint64 max_vma; // max vma virtual address can used, make sure down side of this address is free
     list_head_t vma_list;
     spinlock_t lock;
-    pagetable_t pagetable; // user pagetable        
+    pagetable_t pagetable; // user pagetable
+    /* monotonically unique per mm incarnation (allocproc / exec):
+     * page-table PAGES are recycled through the allocator, so the
+     * pagetable POINTER alone cannot tell a recycled table from the
+     * table another cpu last flushed for -- with gen counters
+     * copied at fork the pair can match across DIFFERENT mms and
+     * skip a needed flush (b16, lifecycle_test's forked children
+     * executed through the dead /bin/true's stale TLB entries) */
+    uint64 mmid;
+    /* bumped on every PTE modification that can invalidate cached
+     * translations on OTHER cpus (unmap, permission rewrite); the
+     * per-cpu TLB-state check in usertrapret compares it so a
+     * process migrating between cpus never resumes on stale
+     * entries (see docs/FIXES.md b16) */
+    volatile uint64 tlb_gen;
 } mm_struct_t;
+extern uint64 mm_next_id;
+
 #endif

@@ -122,6 +122,8 @@ struct cpu cpus[NCPU];
 
 // process table
 struct proc proc[NPROC];
+/* monotonically unique mm incarnations (see mm.h) */
+uint64 mm_next_id = 1;
 
 /* ITIMER_REAL expiry, called from clockintr once per tick (after the
  * tick counter advanced). Sends SIGALRM to each expired process's
@@ -365,6 +367,7 @@ allocproc(void)
   // mm_struct
   initlock(&p->mm.lock, "mm_lock");
   p->mm.pagetable = proc_pagetable(p);
+  p->mm.mmid = __sync_fetch_and_add(&mm_next_id, 1);
   INIT_LIST_HEAD(&p->mm.vma_list);
   p->mm.max_vma = MMAP_MAX_ADDR_START;
 

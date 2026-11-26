@@ -28,7 +28,12 @@ eentry_vec:
     csrrd   $t1, 0x1                # PRMD
     andi    $t1, $t1, 0x3           # PPLV
     beqz    $t1, 2f
-    la.local $t1, trap_ksp
+    # per-CPU (b16): the global trap_ksp had each cpu's
+    # usertrapret overwriting the other's stack pointer
+    csrrd   $t1, 0x20         # CSR CPUID ($t1's PPLV check is done)
+    slli.d  $t1, $t1, 3
+    la.local $sp, trap_ksp    # $t0 still holds the entry sp
+    add.d   $t1, $t1, $sp
     ld.d    $sp, $t1, 0
 2:  addi.d  $sp, $sp, -288
     st.d    $t0, $sp, 24            # gpr[2] = true entry-time sp
@@ -175,8 +180,17 @@ tlbrefill_vec:
     # glibc's __libc_start_main kept its .data.rel.ro pointer in
     # $t1 across the store's own refill and stored to the leftover
     # walkaddr() value (badv -0x40).
+    csrwr   $t1, 0x30            # SAVE0 = interrupted $t1 FIRST: the
+                                   # per-cpu base math below clobbers $t1
     csrwr   $t0, 0x8b            # TLBRSAVE = interrupted $t0
-    la.local $t0, refill_stack
+    csrrd   $t0, 0x20            # CSR CPUID
+    slli.d  $t0, $t0, 9          # *512: per-cpu save slot (b16: the
+                                   # single global save area had the
+                                   # cpus refilling straight through
+                                   # each other)
+    la.local $t1, refill_stack
+    add.d   $t0, $t0, $t1        # $t0 = this cpu's save area
+    csrrd   $t1, 0x30            # entry $t1 back for the store below
     st.d    $sp, $t0, 24           # save entry sp (user or kernel)
     st.d    $ra, $t0, 0
     st.d    $a0, $t0, 8
@@ -195,10 +209,13 @@ tlbrefill_vec:
     st.d    $t6, $t0, 120
     st.d    $t7, $t0, 128
     st.d    $t8, $t0, 136
-    addi.d  $sp, $t0, 288          # C stack grows down from the top
+    addi.d  $sp, $t0, 512          # C stack grows down from the top
     csrrd   $a0, 0x89              # TLBRBADV
     bl      tlb_fill               # vm.c: fill TLBRELO0/1 + tlbfill
-    la.local $t0, refill_stack
+    csrrd   $t0, 0x20              # CPUID again for the save area
+    slli.d  $t0, $t0, 9
+    la.local $t1, refill_stack
+    add.d   $t0, $t0, $t1
     ld.d    $ra, $t0, 0
     ld.d    $a0, $t0, 8
     ld.d    $a1, $t0, 16

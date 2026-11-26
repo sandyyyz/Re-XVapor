@@ -27,18 +27,33 @@
 #include "signal.h"
 
 extern char eentry_vec[], tlbrefill_vec[];
+extern volatile int boot_hart;   /* init/main.c: riscv trap.c does the same */
 extern void userret(struct trapframe *);
 
 /* vectors.S: PLV3 traps switch to this stack before building the
- * frame; usertrapret keeps it aimed at the current thread's kstack */
-void *trap_ksp;
+ * frame; usertrapret keeps it aimed at the current thread's kstack.
+ * PER-CPU (b16): a single global had one cpu's usertrapret
+ * retargeting the other cpu's trap stack. */
+void *trap_ksp[NCPU];
 
 /* full TLB flush on address-space switch instead of per-address-
  * space ASIDs (b10-6): the CPU stays on ASID 0 and usertrapret
  * invalidates everything whenever the address space changed since
  * the last ertn. Crude but always correct single-hart; per-ASID
- * entries return with the SMP batch. */
-static pagetable_t last_pagetable;
+ * entries return with the SMP batch.
+ *
+ * b16 (SMP): the record is PER-CPU now (a global had cpu A's
+ * switches suppressing cpu B's necessary flushes), and it also
+ * compares the mm's tlb_gen -- the generation counter every
+ * unmap/permission rewrite bumps. invtlb only invalidates the
+ * LOCAL cpu's copies, so a process whose mappings changed while it
+ * ran elsewhere would resume on this cpu with stale entries unless
+ * the generation check catches it. The mm is identified by its
+ * monotonic mmid (NOT the pagetable pointer: pages are recycled). Map-inserts (demand fill) do
+ * not bump the generation: a VA absent from a table was never
+ * cached, so no other cpu can hold a stale entry for it. */
+static uint64 last_mmid[NCPU];
+static uint64 last_tlb_gen[NCPU];
 
 /* non-static: vm.c's mappages drops the TLB after new user
  * mappings (stale V=0 refill entries -- see there) */
@@ -194,16 +209,21 @@ usertrapret(void)
 
   /* future PLV3 traps build their frame at the top of this
    * thread's kernel stack */
-  trap_ksp = (void *)(t->kstack + KSTACK_PAGES * PGSIZE);
+  trap_ksp[cpuid()] = (void *)(t->kstack + KSTACK_PAGES * PGSIZE);
 
   /* back to PLV3 with interrupts enabled */
   t->trapframe->prmd = 0x7;      /* PPLV=3 | PIE=1 */
 
   /* stale TLB entries of the previous address space must never
-   * answer this space's user VAs: flush on the switch */
-  if(last_pagetable != p->mm.pagetable) {
+   * answer this space's user VAs: flush on the switch, and again
+   * whenever the mm's PTE generation changed elsewhere (see the
+   * comment at last_pagetable) */
+  int cid = cpuid();
+  if(last_mmid[cid] != p->mm.mmid
+     || last_tlb_gen[cid] != p->mm.tlb_gen) {
     invtlb_all();
-    last_pagetable = p->mm.pagetable;
+    last_mmid[cid] = p->mm.mmid;
+    last_tlb_gen[cid] = p->mm.tlb_gen;
   }
 
   userret(t->trapframe);         /* ertn, never returns */
@@ -263,7 +283,13 @@ loongarch_trap(struct trapframe *tf)
   if(ecode == EC_INT) {
     if(estat & ESTAT_IS_TIMER) {
       csr_write(LOONGARCH_CSR_TICLR, 1);
-      clockintr();              /* generic ticks/timeout/itimer path */
+      /* only the boot cpu advances the global tick and runs the
+       * timeout wakeups (every cpu still re-arms its own timer
+       * below and preempts user code): two cpus bumping `ticks`
+       * made every timeout fire at 2x rate (b16 -- futex_test's
+       * 50ms timeout elapsed in 35ms) */
+      if(cpuid() == boot_hart)
+        clockintr();            /* generic ticks/timeout/itimer path */
 
       if(from_user) {
         /* preempt user code (the generic layer's spinlocks keep
@@ -363,6 +389,10 @@ loongarch_trap(struct trapframe *tf)
       print_hex(v[i]);
       uartputc_sync('\n');
     }
+    printf("ra %p tp %p sp %p fp %p gpr24 %p gpr25 %p\n",
+           tf->gpr[1], tf->gpr[2], tf->gpr[3], tf->gpr[22],
+           tf->gpr[24], tf->gpr[25]);
+    printf("pid %d tid %d cpuid %d\n", p->pid, t->tid, cpuid());
   }
   for(;;)
     __asm__ volatile("idle 0");

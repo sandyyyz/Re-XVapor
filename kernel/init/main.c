@@ -13,6 +13,13 @@
 
 extern struct utsname g_uts;
 volatile static int started = 0;
+/* loongarch: QEMU's direct-kernel boot releases EVERY cpu from the
+ * ELF entry at once (no SBI-HSM style hart start); the secondary
+ * cores park in entry.S on this flag until the primary finished
+ * bring-up. It lives in .data, NOT .bss: secondaries poll it while
+ * the primary is still clearing .bss (and .data is loaded from the
+ * ELF image, so it is 0 from the start, deterministically). */
+__attribute__((section(".data"))) volatile int smp_go = 0;
 volatile int boot_hart = -1;
 extern char __bss_start, __bss_end; // 引用链接器脚本中定义的符号
 extern void _entry();
@@ -88,6 +95,8 @@ main()
 #ifdef __START_HARTS
     start_harts();
 #endif
+    __sync_synchronize();
+    smp_go = 1;   /* release the parked secondary cores */
     // panic("test");
   } else {
     while(started == 0)

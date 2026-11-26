@@ -297,11 +297,24 @@ uint64 sys_munmap(void) {
 /* Unmap the pages covering [from, to) of vma; write back dirty
  * MAP_SHARED file pages at their file offsets. Pages may be absent
  * (lazy VMA, never faulted in) - skip those. */
-static void vma_unmap_pages(pagetable_t pagetable, struct vma_struct *vma,
+/* any PTE modification other cpus may hold cached translations for
+ * (unmap): bump the mm's TLB generation so the per-cpu check in
+ * usertrapret flushes instead of trusting a matching pagetable
+ * pointer -- invtlb only invalidates the LOCAL cpu's copies (see
+ * arch/loongarch/trap.c, b16). Map-inserts (demand fill) do NOT
+ * bump: a VA absent from the table was never cached. */
+static inline void mm_tlb_dirty(mm_struct_t *mm)
+{
+    __sync_fetch_and_add(&mm->tlb_gen, 1);
+}
+
+static void vma_unmap_pages(struct proc *p, pagetable_t pagetable,
+                            struct vma_struct *vma,
                             uint64 from, uint64 to)
 {
     struct file *fp = vma->file;
     uint64 va;
+    mm_tlb_dirty(&p->mm);
 
     for(va = PGROUNDDOWN(from); va < to && va < vma->vm_end; va += PGSIZE) {
         pte_t *pte;
@@ -393,7 +406,7 @@ static uint64 do_mmap_fixed(uint64 addr, uint64 length, uint64 prot,
 
     /* page cleanup outside the lock: file I/O sleeps */
     for(int i = 0; i < ndead; i++) {
-        vma_unmap_pages(p->mm.pagetable, dead[i], dead[i]->vm_start, dead[i]->vm_end);
+        vma_unmap_pages(p, p->mm.pagetable, dead[i], dead[i]->vm_start, dead[i]->vm_end);
         if(deadfile[i])
             fileclose(deadfile[i], 0);
         if(dead[i]->type == VMA_SHMEM) {
@@ -503,6 +516,7 @@ int mmap_writeback_unmapf(struct proc *p, pagetable_t pgtable, struct vma_struct
     pte_t *pte;
     uint64 va;
     struct file *fp = vma->file;
+    mm_tlb_dirty(&p->mm);
     for(va = PGROUNDDOWN(vma->vm_start); va < vma->vm_start + len  && va < vma->vm_end; va += PGSIZE) {
         /* walk() returns NULL when the intermediate page-table page was
          * never created (range never faulted in); that used to be a
@@ -737,6 +751,9 @@ notbymmap:
      * protection check it exists for (loongarch: no satp reload
      * flushes on the user return) */
     arch_tlb_flush_all();
+    /* local flush is not enough on SMP: other cpus may hold stale
+     * entries for the rewritten leaves (see mm_tlb_dirty) */
+    mm_tlb_dirty(&p->mm);
     return 0;
 }
 /**

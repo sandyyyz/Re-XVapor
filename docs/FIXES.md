@@ -1831,3 +1831,61 @@ riscv 204/204 ALL GREEN. loongarch 204/204 ALL GREEN (same suite,
 same markers, incl. dynamic glibc PIE + pthread + fp concurrency +
 network over loopback). A standalone dynamically-linked hello
 (binary + /lib64 loader + libc/libm in-image) runs and exits 0.
+
+# b16: loongarch SMP (CPUS=2, all-green both 1 and 2 cpus)
+
+## How secondary cpus start here
+QEMU's loongarch direct-kernel boot (hw/loongarch/virt.c,
+loongarch_direct_kernel_boot) releases EVERY cpu from the ELF entry
+at once -- there is no SBI-HSM style hart start. So entry.S routes
+by CSR CPUID: cpu0 runs main()'s primary path, the others park on
+smp_go and then take the secondary path (boot_hart != -1). smp_go
+lives in .data (NOT .bss): secondaries poll it while the primary is
+still clearing .bss, and .data is loaded from the ELF image so it
+is deterministically 0. Per-cpu boot stacks are indexed by CPUID in
+entry.S (NCPU x 16KB at stack0).
+
+## SMP bugs found (each one reproducible with CPUS=2)
+- trap_ksp was a single global: each cpu's usertrapret retargeted
+  the OTHER cpu's trap stack -- a PLV3 trap on cpu A built its frame
+  on cpu B's current thread's stack (panic "release" one run,
+  era=kernel-data the next: pure stack shredding). Now per-CPU
+  (trap_ksp[NCPU], vectors.S indexes by CSR CPUID).
+- refill_stack, same disease: the TLB refill vector's 288-byte save
+  area + C-walker stack was one global -- both cpus' refills
+  overwrote each other's saved psABI registers, and the ertn
+  restored the OTHER cpu's $ra/$t1 (random user-context jumps to
+  fixed garbage addresses, era==badv ecode 13). Now
+  refill_stack[NCPU][512] (power-of-two slot so the vector's early
+  window indexes shift-only); the entry-$t1 is parked in SAVE0
+  while the per-cpu base is computed (TLBRSAVE is already used for
+  $t0; SAVE0 is free because eentry transferred it into the frame
+  before any nested refill can occur).
+- Recycled page tables fooled the flush check: fork's child got a
+  fresh mm whose pagetable POINTER and tlb_gen (copied from the
+  parent) both matched what the other cpu had recorded from a DEAD
+  process whose page-table pages the allocator recycled -- the
+  per-cpu check skipped the flush and the child executed through
+  the dead mapping's stale TLB entries (lifecycle_test: every
+  fork+exit child died SIGSEGV at two fixed addresses). mms now
+  carry a monotonically unique mmid (assigned at allocproc and
+  exec); usertrapret compares mmid + tlb_gen per-cpu.
+- Both cpus ran clockintr (riscv already gates it): the global
+  `ticks` advanced at 2x rate and every timeout fired early
+  (futex_test's 50ms timeout elapsed in 35ms). Now only the boot
+  cpu advances the tick; every cpu still preempts user code.
+- kstack pool (arch_thread_tf_alloc/free) is SMP-shared now: the
+  free-list index is spinlock-protected (alloc on one cpu, free on
+  the other).
+
+## Known-broken outside this batch
+riscv SMP=2 never worked (predates b16): the boot_hart==-1 primary
+check races when OpenSBI releases the harts (the run showed
+"hart 1 started / hart 0 starting" -- hart 1 won the primary path
+and hart 0 became a secondary that then SBI-HSM-starts nothing).
+Plus virtio probe failed under it. Fix planned with the b17
+per-ASID batch.
+
+## Verification
+loongarch: SMP=1 204/204, SMP=2 204/204 ALL GREEN. riscv SMP=1
+204/204 (the generic mmid/tlb_gen/smp_go changes are inert there).

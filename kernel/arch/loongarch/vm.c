@@ -37,7 +37,13 @@ void invtlb_va(uint64 va);     /* trap.c */
 
 /* vectors.S's dedicated refill stack (tlbrefill_vec saves the
  * interrupted state here before calling tlb_fill) */
-char refill_stack[288] __attribute__((aligned(16)));
+/* PER-CPU (b16): the refill vector saves the interrupted
+ * psABI-clobbered registers here and runs the C walker on it -- a
+ * single 288-byte area had both cpus' refills overwriting each
+ * other's saved registers (random ra/fp garbage, crashes all over
+ * the map). 512 bytes per cpu keeps the *512 indexing in the
+ * vector's early window shift-only. */
+char refill_stack[NCPU][512] __attribute__((aligned(16)));
 
 /* the software refill walker: fill the 4K odd/even pair around
  * badv from the current process's page table. An unmapped half is

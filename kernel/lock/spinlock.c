@@ -53,8 +53,10 @@ acquire(struct spinlock *lk)
 void
 release(struct spinlock *lk)
 {
-  if(!holding(lk))
+  if(!holding(lk)) {
+    printf("release: %s (locked=%d)\n", lk->name, lk->locked);
     panic("release");
+  }
 
   lk->cpu = 0;
 
