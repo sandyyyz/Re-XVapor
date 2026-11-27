@@ -233,13 +233,21 @@ Re-XVapor 采用经典的宏内核结构，所有核心服务（进程调度、�
   ➤ 顺带定位并修复真 bug：mprotect(PROT_NONE) 的 PERM_DROP 双释放 shmem 页（freelist 双挂 → 活页被当空闲页弹出）
 - [x] ASID 池回收（b25，路线图 B3）
   ➤ 耗尽时 stop-the-world（IPI park 全部 cpu + 全 TLB flush）→ 无锁重编号活 mm + bump tlb_gen → 恢复；不再永久降级 asid 0
+- [x] exec 早期失败路径审计（b26，路线图 C4）
+  ➤ ftable 槽泄漏与动态 exec 的 NFILE 泄漏修复；可失败步骤全部前置于 free_allother_threads_group + trapframe 迁移（huge-argv 崩溃窗口消除）；-errno 返回
+- [x] riscv shootdown IPI 真实交付（b27）
+  ➤ OpenSBI 1.3 sPI 返回 SUCCESS 但不投递 → legacy 0.1 send_ipi 优先；教训：timer tick 是 lazy backstop 会掩盖死 IPI，回归现查 "ack timeout" WARN 计数
+- [x] 真 vfork（b29，路线图 A2）
+  ➤ `CLONE_VM|CLONE_VFORK` 走 b18 共享（零拷贝）+ 允许 stack==0（子进程跑父栈即契约）+ 父进程按 waitpid 纪律挂起至子 exec/exit
+- [x] kstack 池定容分析 + NTHREADS 64→128（b30，路线图 C3）
+  ➤ 池 == tcb 上限（按构造不可能是瓶颈、无泄漏路径）；真正的旋钮是 NTHREADS 本身
 - [x] 回归矩阵 4/4 全绿：**riscv/loongarch × SMP=1/2 各 282/282**（26 项测试）
 
 ---
 
 ### 长期目标
 
-- ☑ ~~真 `vfork`（`CLONE_VM|CLONE_VFORK` 共享 mm + 父进程挂起至 child exec/exit，b29）~~；`epoll` 仍缺 —— 见 [ROADMAP](docs/ROADMAP.md)（剩 C3）
+- ☑ ~~真 `vfork`（`CLONE_VM|CLONE_VFORK` 共享 mm + 父进程挂起至 child exec/exit，b29）~~；`epoll` 仍缺 —— [ROADMAP](docs/ROADMAP.md) 全部条目已清空（A/B/C 三组基础设施完成）
 - ☑ ~~SMP 深水区：TLB shootdown IPI、中断路由均衡、ASID 池回收~~（b24/b25 完成）
 - ☐ 实现完整的 TCP/IP 网络协议栈（或集成 lwIP）
 - ☐ 移植到真实硬件（如 FPGA + RISC-V SoC）
