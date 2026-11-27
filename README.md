@@ -7,9 +7,12 @@
 
 截至目前：
 
-- 实现并扩展了 **81 个系统调用**
-- 支持运行 **glibc** 和 **musl-busybox** 的常用命令
-- 支持动态链接、共享库、现代 ELF 加载机制
+- 实现并扩展了 **102 个系统调用**
+- **RISC-V 与 LoongArch 双架构**：完整的 Linux 式 arch 抽象层，通用内核代码零架构分支
+- **对称多处理（SMP）**：双架构均支持 `-smp 2` 多核启动、per-CPU 栈与 TLB 状态、硬件 ASID 隔离
+- 支持 `CLONE_VM` 跨进程地址空间共享（引用计数 mm）、`mount(2)` 多盘挂载、内核线程与 futex
+- 支持运行 **glibc** 和 **musl-busybox** 的常用命令，支持动态链接、共享库、现代 ELF 加载机制
+- **22 项 / 214 检查点的自动化回归套件**在 双架构 × SMP=1/2 的全部四个组合下 **ALL GREEN**（`scripts/run-regression.sh`）
 - 通过了 [libctest](https://github.com/sandyyyz/libctest) 框架的稳定性和功能性测试
 
 ---
@@ -28,17 +31,17 @@
 
 Re-XVapor 在 xv6 基础上完成了大量系统级功能扩展与重构，主要特性包括：
 
-- [x] 多核调度与 HART 管理
+- [x] 多核调度与 HART/CPU 管理（双架构，含 per-ASID TLB 语义）
 - [x] 进程家族树管理（支持 `getppid`、`waitpid`、`killpg` 等）
-- [x] 支持内核级线程与 `clone` 系统调用
+- [x] 支持内核级线程与 `clone` 系统调用（含跨进程 `CLONE_VM` 真共享地址空间）
 - [x] 支持 Futex，采用哈希表加速队列唤醒机制
 - [x] 条件变量、信号量同步原语支持
 - [x] 完善的信号机制：支持 signal mask、sigaction、信号队列等
-- [x] 虚拟文件系统（VFS）架构 + ext4 文件系统挂载与访问
+- [x] 虚拟文件系统（VFS）架构 + ext4 文件系统挂载与访问（`mount(2)`/`umount2(2)` 多盘）
 - [x] 支持用户态 ELF 动态链接，兼容 glibc/musl 程序
 - [x] 支持管道、共享内存等进程间通信方式
 - [x] 提供自动化系统调用表生成工具
-- [x] 支持 QEMU 虚拟化运行，支持 RISC-V 和 LoongArch (TODO)架构
+- [x] 支持 QEMU 虚拟化运行，**RISC-V 和 LoongArch 双架构均已完整适配并通过回归**
 
 ---
 
@@ -48,11 +51,11 @@ Re-XVapor 在 xv6 基础上完成了大量系统级功能扩展与重构，主�
 graph TD
   A["硬件平台<br>RISC-V 或 LoongArch"]
 
-  subgraph HAL["硬件抽象层"]
+  subgraph HAL["硬件抽象层（kernel/arch/riscv 与 kernel/arch/loongarch）"]
     B["时钟控制器"] 
-    C["中断控制器"] 
+    C["中断控制器"]
     D["串口驱动"]
-    E["OpenSBI 接口"]
+    E["OpenSBI 接口 / 直启入口"]
   end
 
   subgraph Kernel["内核服务层"]
@@ -114,34 +117,26 @@ Re-XVapor 采用经典的宏内核结构，所有核心服务（进程调度、�
 
 ```
 
-├── build/                  # 编译输出目录
-│   └── kernel/             # 编译生成的内核镜像
-├── conf/                   # 配置文件
-├── docs/                   # 项目文档
+├── build/                  # 编译输出目录（切换 ARCH 前先 make clean）
+├── docs/                   # 项目文档（FIXES.md 修复记录、ROADMAP.md 路线图）
 │   └── image/              # 文档插图
-├── include/                # 公共头文件
-├── kernel/                 # 内核源码
-│   ├── arch/               # 架构相关（riscv/loongarch）
-│   ├── asm/                # 启动汇编、上下文切换
-│   ├── atomic/             # 原子操作封装
-│   ├── fs/                 # 文件系统，含 VFS 层
-│   ├── include/            # 内核私有头文件
-│   ├── init/               # 启动与内核初始化
-│   ├── ipc/                # 信号、信号量、futex 等 IPC
-│   ├── lib/                # 内核通用库函数
-│   ├── mm/                 # 虚拟内存管理
-│   └── sched/              # 调度器与线程支持
-├── mkfs/                   # 文件系统镜像生成工具
-├── mnt/                    # 文件系统挂载点（用于测试）
-├── scripts/                # 编译脚本、构建工具
+├── kernel/
+│   ├── arch/               # 架构层：riscv/ 与 loongarch/（入口、trap、vm、中断树、驱动）
+│   ├── include/            # 内核头文件（arch.h 契约、proc、mm、thread 等）
+│   ├── init/               # 启动与内核初始化（main.c：主/副核路径）
+│   ├── proc/               # 进程/线程/调度（proc.c、thread.c、sched.c）
+│   ├── mm/                 # 虚拟内存管理（VMA、mmap、resolve_user_fault）
+│   ├── fs/                 # 文件系统（ext4 胶合层 + 隔离的 lwext4 源码）
+│   ├── ipc/                # 信号、futex
+│   ├── syscall/            # 系统调用分发与实现
+│   ├── lock/               # 自旋锁与睡眠锁
+│   └── lib/                # 内核通用库函数
+├── scripts/                # 构建脚本、回归驱动（run-regression.sh、镜像生成）
 ├── user/                   # 用户空间程序源码
-│   ├── asm/                # 启动用汇编代码
-│   ├── include/            # 用户空间头文件
-│   ├── init/               # 用户空间初始化程序
-│   ├── lib/                # 用户态 libc/musl 兼容库
-│   ├── shell/              # 简易 shell 实现
+│   ├── init/               # 用户空间初始化程序（init）
+│   ├── lib/                # 用户态兼容库
 │   ├── src/                # 普通用户程序
-│   └── test/               # 测试用例与断言脚本
+│   └── test/               # 测试（regression/ 下 22 项回归测试源码）
 
 ````
 
@@ -192,21 +187,38 @@ Re-XVapor 采用经典的宏内核结构，所有核心服务（进程调度、�
 
 ---
 
-### 第四阶段：系统模块重构与通用组件引入（进行中）
+### 第四阶段：系统模块重构与通用组件引入
 
 - [x] 支持通用数据结构（如 `list.h`、`bitmap.h`、`rbtree.h`）
   ➤ 替换静态数组和 ad hoc 实现，提升可复用性与代码可读性
-- [ ] 引入 slab 分配器 / buddy allocator 等高级内存管理策略
+- [x] 引入 slab 分配器（kmalloc 之上的缓存分配）
+- [x] 支持 LoongArch 架构完整适配与测试
+- [x] 构建更丰富的用户态工具链（busybox `ls`/`cat`/`sh`、`/bin/true`、动态链接程序）
 - [ ] 模块化构建系统，支持 feature-based build 配置
-- [ ] 支持 LoongArch 架构完整适配与测试
-- [ ] 构建更丰富的用户态工具链（如 ps、ls、top、vi 等）
 - [ ] 引入内核模块/驱动热插拔机制（Kernel Module Framework）
+
+---
+
+### 第五阶段：双架构化与 SMP（b10–b18）
+
+- [x] Linux 式 `kernel/arch/` 抽象层重构（b10）
+  ➤ 通用内核代码零架构分支：入口、trap、vm、线程模型（KSTACK/TRAPFRAME/trampoline）、中断树、驱动全部按 arch 契约分离
+- [x] LoongArch 完整 bring-up（b10）
+  ➤ 3 级页表、软件 TLB refill、fork/exec/wait、用户抢占、busybox shell + statx + poweroff
+- [x] LoongArch virtio-pci 块设备（ECAM 扫描、BAR 分配、legacy transport）
+- [x] `mount(2)` 多盘挂载与高内存 bank（b13/b14）
+- [x] 双架构自动化回归（b15）：`scripts/run-regression.sh` 支持 `ARCH=`，22 项测试 / 214 检查点
+- [x] LoongArch SMP（b16）：per-CPU trap/refill 栈、单调 `mmid` + `tlb_gen` TLB 一致性判定、boot-cpu tick、kstack 池锁
+- [x] 双架构 per-ASID TLB（b17）：riscv satp 带 ASID + trampoline 同值跳写；loongarch CSR ASID
+- [x] `CLONE_VM` 真共享地址空间（b18）：mm 指针化 + 引用计数 teardown、`arch_thread_tf_retarget` 跨表 trapframe 迁移、sharer 的 exec 换 mm
+- [x] 回归矩阵 4/4 全绿：**riscv/loongarch × SMP=1/2 各 214/214**
 
 ---
 
 ### 长期目标
 
-- ☐ 完整的 POSIX 接口支持（如 `mmap`, `poll`, `epoll`, `pthread`）
+- ☐ 完整的 POSIX 接口补全（`madvise`、`epoll`、`CLONE_FS`/`CLONE_FILES`、真 `vfork` —— 见 [ROADMAP](docs/ROADMAP.md)）
+- ☐ SMP 深水区：TLB shootdown IPI、中断路由均衡、ASID 池回收
 - ☐ 实现完整的 TCP/IP 网络协议栈（或集成 lwIP）
 - ☐ 移植到真实硬件（如 FPGA + RISC-V SoC）
 - ☐ 支持图形界面（SDL/FrameBuffer 模拟实现）
@@ -224,9 +236,9 @@ Re-XVapor 采用经典的宏内核结构，所有核心服务（进程调度、�
 
 ## 环境与配置
 
-- 交叉编译器 riscv64-unknown-elf-gcc
-- QEMU模拟器 qemu-riscv64，最好是7.0以上，开发时遇到过低版本无法运行的问题
-- RISC-V GCC
+- RISC-V 交叉工具链：`riscv64-unknown-elf-` 或 `riscv64-linux-gnu-`
+- LoongArch 交叉工具链：`loongarch64-linux-gnu-`（gcc-13/gcc-14 后缀均可自动探测）
+- QEMU 8.2+（`qemu-system-riscv64` / `qemu-system-loongarch64`；低版本无法启动）
 
 --- 
 ## 构建与运行
@@ -234,21 +246,30 @@ Re-XVapor 采用经典的宏内核结构，所有核心服务（进程调度、�
 ### 编译内核
 
 ```bash
-make all
-````
+make all                    # RISC-V（默认）
+make all ARCH=loongarch     # LoongArch
+make all SMP=1 CPUS=2       # 带副核支持的 SMP 内核（配 QEMU -smp 2）
+```
 
-会自动生成两个内核镜像：
-
-* `kernel-rv`：支持 RISC-V 架构（默认）
-* `kernel-la`：支持 LoongArch 架构
+> 切换 ARCH 前先 `make clean`（或 `rm -rf build`），残留的目标文件会交叉链接失败。
 
 ### 运行内核
 
 ```bash
-make qemu
+make qemu                      # RISC-V，单核
+make qemu ARCH=loongarch       # LoongArch，单核
+make qemu SMP=1 CPUS=2         # 双核
 ```
 
-在 QEMU 虚拟机中启动内核，默认使用 riscv64 架构模拟器。
+### 自动化回归（推荐）
+
+```bash
+scripts/run-regression.sh                    # RISC-V，22 项测试 / 214 检查点
+ARCH=loongarch scripts/run-regression.sh     # LoongArch
+SMP=2 scripts/run-regression.sh              # 双核（两种架构均可组合）
+```
+
+脚本会重建内核、恢复 pristine 镜像、注入测试二进制与 glibc，并对输出逐项断言。
 
 ### 清理编译结果
 
@@ -293,6 +314,8 @@ make clean
 * [测试集支持过程（如 oscomp/basic）](docs/oscomp.md)
 * [开发中遇到的问题与修复原始资料](docs/debug.md)
 * [开发中遇到的问题与修复的总结](docs/debug_summary.md)
+* [分批修复与功能记录（FIXES）](docs/FIXES.md)
+* [后续路线图（ROADMAP）](docs/ROADMAP.md)
 * [项目总体开发日志](docs/devlog.md)
 ---
 
