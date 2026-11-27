@@ -389,12 +389,27 @@ allocproc(void)
   // timer
   p->utime = 0;
   p->ktime = 0;
-  
-  strcpy(p->cinfo.path, "/");
+
+  /* fd table + cwd: separate refcounted objects (CLONE_FILES /
+   * CLONE_FS sharers may point at the same ones -- see do_clone;
+   * dropped by the last user in freeproc / proc_exit) */
+  if((p->cinfo = fs_alloc("/")) == 0 ||
+     (p->fdt = fdt_alloc()) == 0) {
+    if(p->cinfo){
+      fs_put(p->cinfo);
+      p->cinfo = 0;
+    }
+    release(&p->lock);
+    return 0;
+  }
   // state
   // mm_struct: a separate object (CLONE_VM sharers may point at
   // the SAME mm -- see do_clone; freed by the last user in freeproc)
   if((p->mm = kmalloc(sizeof(struct mm_struct))) == 0) {
+    fs_put(p->cinfo);
+    p->cinfo = 0;
+    fdt_put(p->fdt, 0);
+    p->fdt = 0;
     release(&p->lock);
     return 0;
   }
@@ -411,7 +426,6 @@ allocproc(void)
   for (int i = 0; i < RLIM_NLIMITS; i++) {
       init_rlimit(&p->rlim[i]);
   }
-  p->ofile_cnt = 0;
 
   return p;
 }
@@ -513,6 +527,20 @@ void freeproc(struct proc *p)
   p->mm = 0;
   p->tg.group_leader = NULL;
   p->sz = 0;
+  /* drop the fd table and the cwd. proc_exit normally dropped the
+   * table already (a zombie keeps no open files, so pipe readers
+   * see EOF the moment the last holder exits, not when reaped);
+   * freeproc still handles the never-ran fork/clone failure paths,
+   * whose fresh tables are empty. The cwd is harmless to hold
+   * through the zombie, so it is dropped here alone. */
+  if(p->fdt){
+    fdt_put(p->fdt, p->pid);
+    p->fdt = 0;
+  }
+  if(p->cinfo){
+    fs_put(p->cinfo);
+    p->cinfo = 0;
+  }
   /* release the pid only now, when the process slot is finally
    * reclaimed (after the zombie was reaped): while a process is a
    * zombie its pid must stay reserved for wait() */
@@ -534,7 +562,6 @@ void freeproc(struct proc *p)
   p->it_virt_iv = 0;
   p->it_prof_left = 0;
   p->it_prof_iv = 0;
-  p->ofile_cnt = 0;
   memset(p->rlim, 0, sizeof(p->rlim));
   // p->state = UNUSED;
   // change to UNUSED state
@@ -651,7 +678,7 @@ growproc(int n)
 int
 fork(void)
 {
-  int i, pid;
+  int pid;
   struct proc *np;
   struct proc *p = myproc();
   if((np = create_proc()) == 0) {
@@ -694,17 +721,13 @@ fork(void)
   // Cause fork to return 0 in the child.
   np->tg.group_leader->trapframe->a0 = 0;
 
-  // increment reference counts on open file descriptors.
-  // child process "open" the files
-  for(i = 0; i < NOFILE; i++)
-    if(p->ofile[i]) {
-      np->ofile[i] = filedup(p->ofile[i]);
-      np->ofile_cnt++;
-  }
-  safestrcpy(np->name, p->name, sizeof(p->name));
+  // the child inherits COPIES of the open file descriptors and
+  // of the cwd (a fork never shares them)
+  fdt_copy(np->fdt, p->fdt);
+  safestrcpy(np->name, p->name, sizeof(np->name));
   sighandinit(np->tg.group_leader); // init the signal handler
   pid = np->pid;
-  strncpy(np->cinfo.path, p->cinfo.path, MAXPATH);
+  strncpy(np->cinfo->path, p->cinfo->path, MAXPATH);
   // release(&np->tg.group_leader->lock);
   release(&np->lock);
 
@@ -757,7 +780,7 @@ fork(void)
  */
 int do_clone(int flags, uint64 stack, uint64 ptid, uint64 tls, uint64 ctid)
 {
-  int i, pid;
+  int pid;
   struct proc *np = NULL;
   struct proc *p = myproc();
   struct tcb *t = NULL;
@@ -931,11 +954,8 @@ int do_clone(int flags, uint64 stack, uint64 ptid, uint64 tls, uint64 ctid)
     release(&np->lock);
     return -1;
   }
-  // just not support right now
-  if(flags & CLONE_FS) {
-  }
-  if(flags & CLONE_FILES) {
-  }
+  // CLONE_FS / CLONE_FILES are honoured in the share_done tail,
+  // where both the fork-copy path and the CLONE_VM path converge
   if(proc_copy_vma(p, np) < 0) {
     release(&t->lock);
     freeproc(np);
@@ -956,18 +976,26 @@ int do_clone(int flags, uint64 stack, uint64 ptid, uint64 tls, uint64 ctid)
   release(&p->mm->lock);
   np->sz = p->sz;
 share_done:
-  // increment reference counts on open file descriptors.
-  // child process "open" the files
-  for(i = 0; i < NOFILE; i++)
-    if(p->ofile[i]) {
-      np->ofile[i] = filedup(p->ofile[i]);
-      np->ofile_cnt++;
-    }
+  /* b20: CLONE_FILES shares the whole fd table (close/open in the
+   * child lands in the parent's table and vice versa); without the
+   * flag the child gets a dup'd copy, like fork. CLONE_FS shares
+   * the cwd the same way (chdir in one moves every sharer). */
+  if(flags & CLONE_FILES){
+    fdt_put(np->fdt, np->pid);      /* drop the allocproc table */
+    np->fdt = fdt_share(p->fdt);
+  } else {
+    fdt_copy(np->fdt, p->fdt);
+  }
+  if(flags & CLONE_FS){
+    fs_put(np->cinfo);              /* drop the allocproc cwd */
+    np->cinfo = fs_share(p->cinfo);
+  } else {
+    strncpy(np->cinfo->path, p->cinfo->path, MAXPATH);
+  }
 
-  safestrcpy(np->name, p->name, sizeof(p->name));
+  safestrcpy(np->name, p->name, sizeof(np->name));
 
   pid = np->pid;
-  strncpy(np->cinfo.path, p->cinfo.path, MAXPATH);
 
   /* t->lock is held since the top of do_clone; np->lock must be
    * released too (create_proc returned with it held) */
@@ -1043,24 +1071,20 @@ void proc_exit(int status)
   if(p == initproc)
     panic("init exiting");
 
-  // Close all open files.
-  for(int fd = 0; fd < NOFILE; fd++){
-    if(p->ofile[fd]){
-      struct file *f = p->ofile[fd];
-      /* the process's record locks die with its open files */
-      fcntl_release_locks(p->pid, f->info.path);
-      if(f->ref > 0)
-        fileclose(f, 1);
-      p->ofile[fd] = 0;
-    }
-  }
+  /* b20: drop the fd table HERE, not in freeproc: a zombie keeps
+   * no open files, so pipe readers see EOF the moment the last
+   * holder exits (not when the zombie is reaped). With a shared
+   * table (CLONE_FILES) the last sharer's drop closes everything;
+   * the survivors' fds stay alive. Record locks die with the table
+   * (keyed by the last sharer's pid). */
+  fdt_put(p->fdt, p->pid);
+  p->fdt = 0;
+
   /* b18: a zombie keeps its mm share -- cross-process CLONE_VM
    * survivors may still be using the mm, and the zombie itself
    * does not touch user memory again. The teardown (writeback,
    * page tables, the mm object) happens in freeproc, which also
    * serves fork-failure paths -- see there for the last-user rule. */
-
-  memset(&p->cinfo, 0, sizeof(p->cinfo));
 
   acquire(&wait_lock);
   

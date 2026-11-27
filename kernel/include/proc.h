@@ -9,6 +9,7 @@
 #include "vfs.h"
 #include "ext4.h"
 #include "rc.h"
+#include "file.h"
 
 struct thread_group;
 struct tcb;
@@ -49,10 +50,12 @@ struct proc {
   uint64 sz;                   // Size of process memory (bytes)
   // pagetable_t pagetable;       // User page table(put in mm_struct now)
 
-  int ofile_cnt;            // Number of open files
-  struct file *ofile[NOFILE];  // Open files
-
-  struct cwdinfo cinfo;
+  /* the fd table and the cwd are separate refcounted objects: a
+   * CLONE_FILES child shares the table (close/open in one is seen
+   * by the other), a CLONE_FS child shares the cwd (chdir in one
+   * moves the other). Without the flags, fork/clone get copies. */
+  struct fdtable *fdt;         // Open file descriptors
+  struct cwdinfo *cinfo;       // Current working directory
 
   char name[16];               // Process name (debugging)
 

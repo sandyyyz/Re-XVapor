@@ -60,7 +60,7 @@ int execve(char *path, char **argv, char **envp)
 
   if((f = filealloc()) == 0)
     return -1;
-  if (get_absolute_path(path, myproc()->cinfo.path, abs_path, sizeof(abs_path)) < 0)
+  if (get_absolute_path(path, myproc()->cinfo->path, abs_path, sizeof(abs_path)) < 0)
     return -1;
   if((r = ext4_vfopen(f, abs_path, O_RDONLY)) != EOK) {
     /* the filealloc()ed ftable slot was leaked on every failed exec
@@ -450,9 +450,9 @@ int execve(char *path, char **argv, char **envp)
 
   // close the file with flag O_CLOEXEC
   for(i = 0; i < NOFILE; i++) {
-    if (p->ofile[i] && p->ofile[i]->flags & O_CLOEXEC) {
-      fileclose(p->ofile[i], 1);
-      p->ofile[i] = 0;
+    if (p->fdt->ofile[i] && p->fdt->ofile[i]->flags & O_CLOEXEC) {
+      fileclose(p->fdt->ofile[i], 1);
+      p->fdt->ofile[i] = 0;
     }
   }
 

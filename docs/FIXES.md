@@ -2001,3 +2001,45 @@ Boot-time self-test verified every specifier on riscv
 (d/i/u/lu/llu/x/lx/llx/zu/p/s) plus panic("...%d %s %lu", ...)
 before the change was reverted. Verification: riscv SMP=1/2 and
 loongarch SMP=1/2 each 214/214, ALL GREEN.
+
+# b20 (roadmap A1): CLONE_FILES / CLONE_FS -- shared fd table and cwd
+
+The two clone flags were empty stubs in do_clone. Both share targets
+followed the mm/sigs pattern out of b18: heap objects with atomic
+reference counts, one elected teardown.
+
+- struct fdtable (kernel/proc/fdt.c): the old embedded
+  p->ofile[NOFILE] + ofile_cnt. CLONE_FILES shares it (fdt_share,
+  one atomic bump); fork/clone without the flag get a dup'd copy
+  (fdt_copy, exactly the old filedup loop). fdt_put drops a
+  reference; the LAST one closes the table -- record locks die with
+  it, keyed by the last sharer's pid. proc_exit drops the table
+  (NOT freeproc): a zombie keeps no open files, so a pipe reader
+  sees EOF the moment the last holder exits, not when the zombie is
+  reaped. freeproc still puts for the never-ran fork/clone failure
+  paths (their fresh tables are empty).
+- struct cwdinfo gained a refcount: CLONE_FS shares it (chdir in
+  one process moves every sharer); it is dropped in freeproc alone
+  (harmless for a zombie to hold). ~54 `p->ofile[..]` uses across
+  6 files became `p->fdt->ofile[..]` mechanically; ofile_cnt is the
+  table's cnt (with a shared table the RLIMIT_NOFILE cap applies
+  to the table, like Linux's files_struct).
+- close-on-exec on a SHARED table closes the CLOEXEC fds for every
+  sharer (Linux semantics); a sharer's exec does not unshare.
+
+## the getcwd bug the new test flushed out
+sys_getcwd rejected size > MAXPATH outright -- a perfectly legal
+big caller buffer (glibc passes 512, busybox 4096) failed the
+syscall, and glibc then fell back to its userspace walk-up
+algorithm, which produced garbage ('' for /bin) on this kernel.
+It also returned the buffer ADDRESS instead of the Linux-convention
+byte count, and copyout()d `size` bytes from the MAXPATH-sized path
+array (a kernel-side overread). Now: -ERANGE when len+1 > size,
+-EFAULT on copyout failure, copies exactly len+1 bytes, returns
+len+1.
+
+clone_flags_test (the 23rd regression test) proves the semantics:
+the child's close() kills the parent's fd, the child's open() is
+readable by the parent, the child's chdir() moves the parent, and
+without the flags none of that happens (copy). Verification: riscv
+SMP=1/2 and loongarch SMP=1/2 each 231/231, ALL GREEN.

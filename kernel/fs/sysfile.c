@@ -35,7 +35,7 @@ int argfd(int n, int *pfd, struct file **pf)
   struct file *f;
 
    argint(n, &fd);
-  if(fd < 0 || fd >= NOFILE || (f=myproc()->ofile[fd]) == 0)
+  if(fd < 0 || fd >= NOFILE || (f=myproc()->fdt->ofile[fd]) == 0)
     return -1;
   if(pfd)
     *pfd = fd;
@@ -52,14 +52,14 @@ fdalloc(struct file *f)
   int fd;
   struct proc *p = myproc();
   if(is_exc_rcfile(p)) {
-    // Warn("fdalloc: too many open files, ofile_cnt %d, rlim %d", p->ofile_cnt, p->rlim[RLIMIT_NOFILE].rlim_cur);
+    // Warn("fdalloc: too many open files, ofile_cnt %d, rlim %d", p->fdt->cnt, p->rlim[RLIMIT_NOFILE].rlim_cur);
     return -EMFILE; // Too many open files
   }
   for(fd = 0; fd < NOFILE; fd++){
-    if(p->ofile[fd] == 0){
-      p->ofile[fd] = f;
-      p->ofile_cnt++;
-      // Log("++ofile_cnt %d", p->ofile_cnt);
+    if(p->fdt->ofile[fd] == 0){
+      p->fdt->ofile[fd] = f;
+      p->fdt->cnt++;
+      // Log("++ofile_cnt %d", p->fdt->cnt);
       return fd;
     }
   }
@@ -73,22 +73,22 @@ static int fdalloc_spec(struct file *f, int spec_fd) {
   }
   // we have at least one fd to use, so don't check
   // if(is_exc_rcfile(p)) {
-  //   Warn("fdalloc_spec: too many open files, ofile_cnt %d, rlim %d", p->ofile_cnt, p->rlim[RLIMIT_NOFILE].rlim_cur);
+  //   Warn("fdalloc_spec: too many open files, ofile_cnt %d, rlim %d", p->fdt->cnt, p->rlim[RLIMIT_NOFILE].rlim_cur);
   //   return -EMFILE; // Too many open files
   // }
-  if(p->ofile[spec_fd] != 0) {
-    fileclose(p->ofile[spec_fd], 1);
-    p->ofile[spec_fd] = 0;
+  if(p->fdt->ofile[spec_fd] != 0) {
+    fileclose(p->fdt->ofile[spec_fd], 1);
+    p->fdt->ofile[spec_fd] = 0;
   }
-  p->ofile[spec_fd] = f;
-  p->ofile_cnt++;
+  p->fdt->ofile[spec_fd] = f;
+  p->fdt->cnt++;
   return spec_fd;
 }
 
 /**
  * @brief resolve a path relative to a dirfd into abs_path.
  * @return 0 on success, -1 on a bad dirfd or overlong path.
- * @details dirfd used to index p->ofile[] unchecked: any negative or
+ * @details dirfd used to index p->fdt->ofile[] unchecked: any negative or
  *          out-of-range value read kernel memory out of bounds, and an
  *          empty slot was a NULL deref.
  */
@@ -98,11 +98,11 @@ static int get_abpath_from_dirfd(__nullable const char* path, int dirfd, char* a
   const char *dirpath;
 
   if (dirfd == AT_FDCWD) {
-    dirpath = p->cinfo.path;
+    dirpath = p->cinfo->path;
   } else {
     if (dirfd < 0 || dirfd >= NOFILE)
       return -1;
-    f = p->ofile[dirfd];
+    f = p->fdt->ofile[dirfd];
     if (f == NULL || f->info.path[0] == '\0')
       return -1;
     dirpath = f->info.path;
@@ -268,7 +268,7 @@ sys_close(void)
   /* POSIX: closing any fd of the file drops the caller's record
    * locks on it (before fileclose: f->info.path stays valid) */
   fcntl_release_locks(myproc()->pid, f->info.path);
-  myproc()->ofile[fd] = 0;
+  myproc()->fdt->ofile[fd] = 0;
   fileclose(f, 1);
   return 0;
 }
@@ -570,7 +570,7 @@ uint64 sys_chdir(void)
 {
   char path[MAXPATH];
   struct proc *p = myproc();
-  char *cwd = p->cinfo.path;
+  char *cwd = p->cinfo->path;
   char abs_path[MAXPATH];
   struct vfs_filesystem *fs = NULL;
   if(argstr(0, path, MAXPATH) < 0)
@@ -704,15 +704,15 @@ sys_pipe(void)
   if((fd0 = fdalloc(rf)) < 0 || (fd1 = fdalloc(wf)) < 0){
     // the fd0 may have been put in the ofile array when fd1 not, so we need to clean it up
     if(fd0 >= 0)
-      p->ofile[fd0] = 0;
+      p->fdt->ofile[fd0] = 0;
     fileclose(rf, fd0 < 0 ? 0 : 1);
     fileclose(wf, fd1 < 0 ? 0 : 1);
     return -1;
   }
   if(copyout(p->mm->pagetable, fdarray, (char*)&fd0, sizeof(fd0)) < 0 ||
      copyout(p->mm->pagetable, fdarray+sizeof(fd0), (char *)&fd1, sizeof(fd1)) < 0){
-    p->ofile[fd0] = 0;
-    p->ofile[fd1] = 0;
+    p->fdt->ofile[fd0] = 0;
+    p->fdt->ofile[fd1] = 0;
     fileclose(rf, 1);
     fileclose(wf, 1);
     return -1;
@@ -749,15 +749,15 @@ sys_socketpair(void)
   if((fd0 = fdalloc(f0)) < 0 || (fd1 = fdalloc(f1)) < 0){
     // the fd0 may have been put in the ofile array when fd1 not, so we need to clean it up
     if(fd0 >= 0)
-      p->ofile[fd0] = 0;
+      p->fdt->ofile[fd0] = 0;
     fileclose(f0, fd0 < 0 ? 0 : 1);
     fileclose(f1, fd1 < 0 ? 0 : 1);
     return -1;
   }
   if(copyout(p->mm->pagetable, sv, (char*)&fd0, sizeof(fd0)) < 0 ||
      copyout(p->mm->pagetable, sv + sizeof(fd1), (char*)&fd1, sizeof(fd1)) < 0){
-    p->ofile[fd0] = 0;
-    p->ofile[fd1] = 0;
+    p->fdt->ofile[fd0] = 0;
+    p->fdt->ofile[fd1] = 0;
     fileclose(f0, 1);
     fileclose(f1, 1);
     return -1;
@@ -866,12 +866,12 @@ do_accept(int is4)
   }
   if(uaddr && ulen) {
     if(copyout(p->mm->pagetable, uaddr, (char *)&peer, sizeof(peer)) < 0) {
-      p->ofile[fd] = 0;
+      p->fdt->ofile[fd] = 0;
       fileclose(nf, 1);
       return -EFAULT;
     }
     if(copyout(p->mm->pagetable, ulen, (char *)&(int){sizeof(peer)}, sizeof(int)) < 0) {
-      p->ofile[fd] = 0;
+      p->fdt->ofile[fd] = 0;
       fileclose(nf, 1);
       return -EFAULT;
     }
@@ -1245,7 +1245,7 @@ sys_dev(void)
     f->type = FD_DEVICE;
     f->major = major;
     set_omode(f, omode);
-    myproc()->ofile[fd] = f;
+    myproc()->fdt->ofile[fd] = f;
     return fd;
 }
 
@@ -1319,7 +1319,7 @@ uint64 generic_open(char *path, int flags, int omode) {
   strcpy(f->info.path, path);
   if ((r = fs->fops->open(f, path, flags)) < 0) {
     fileclose(f, 1);
-    myproc()->ofile[fd] = 0;
+    myproc()->fdt->ofile[fd] = 0;
     // printf("fsops->open failed, path %s\n", path);
     return r;
   }
@@ -1580,16 +1580,25 @@ uint64 sys_statx() {
 uint64 sys_getcwd() {
   // char *getcwd(char *buf, size_t size);
   uint64 addr;
-  int size;
+  int size, len;
   argaddr(0, &addr);
   argint(1, &size);
-  if(size < 0 || size > MAXPATH || size < strlen(myproc()->cinfo.path)) {
-    return 0;
+  if(size < 0)
+    return -EINVAL;
+  /* Linux semantics: return the number of bytes written (path +
+   * NUL), -ERANGE when the caller's buffer cannot hold the path.
+   * The old code rejected size > MAXPATH outright -- a perfectly
+   * legal big caller buffer made the syscall fail (return 0), and
+   * glibc then fell back to its userspace walk-up algorithm, which
+   * produced garbage paths on this kernel. Copy ONLY len+1 bytes:
+   * copying `size` bytes over-read the MAXPATH-sized path array. */
+  len = strlen(myproc()->cinfo->path);
+  if(len + 1 > size)
+    return -ERANGE;
+  if (copyout(myproc()->mm->pagetable, addr, myproc()->cinfo->path, len + 1) < 0) {
+    return -EFAULT;
   }
-  if (copyout(myproc()->mm->pagetable, addr, myproc()->cinfo.path, size) < 0) {
-    return 0;
-  }
-  return addr;
+  return len + 1;
 }
 
 /**
@@ -1867,9 +1876,9 @@ int generic_utimensat(int dirfd, __nullable char *pathname, __nullable struct ti
   //     return -1;
   //   }
   //   // close the file descriptor
-  //   struct file *f = myproc()->ofile[fd];
+  //   struct file *f = myproc()->fdt->ofile[fd];
   //   fileclose(f, 1);
-  //   myproc()->ofile[fd] = NULL; // clear the file descriptor
+  //   myproc()->fdt->ofile[fd] = NULL; // clear the file descriptor
   //   // now we can set the timestamps
   // }
 

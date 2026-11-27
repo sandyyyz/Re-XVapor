@@ -61,8 +61,7 @@ struct file_info {
 struct file {
   enum { FD_NONE, FD_PIPE, FD_INODE, FD_DEVICE, FD_SOFTLINK, FD_SOCKET, FD_DIR} type;
   int ref; // reference count
-  // char readable;
-  // char writable;
+  // char readable;  // char writable;
   int flags;
   struct pipe *pipe; // FD_PIPE
   short major;       // FD_DEVICE
@@ -91,6 +90,18 @@ struct file {
 // in-memory copy of an inode
 
 
+
+/* the per-process fd table, a refcounted object since b20: a
+ * CLONE_FILES child shares it (its close/open lands in the parent's
+ * table and vice versa); fork/clone without the flag get a copy
+ * (every open fd dup'd). `cnt` is the open-fd accounting checked
+ * against RLIMIT_NOFILE (and NOFILE) -- with a shared table the
+ * limit applies to the table, like Linux's files_struct. */
+struct fdtable {
+  int cnt;                     // number of open fds
+  int ref;                     // sharing refcount (CLONE_FILES)
+  struct file *ofile[NOFILE];  // Open files
+};
 
 // map major device number to device functions.
 struct devsw {

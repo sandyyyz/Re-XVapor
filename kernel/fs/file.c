@@ -91,10 +91,10 @@ void fileclose(struct file *f, int drop_ofile_cnt)
   struct file ff;
   struct proc *p = myproc();
   if(drop_ofile_cnt) {
-    p->ofile_cnt--;
-    // Log("--ofile_cnt %d", p->ofile_cnt);;
+    p->fdt->cnt--;
+    // Log("--ofile_cnt %d", p->fdt->cnt);;
   }
-  if(p->ofile_cnt < 0)
+  if(p->fdt->cnt < 0)
     panic("fileclose: ofile_cnt < 0");
   acquire(&ftable.lock);
   if(f->ref < 1)
@@ -206,5 +206,5 @@ int filewrite(struct file *f, int user_src, uint64 addr, size_t n, int64_t off)
 }
 
 int is_exc_rcfile(struct proc *p) {
-  return p->ofile_cnt >= p->rlim[RLIMIT_NOFILE].rlim_cur || p->ofile_cnt >= NOFILE;
+  return p->fdt->cnt >= p->rlim[RLIMIT_NOFILE].rlim_cur || p->fdt->cnt >= NOFILE;
 }

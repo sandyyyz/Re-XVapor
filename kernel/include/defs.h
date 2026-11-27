@@ -35,6 +35,14 @@ int execve(char *path, char **argv, char **envp);
 struct file*    filealloc(void);
 void            fileclose(struct file*, int drop_ofile_cnt);
 struct file*    filedup(struct file*);
+/* fdtable / cwdinfo share targets (CLONE_FILES / CLONE_FS) */
+struct fdtable* fdt_alloc(void);
+struct fdtable* fdt_share(struct fdtable*);
+void            fdt_copy(struct fdtable*, struct fdtable*);
+void            fdt_put(struct fdtable*, int pid);
+struct cwdinfo* fs_alloc(const char*);
+struct cwdinfo* fs_share(struct cwdinfo*);
+void            fs_put(struct cwdinfo*);
 struct pipe; /* defined in pipe.c */
 int             pipeready(struct pipe *pi, short events);
 void            poll_wake(void);

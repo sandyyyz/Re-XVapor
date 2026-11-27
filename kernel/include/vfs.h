@@ -21,6 +21,7 @@
 #define SB_LOADED 1
 
 struct cwdinfo {
+    int ref;                  /* sharing refcount (CLONE_FS) */
     char path[MAXPATH]; // current working directory
 };
 

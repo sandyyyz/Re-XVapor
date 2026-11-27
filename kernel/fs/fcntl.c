@@ -14,7 +14,7 @@ int getfd(struct file *f) {
     int fd;
     struct proc *p = myproc();
     for (fd = 0; fd < NOFILE; fd++) {
-        if (p->ofile[fd] == f) {
+        if (p->fdt->ofile[fd] == f) {
             return fd;
         }
     }
@@ -25,10 +25,10 @@ int setfd(struct file *f, int fd) {
     if (fd < 0 || fd >= NOFILE) {
         return -1;
     }
-    if (p->ofile[fd] != 0) {
+    if (p->fdt->ofile[fd] != 0) {
         return -1;
     }
-    p->ofile[fd] = f;
+    p->fdt->ofile[fd] = f;
     return 0;
 }
 
@@ -46,13 +46,13 @@ int fdalloc_lteq(struct file *f, int dmd) {
         return -1;
     }
     if(is_exc_rcfile(p)) {
-        Warn("fdalloc_lteq: too many open files, ofile_cnt %d, rlim %d", p->ofile_cnt, p->rlim[RLIMIT_NOFILE].rlim_cur);
+        Warn("fdalloc_lteq: too many open files, ofile_cnt %d, rlim %d", p->fdt->cnt, p->rlim[RLIMIT_NOFILE].rlim_cur);
         return -EMFILE; // Too many open files
     }
     for (fd = dmd; fd < NOFILE; fd++) {
-        if (p->ofile[fd] == 0) {
-            p->ofile[fd] = f;
-            p->ofile_cnt++;
+        if (p->fdt->ofile[fd] == 0) {
+            p->fdt->ofile[fd] = f;
+            p->fdt->cnt++;
             return fd;
         }
     }

@@ -276,11 +276,11 @@ uint64 sys_ppoll() {
         kfds[i].revents = 0;
         if (kfds[i].fd < 0)
             continue; /* negative fd: ignored, revents stays 0 */
-        if (kfds[i].fd >= NOFILE || p->ofile[kfds[i].fd] == 0) {
+        if (kfds[i].fd >= NOFILE || p->fdt->ofile[kfds[i].fd] == 0) {
             fixed_revents[i] = POLLNVAL;
             continue;
         }
-        files[i] = filedup(p->ofile[kfds[i].fd]);
+        files[i] = filedup(p->fdt->ofile[kfds[i].fd]);
     }
 
     if (tmo_addr) {
