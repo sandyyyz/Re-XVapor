@@ -7,13 +7,13 @@
 
 截至目前：
 
-- 实现并扩展了 **102 个系统调用**
+- 实现并扩展了 **103 个系统调用**（含 `madvise(2)`、`mprotect(2)`、`mmap(2)` 家族与 `clone(2)` 旗标集）
 - **RISC-V 与 LoongArch 双架构**：完整的 Linux 式 arch 抽象层，通用内核代码零架构分支
-- **对称多处理（SMP）**：双架构均支持 `-smp 2` 多核启动、per-CPU 栈与 TLB 状态、硬件 ASID 隔离
-- 支持 `CLONE_VM` 跨进程地址空间共享（引用计数 mm）、`mount(2)` 多盘挂载、内核线程与 futex
+- **对称多处理（SMP）**：双架构均支持 `-smp 2` 多核启动、per-CPU 栈与 TLB 状态、硬件 ASID 隔离、**跨核 TLB shootdown IPI**（riscv SBI sPI / loongarch IOCSR 信箱）与 **ASID 池耗尽回收**（stop-the-world 重编号）
+- 支持 `CLONE_VM` 跨进程地址空间共享（引用计数 mm、共享 brk）、`CLONE_FS`/`CLONE_FILES` 共享 cwd 与 fd 表、`mount(2)` 多盘挂载、内核线程与 futex
 - 支持运行 **glibc** 和 **musl-busybox** 的常用命令，支持动态链接、共享库、现代 ELF 加载机制
-- **22 项 / 214 检查点的自动化回归套件**在 双架构 × SMP=1/2 的全部四个组合下 **ALL GREEN**（`scripts/run-regression.sh`）
-- 通过了 [libctest](https://github.com/sandyyyz/libctest) 框架的稳定性和功能性测试
+- **25 项 / 266 检查点的自动化回归套件**在 双架构 × SMP=1/2 的全部四个组合下 **ALL GREEN**（`scripts/run-regression.sh`）
+- 通过了 [libctest](https://github.com/sandyyyz/libctest) 框架的稳定性和功能性测试，并跑通了可移植版 [lmbench 3.0](docs/BENCHMARKS.md) 基准（`scripts/run-bench.sh`）
 
 ---
 
@@ -31,15 +31,16 @@
 
 Re-XVapor 在 xv6 基础上完成了大量系统级功能扩展与重构，主要特性包括：
 
-- [x] 多核调度与 HART/CPU 管理（双架构，含 per-ASID TLB 语义）
+- [x] 多核调度与 HART/CPU 管理（双架构，含 per-ASID TLB 语义、跨核 shootdown IPI、ASID 池回收）
 - [x] 进程家族树管理（支持 `getppid`、`waitpid`、`killpg` 等）
-- [x] 支持内核级线程与 `clone` 系统调用（含跨进程 `CLONE_VM` 真共享地址空间）
+- [x] 支持内核级线程与 `clone` 系统调用（含跨进程 `CLONE_VM` 真共享地址空间、`CLONE_FS`/`CLONE_FILES` 共享 cwd/fd 表）
 - [x] 支持 Futex，采用哈希表加速队列唤醒机制
 - [x] 条件变量、信号量同步原语支持
 - [x] 完善的信号机制：支持 signal mask、sigaction、信号队列等
 - [x] 虚拟文件系统（VFS）架构 + ext4 文件系统挂载与访问（`mount(2)`/`umount2(2)` 多盘）
 - [x] 支持用户态 ELF 动态链接，兼容 glibc/musl 程序
 - [x] 支持管道、共享内存等进程间通信方式
+- [x] 虚拟内存语义补全：`madvise(2)`（DONTNEED/WILLNEED）、`mprotect(2)` 属主规则（shmem detach、脏页写回）
 - [x] 提供自动化系统调用表生成工具
 - [x] 支持 QEMU 虚拟化运行，**RISC-V 和 LoongArch 双架构均已完整适配并通过回归**
 
@@ -125,7 +126,7 @@ Re-XVapor 采用经典的宏内核结构，所有核心服务（进程调度、�
 │   ├── include/            # 内核头文件（arch.h 契约、proc、mm、thread 等）
 │   ├── init/               # 启动与内核初始化（main.c：主/副核路径）
 │   ├── proc/               # 进程/线程/调度（proc.c、thread.c、sched.c）
-│   ├── mm/                 # 虚拟内存管理（VMA、mmap、resolve_user_fault）
+│   ├── mm/                 # 虚拟内存管理（VMA、mmap、shootdown.c 跨核 TLB 一致性）
 │   ├── fs/                 # 文件系统（ext4 胶合层 + 隔离的 lwext4 源码）
 │   ├── ipc/                # 信号、futex
 │   ├── syscall/            # 系统调用分发与实现
@@ -136,7 +137,7 @@ Re-XVapor 采用经典的宏内核结构，所有核心服务（进程调度、�
 │   ├── init/               # 用户空间初始化程序（init）
 │   ├── lib/                # 用户态兼容库
 │   ├── src/                # 普通用户程序
-│   └── test/               # 测试（regression/ 下 22 项回归测试源码）
+│   └── test/               # 测试（regression/ 下 25 项回归测试源码）
 
 ````
 
@@ -215,10 +216,31 @@ Re-XVapor 采用经典的宏内核结构，所有核心服务（进程调度、�
 
 ---
 
+### 第六阶段：语义补全与 SMP 深水区（b19–b25）
+
+- [x] 变参 `panic()` 与 printf 宽度修饰符（b19）
+  ➤ `%lu`/`%llu`/`%zu`/`%u`，内核诊断不再受限于裸 `%d`/`%x`
+- [x] `CLONE_FILES` / `CLONE_FS`（b21）
+  ➤ 引用计数的 fd 表与 fs_struct 共享，`sys_getcwd` 语义修正
+- [x] `madvise(2)`（b22）
+  ➤ `MADV_DONTNEED` 按页丢弃、`MADV_WILLNEED` 预读、hint no-op
+- [x] extioi 中断路由均衡 + 信号子系统 SMP 双修（3ee51ec）
+  ➤ PCIe INTx 路由到副核；t->lock/siglock AB-BA 死锁与 `thread_sleep` 丢失唤醒修复
+- [x] brk 移入 mm_struct（b23）
+  ➤ `CLONE_VM` 共享者共享 break；growproc 全程持 mm->lock
+- [x] 跨核 TLB shootdown IPI（b24，路线图 B1）
+  ➤ riscv SBI sPI（legacy 0.4 后备）/ loongarch IOCSR IPI；`mm_tlb_dirty()` 升级为同步射杀 + 有界等待
+  ➤ 顺带定位并修复真 bug：mprotect(PROT_NONE) 的 PERM_DROP 双释放 shmem 页（freelist 双挂 → 活页被当空闲页弹出）
+- [x] ASID 池回收（b25，路线图 B3）
+  ➤ 耗尽时 stop-the-world（IPI park 全部 cpu + 全 TLB flush）→ 无锁重编号活 mm + bump tlb_gen → 恢复；不再永久降级 asid 0
+- [x] 回归矩阵 4/4 全绿：**riscv/loongarch × SMP=1/2 各 266/266**（25 项测试）
+
+---
+
 ### 长期目标
 
-- ☐ 完整的 POSIX 接口补全（`madvise`、`epoll`、`CLONE_FS`/`CLONE_FILES`、真 `vfork` —— 见 [ROADMAP](docs/ROADMAP.md)）
-- ☐ SMP 深水区：TLB shootdown IPI、中断路由均衡、ASID 池回收
+- ☐ 真 `vfork`（`CLONE_VM|CLONE_VFORK` 挂起父进程至 child exec/exit）与 `epoll` —— 见 [ROADMAP](docs/ROADMAP.md)（A2 及 C2–C4 基础设施项）
+- ☑ ~~SMP 深水区：TLB shootdown IPI、中断路由均衡、ASID 池回收~~（b24/b25 完成）
 - ☐ 实现完整的 TCP/IP 网络协议栈（或集成 lwIP）
 - ☐ 移植到真实硬件（如 FPGA + RISC-V SoC）
 - ☐ 支持图形界面（SDL/FrameBuffer 模拟实现）
@@ -264,12 +286,20 @@ make qemu SMP=1 CPUS=2         # 双核
 ### 自动化回归（推荐）
 
 ```bash
-scripts/run-regression.sh                    # RISC-V，22 项测试 / 214 检查点
+scripts/run-regression.sh                    # RISC-V，25 项测试 / 266 检查点
 ARCH=loongarch scripts/run-regression.sh     # LoongArch
 SMP=2 scripts/run-regression.sh              # 双核（两种架构均可组合）
 ```
 
 脚本会重建内核、恢复 pristine 镜像、注入测试二进制与 glibc，并对输出逐项断言。
+
+### 性能基准（lmbench 3.0）
+
+```bash
+scripts/run-bench.sh         # 交叉编译可移植 lmbench 子集并跑一轮 QEMU 基准
+```
+
+结果与分析见 [BENCHMARKS.md](docs/BENCHMARKS.md)。
 
 ### 清理编译结果
 
@@ -312,6 +342,7 @@ make clean
 
 * [系统调用支持与自动生成工具](docs/syscall.md)
 * [测试集支持过程（如 oscomp/basic）](docs/oscomp.md)
+* [lmbench 性能基准与分析](docs/BENCHMARKS.md)
 * [开发中遇到的问题与修复原始资料](docs/debug.md)
 * [开发中遇到的问题与修复的总结](docs/debug_summary.md)
 * [分批修复与功能记录（FIXES）](docs/FIXES.md)

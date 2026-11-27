@@ -28,6 +28,23 @@ settings under TCG on one CPU.
 
 ## Ported benchmarks and results (TCG, QEMU 8.2, ENOUGH=200000)
 
+Numbers below were measured at the b23 kernel (pre-b24/b25): before
+the cross-cpu TLB shootdown IPI and the ASID pool reclaim. Two of
+the measured paths changed since:
+
+- mprotect/munmap now raise an IPI to the other core on SMP=2
+  (`lat_sig prot`, `lat_mmap` may read slightly higher there);
+  SMP=1 is unaffected (no other online cpu to shoot).
+- long-running fork/exec churn used to exhaust the ASID pool and
+  degrade every mm past it to permanent flush-on-switch (asid 0)
+  -- `lat_proc`/`lat_ctx` numbers taken deep into a run were
+  measured in that degraded state and should only IMPROVE now
+  that the pool is reclaimed (b25).
+
+A re-run of the suite on the current kernel refreshes the table;
+the mechanics above (script, calibration, port notes) are
+unchanged.
+
 | benchmark                     | SMP=1             | SMP=2             |
 |-------------------------------|-------------------|-------------------|
 | lat_syscall null              | 10.96 usec        | 11.08 usec        |

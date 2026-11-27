@@ -88,6 +88,25 @@ timeline
 - 修复内核死锁、信号丢失、页表映射混乱等问题
 - 增加日志系统、调试宏（DEBUG_SIGNAL、DEBUG_TRAP等）
 
+### 阶段八：双架构化与 SMP（b10–b18）
+- Linux 式 kernel/arch/ 抽象层重构：通用代码零架构分支
+- LoongArch 完整 bring-up：3 级页表、软件 TLB refill、virtio-pci 块设备
+- mount(2) 多盘挂载与高内存 bank
+- LoongArch SMP：per-CPU trap/refill 栈、mmid + tlb_gen TLB 一致性判定
+- 双架构 per-ASID TLB（riscv satp ASID / loongarch CSR ASID）
+- CLONE_VM 真共享地址空间：mm 指针化 + 引用计数、跨表 trapframe 迁移
+- 自动化回归矩阵：双架构 × SMP=1/2 四组合全绿
+
+### 阶段九：语义补全与 SMP 深水区（b19–b25）
+- 变参 panic 与 printf 宽度修饰符
+- CLONE_FILES / CLONE_FS 引用计数共享；madvise(2)
+- extioi 中断路由均衡；信号子系统 SMP 死锁与丢失唤醒修复
+- brk 移入 mm_struct（CLONE_VM 共享 break）
+- 跨核 TLB shootdown IPI（riscv SBI sPI / loongarch IOCSR 信箱），
+  并修复 mprotect(PROT_NONE) 双释放 shmem 页的分配器损坏链
+- ASID 池耗尽回收：stop-the-world 重编号活 mm，不再永久降级 asid 0
+- 回归矩阵扩至 25 项测试 / 266 检查点，四组合全绿
+
 ---
 
 ### 3. 架构设计（System Architecture）
