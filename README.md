@@ -293,6 +293,12 @@ SMP=2 scripts/run-regression.sh              # 双核（两种架构均可组合
 
 脚本会重建内核、恢复 pristine 镜像、注入测试二进制与 glibc，并对输出逐项断言。
 
+### 文档防腐校验
+
+```bash
+make doccheck       # 校验 README 数字（syscall 数/测试数）与树一致，刷新并核对 syscalls.md
+```
+
 ### 性能基准（lmbench 3.0）
 
 ```bash
@@ -318,7 +324,15 @@ make clean
 * [OpenSBI 简介](docs/sbi.md)
 * [其他杂项](docs/misc.md)
 
-### 内核子系统设计
+### 内核设计（现状文档）
+
+* **开发流程与规范**：[开发工作流（批次纪律、加 syscall/测试、调试技巧）](docs/dev-workflow.md)
+* **内存与 SMP**：[TLB 一致性设计（mmid/tlb_gen、shootdown IPI、ASID 回收）](docs/mm-tlb.md)
+* **锁**：[锁清单与持锁纪律](docs/locking.md)
+* **架构移植**：[arch 抽象层契约（新架构移植指南）](docs/arch-port.md)
+* **系统调用清单**：[Syscall Reference（自动生成）](docs/syscalls.md)
+
+### 内核子系统设计（早期历史笔记，见各篇横幅）
 
 * **进程管理**：[进程与线程调度](docs/proc&thread.md)
 * **内存管理**：[基于 VMA 的内存管理](docs/vma.md)
@@ -337,7 +351,7 @@ make clean
   * [通用链表](docs/list.md)
   * [通用队列](docs/queue.md)
   * [通用哈希表](docs/hash.md)
-  
+   
 ### 实验过程与调试记录
 
 * [系统调用支持与自动生成工具](docs/syscall.md)

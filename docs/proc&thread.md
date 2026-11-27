@@ -1,4 +1,10 @@
 # linux :  
+
+> **历史笔记**：本文写作于项目早期（双架构化 b10 / SMP b16 之前），是当时的
+> 设计学习笔记，部分实现细节已与现状不符（锁序、SMP、TLB 一致性等经过
+> b16–b25 多轮重做）。现状设计见 [mm-tlb.md](mm-tlb.md)、[locking.md](locking.md)、
+> [arch-port.md](arch-port.md)，逐批演进记录见 [FIXES.md](FIXES.md)。
+
 https://www.informit.com/articles/article.aspx?p=370047  
 
 https://www.scaler.com/topics/linux-thread/

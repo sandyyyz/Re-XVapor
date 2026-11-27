@@ -1,4 +1,10 @@
 
+> **历史笔记**：本文写作于项目早期（双架构化 b10 / SMP b16 之前），是当时的
+> 设计学习笔记，部分实现细节已与现状不符（锁序、SMP、TLB 一致性等经过
+> b16–b25 多轮重做）。现状设计见 [mm-tlb.md](mm-tlb.md)、[locking.md](locking.md)、
+> [arch-port.md](arch-port.md)，逐批演进记录见 [FIXES.md](FIXES.md)。
+
+
 ## 信号量
 
 信号量（Semaphore）是一种经典的同步原语，用于实现线程/进程之间的互斥（mutual exclusion）和同步（synchronization）。在本内核中，我们实现了内核态的信号量机制，并用其替代了原有的 `sleeplock` 以及部分条件变量的使用。

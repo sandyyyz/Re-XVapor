@@ -1,5 +1,11 @@
 ## 使用条件变量代替 xv6 原本的 sleep/wakeup 机制
 
+> **历史笔记**：本文写作于项目早期（双架构化 b10 / SMP b16 之前），是当时的
+> 设计学习笔记，部分实现细节已与现状不符（锁序、SMP、TLB 一致性等经过
+> b16–b25 多轮重做）。现状设计见 [mm-tlb.md](mm-tlb.md)、[locking.md](locking.md)、
+> [arch-port.md](arch-port.md)，逐批演进记录见 [FIXES.md](FIXES.md)。
+
+
 在 xv6 中，传统的进程同步依赖 `sleep(chan, lock)` 和 `wakeup(chan)` 机制。这种方式虽然简单，但存在以下问题：
 
 - `chan` 是任意类型的地址，缺乏类型安全；

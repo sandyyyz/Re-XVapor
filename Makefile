@@ -164,6 +164,16 @@ clean:
 	$(MAKE) -C $(USER_DIR) clean
 	@if [ -d $(BUILD_DIR) ]; then rm -r $(BUILD_DIR); fi
 
+# docs: regenerate the syscall reference from the ONE syscall
+# table (same source scripts/sysgen.sh reads), then verify every
+# hand-written doc figure against the tree (counts, links, staleness)
+syscalls-doc:
+	scripts/gen-syscalls-doc.sh
+
+doccheck: syscalls-doc
+	scripts/check-docs.sh
+
+
 
 fs.img: $(UPROGS_TEST) $(UEXTRA) $(UPROGS) README
 	$(MAKE) -C $(USER_DIR) all
