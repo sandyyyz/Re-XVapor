@@ -27,10 +27,17 @@
 #define NTHREADS_PER_PROC 4
 /* NTHREADS is deliberately decoupled from NPROC: it sizes both the
  * tcb pool and the KSTACK() slot reservation below TRAMPOLINE
- * (BRKTOP = KSTACK(NTHREADS + 1)), so raising it costs ~65 pages of
- * kernel-stack VA per slot. 64 slots support 64 concurrent processes
- * with one kernel thread each, or fewer processes with more threads. */
-#define NTHREADS 64
+ * (BRKTOP = KSTACK(NTHREADS + 1)). 128 slots give multithreaded
+ * mixes headroom (NTHREADS_PER_PROC=4: 32 procs x 4 threads) beyond
+ * the 1-thread-per-proc NPROC=64 case; the cost is ~33MB of kernel
+ * VA below TRAMPOLINE on riscv (thread_mapstacks eagerly kzallocs
+ * 64 pages per slot at boot) and 32MB of permanent physical on both
+ * arches (riscv eager, loongarch's b11 boot pool) out of ~510MB.
+ * The kstack pool can never be the binding constraint: every tcb
+ * holds at most one stack, every abandon path (free_thread ->
+ * arch_thread_tf_free) returns it, so pool size == tcb cap by
+ * construction and on-demand growth would be dead code. */
+#define NTHREADS 128
 
 #define INT_MAX 2147483647 // maximum value for int
 

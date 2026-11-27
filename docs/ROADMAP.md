@@ -48,8 +48,13 @@ one commit per batch, docs/FIXES.md entry with every batch.
 - **C2. shmem large-mapping cap** -- landed with the two-level [DONE b9-4]
   directory array (ppdir) in b9-4: SHMEM_MAX_PAGES=1<<20,
   exercised by shmem_test's 600-page cross-directory case.
-- **C3. kstack pool sizing** -- loongarch's pool is a hard global
-  NTHREADS=64 stacks.
+- **C3. kstack pool sizing** -- analysis: the pool can never be [DONE b30]
+  the binding constraint (every tcb holds at most one stack, and
+  every abandon path returns it -- free_thread ->
+  arch_thread_tf_free; pool size == tcb cap by construction, so
+  on-demand growth would be dead code). The real knob is NTHREADS
+  itself: raised 64 -> 128 (multithreaded headroom: 32 procs x 4
+  threads; ~32MB permanent on both arches).
 - **C4. exec early-failure path audit** -- b18 fixed the sharer's [DONE b26]
   oldpagetable gate; the generic ENOENT-mid-exec
   proc_freepagetable(pagetable, sz, 1) path has not been

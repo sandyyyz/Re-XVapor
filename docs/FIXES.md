@@ -2350,3 +2350,33 @@ CLONE_VFORK without CLONE_VM stays folded into the fork-copy path
 
 Verification: riscv SMP=1/2 and loongarch SMP=1/2 each 282/282
 (277 + 5 new vfork checks), ALL GREEN, 0 "ack timeout" Warns.
+
+## b30 -- kstack pool sizing (C3): analysis + NTHREADS 64 -> 128
+
+The roadmap item read "loongarch's pool is a hard global NTHREADS=64
+stacks". Auditing the actual constraint first:
+
+- every tcb holds AT MOST one kstack (arch_thread_ctx_setup), and
+  every path that abandons a tcb goes through free_thread ->
+  arch_thread_tf_free, which returns the stack to the pool
+  (loongarch) -- the riscv side has nothing to return (static VA
+  window). No leak path found (fork-failure bad paths, the
+  CLONE_THREAD EAGAIN path, freeproc's group teardown all funnel
+  through free_thread).
+- therefore the kstack pool can never drain while a tcb is free:
+  alloc_thread fails first. Pool size == tcb cap BY CONSTRUCTION --
+  "dynamic/on-demand growth" would be dead code. (The b11 lesson
+  also stands: on-demand contiguous runs from a fragmented freelist
+  starve -- the boot-time pool is the right design.)
+
+The real sizing knob is NTHREADS itself: at NTHREADS == NPROC == 64,
+any multithreaded mix hit the thread cap at 16 procs x 4 threads.
+Raised NTHREADS to 128 (NTHREADS_PER_PROC stays 4): riscv's static
+KSTACK window and eager thread_mapstacks kzalloc scale with it
+(~33MB VA below TRAMPOLINE, 32MB permanent physical), loongarch's
+b11 boot pool takes 128 contiguous 64-page runs from the pristine
+freelist (scales with it too).
+
+Verification: riscv SMP=1/2 and loongarch SMP=1/2 each 282/282,
+ALL GREEN, 0 "ack timeout" Warns (both arches boot and run the full
+matrix with the doubled reservation).
