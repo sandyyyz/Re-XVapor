@@ -20,6 +20,11 @@ struct cpu {
   struct context context;     // swtch() here to enter scheduler().
   int noff;                   // Depth of push_off() nesting.
   int intena;                 // Were interrupts enabled before push_off()?
+  volatile int online;        /* set once this cpu's bringup finished
+                               * (trap vector + IPI unmask): the TLB
+                               * shootdown only IPIs online cpus; a
+                               * not-yet-online cpu's first usertrapret
+                               * gen check covers it instead (b24) */
 
   struct tcb *thread;       // The thread running on this cpu, or null.
 };

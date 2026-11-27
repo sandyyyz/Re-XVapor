@@ -135,8 +135,10 @@ trapinithart(void)
   uint64 freq = read_cpucfg(4);
   uint64 init = freq / (TICKS_PER_SECOND * 4);
   csr_write(LOONGARCH_CSR_TCFG, TCFG_EN | (init << 2) | TCFG_PERIOD);
-  /* timer + external (extioi pin0) interrupts */
-  csr_write(LOONGARCH_CSR_ECFG, ECFG_LIE_TIMER | ECFG_LIE_HWI0);
+  /* timer + external (extioi pin0) interrupts; ESTAT IS bit 12 is
+   * the IPI device (TLB shootdown, b24) */
+  csr_write(LOONGARCH_CSR_ECFG, ECFG_LIE_TIMER | ECFG_LIE_HWI0 |
+            ECFG_LIE_IPI);
 
   /* DA=0, PG=1, PLV=0, IE=1, DATF/DATM=coherent */
   csr_write(LOONGARCH_CSR_CRMD, 0xb4);
@@ -190,6 +192,10 @@ extioi_route_line(int line, int cpu)
 void
 plicinithart(void)
 {
+  /* per-cpu IPI device: unmask the shootdown vector so CORE_SET
+   * bits (raised by other cpus' IOCSR_IPI_SEND) drive ESTAT IS 12 */
+  iocsr_write32(IPI_CORE_EN, 1u << TLB_IPI_VECTOR);
+
   if(cpuid() != 0 && __sync_lock_test_and_set(&intx_claimed, 1) == 0) {
     for(int i = 0; i < 4; i++)
       extioi_route_line(IRQ_PCIE0 + i, cpuid());
@@ -352,7 +358,12 @@ loongarch_trap(struct trapframe *tf)
       return;                   /* vectors restores from the frame */
     }
     if(estat & ESTAT_IS_IPI) {
-      printf("unexpected IPI\\n");
+      /* the shootdown IPI (kernel/mm/shootdown.c): drop the CORE
+       * status bit FIRST -- a shootdown arriving after this clear
+       * re-raises the line as a fresh interrupt, and the flush+ack
+       * below covers everything already counted */
+      iocsr_write32(IPI_CORE_CLEAR, 1u << TLB_IPI_VECTOR);
+      tlb_ipi_intr();
       return;
     }
     if(estat & ESTAT_IS_EXT) {   /* pch_pic/extioi tree */

@@ -10,6 +10,7 @@
 #include "futex.h"
 #include "trap.h"
 #include "arch.h"
+#include "proc.h"
 
 extern struct utsname g_uts;
 volatile static int started = 0;
@@ -83,6 +84,7 @@ main()
     trapinithart();  // install kernel trap vector
     plicinit();      // set up interrupt controller
     plicinithart();  // ask PLIC for device interrupts
+    cpus[cpuid()].online = 1;  /* shootdown-eligible (b24) */
     binit();         // buffer cache    fileinit();      // file table
     initfss();      // init all filesystems
     virtio_disk_init(0); // emulated hard disk (root disk, unit 0)
@@ -106,6 +108,7 @@ main()
     kvminithart();    // turn on paging
     trapinithart();   // install kernel trap vector
     plicinithart();   // ask PLIC for device interrupts
+    cpus[cpuid()].online = 1;  /* shootdown-eligible (b24) */
   }
   arch_timer_setnext();
 

@@ -45,6 +45,16 @@ arch_tlb_flush_all(void)
     invtlb_all();
 }
 
+void
+arch_ipi_cpu(int cpu)
+{
+    /* IOCSR_IPI_SEND: bits [31:16] target cpu, [4:0] vector --
+     * raises TLB_IPI_VECTOR's bit on that cpu's CORE_STATUS, which
+     * delivers as ESTAT IS bit 12 (arch/loongarch.h) */
+    iocsr_write32(IOCSR_IPI_SEND,
+                  ((uint32)cpu << 16) | TLB_IPI_VECTOR);
+}
+
 int
 arch_ram_bank(int i, uint64 *start, uint64 *end)
 {

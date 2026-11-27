@@ -2143,3 +2143,48 @@ the teardown read it through p->mm.
 clone_vm_test gained a brk-sharing case (child's sbrk moves the
 parent's break). Verification: riscv SMP=1/2 and loongarch SMP=1/2
 each 256/256, ALL GREEN.
+
+# b24 (roadmap B1): cross-cpu TLB shootdown IPI
+
+mm_tlb_dirty (the marker every unmap/setperm path already raises)
+now ends in mm_tlb_shootdown: every other online cpu gets an IPI
+(riscv: SBI sPI with the legacy 0.4 send_ipi as fallback;
+loongarch: IOCSR IPI device, vector 0, ESTAT bit 12) and the
+caller spins -- bounded -- until each target acked, having run
+arch_tlb_flush_all in the handler. cpus[].online is set once
+each hart finishes its early setup (before that, no IPI is sent
+to it: boot-stage secondaries must not be poked mid-init). A
+thread spinning in user mode on another cpu now loses its cached
+translation the moment the mapper drops it, not at its next trap.
+
+clone_vm_test's new case mmaps a page, clones a CLONE_VM writer
+spinning on it INFINITELY (a bounded loop can finish before the
+parent's mprotect and turn a stale-TLB bug into a lucky pass),
+mprotects it PROT_NONE and requires the writer to die: a stale
+entry would keep answering the store (use-after-unmap corruption
+of freed pages); the fault kill arrives as a nonzero exit
+(thread_exit(-1) -> st=-256, the kernel encodes default-action
+signal deaths as exits -- same convention as fault_test).
+
+That case immediately flushed out a real double free:
+
+mprotect(PROT_NONE) on a SHMEM vma dropped the PTE with
+kfree(PTE2PA(pte)): the page belongs to the shmem object (detach
+keeps content alive), so shmem_put later freed it a SECOND time
+-- the twice-linked freelist handed a LIVE page out as a free
+one, whose contents (busybox text) surfaced as the corrupt
+freelist "next" that crashed kalloc with a page fault at a
+userspace address. do_mprotect's drop now mirrors
+vma_unmap_pages' ownership rules page by page: SHMEM pages detach
+only (the object frees them), dirty MAP_SHARED file pages are
+written back first, only mapping-owned pages are freed outright.
+The write-back also fixes PROT_NONE on a dirty shared file
+mapping silently losing its writes.
+
+kzalloc no longer duplicates kalloc's body: it delegates, so
+every page-allocation path is one path (the duplicated copy also
+meant any future invariant added to kalloc's pop silently missed
+every kzalloc caller).
+
+Verification: riscv SMP=1/2 and loongarch SMP=1/2 each 260/260,
+ALL GREEN.

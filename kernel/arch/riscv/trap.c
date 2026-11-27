@@ -347,6 +347,14 @@ devintr()
       arch_timer_setnext();
 
       return 2;
+  } else if(scause == 0x8000000000000001L) {
+      /* supervisor software interrupt: the TLB shootdown IPI
+       * (kernel/mm/shootdown.c). Clear SSIP FIRST -- a shootdown
+       * arriving after this lands as a fresh interrupt, and the
+       * flush+ack below covers everything already counted. */
+      w_sip(r_sip() & ~(1 << 1));
+      tlb_ipi_intr();
+      return 1;
   } else if(scause == 12 || scause == 13 || scause == 15) {
     // instruction / read / write page fault
     return 3;

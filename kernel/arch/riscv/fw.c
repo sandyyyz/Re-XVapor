@@ -27,6 +27,13 @@ arch_tlb_flush_all(void)
     sfence_vma();
 }
 
+void
+arch_ipi_cpu(int cpu)
+{
+    unsigned long mask = 1UL << cpu;
+    sbi_send_ipi(&mask);
+}
+
 int
 arch_ram_bank(int i, uint64 *start, uint64 *end)
 {

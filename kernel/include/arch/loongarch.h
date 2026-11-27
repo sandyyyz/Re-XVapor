@@ -213,6 +213,20 @@ csr_write(uint64 reg, uint64 v)
                        * driver (a spurious call re-checks the used
                        * ring and is harmless) */
 
+/* the IPI device (one per cpu, in per-cpu IOCSR space at 0x1000 --
+ * QEMU 8.2 hw/intc/loongarch_ipi.c): its output irq feeds ESTAT IS
+ * bit 12. CORE_STATUS/CORE_SET/CORE_CLEAR gate one 32-bit vector
+ * set; IOCSR_IPI_SEND (a0 = cpuid<<16 | vector) raises the vector's
+ * bit on the TARGET cpu's CORE_STATUS. The raised line delivers
+ * while ECFG bit 12 is on; the handler drops it via CORE_CLEAR. */
+#define LOONGARCH_IPI_BASE   0x1000
+#define IPI_CORE_STATUS (LOONGARCH_IPI_BASE + 0x0)
+#define IPI_CORE_EN     (LOONGARCH_IPI_BASE + 0x4)
+#define IPI_CORE_SET    (LOONGARCH_IPI_BASE + 0x8)
+#define IPI_CORE_CLEAR  (LOONGARCH_IPI_BASE + 0xc)
+#define IOCSR_IPI_SEND  (LOONGARCH_IPI_BASE + 0x40)
+#define TLB_IPI_VECTOR  0   /* the one vector we use: TLB shootdown */
+
 #ifndef __ASSEMBLER__
 /* arch.h API additions that need the CSR numbers above */
 

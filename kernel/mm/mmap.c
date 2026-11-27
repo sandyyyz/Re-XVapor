@@ -306,6 +306,11 @@ uint64 sys_munmap(void) {
 static inline void mm_tlb_dirty(mm_struct_t *mm)
 {
     __sync_fetch_and_add(&mm->tlb_gen, 1);
+    /* SMP: the lazy per-cpu gen check only runs at the next
+     * usertrapret -- a user-mode thread on another cpu would keep
+     * using its stale entries until then. IPI the other cpus NOW
+     * and wait for the flush (b24, kernel/mm/shootdown.c) */
+    mm_tlb_shootdown();
 }
 
 static void vma_unmap_pages(struct proc *p, pagetable_t pagetable,
@@ -699,6 +704,7 @@ fail:
 int do_mprotect(uint64 addr, int size, int prot) {
     struct proc *p = myproc();
     struct vma_struct *vma;
+    struct vma_struct *mid = 0;
     uint64 perm;
     int pgnum;
     uint64 va = addr;
@@ -716,10 +722,10 @@ int do_mprotect(uint64 addr, int size, int prot) {
      * over a segment hole turned a 1.4MB RX mapping PROT_NONE and
      * the loader died reading the ELF header of the very mapping it
      * had just created */
-    {
+    if(inside_vma) {
         uint64 lo = PGROUNDDOWN(addr);
         uint64 hi = PGROUNDUP(addr + size);
-        struct vma_struct *mid = vma_split_range(p, vma, lo, hi);
+        mid = vma_split_range(p, vma, lo, hi);
         if(mid == 0)
             return -ENOMEM;
         acquire(&p->mm->lock);
@@ -739,12 +745,32 @@ notbymmap:
     else
         perm = PTE_R;       /* heap/stack: supervisor-only leaf */
 
-    for(int i = 0; i < pgnum; i++) {
-        /* a bad address from user space must not take down the kernel
-         * (this used to panic with "out of maxva or not user page") */
-        if (setperm(p->mm->pagetable, va, perm) != 0)
-            return -1;
-        va += PGSIZE;
+    for(int i = 0; i < pgnum; i++, va += PGSIZE) {
+        if(perm != PERM_DROP) {
+            /* a bad address from user space must not take down the kernel
+             * (this used to panic with "out of maxva or not user page") */
+            if (setperm(p->mm->pagetable, va, perm) != 0)
+                return -1;
+            continue;
+        }
+        /* PROT_NONE inside a VMA drops the mapping page by page,
+         * mirroring vma_unmap_pages' ownership rules: a SHMEM page
+         * belongs to the shmem object -- detach only, the object
+         * frees it when it dies (freeing here had shmem_put free it
+         * a SECOND time, and the twice-linked freelist later handed
+         * a live page out as a free one); a dirty MAP_SHARED file
+         * mapping is written back before the page goes; only
+         * mapping-owned pages are freed outright. Runs outside
+         * mm->lock, like vma_unmap_pages (filewrite sleeps). */
+        pte_t *pte = walk(p->mm->pagetable, va, 0);
+        if(pte == 0 || !(*pte & PTE_V))
+            continue;         /* never faulted in: nothing to drop */
+        if(mid && mid->type == VMA_FILE && (mid->flags & MAP_SHARED) &&
+           mid->file && (*pte & PTE_D))
+            filewrite(mid->file, 1, va, PGSIZE,
+                      mid->offset + (va - mid->vm_start));
+        uvmunmap(p->mm->pagetable, va, 1,
+                 !(mid && mid->type == VMA_SHMEM));
     }
     /* rewritten leaves must not linger as stale TLB entries: a
      * PROT_NONE page whose old entry still answers reads passes the

@@ -19,6 +19,7 @@
 #include <signal.h>
 #include <sys/wait.h>
 #include <sys/syscall.h>
+#include <sys/mman.h>
 
 #define CHECK(cond, msg) do {                                   \
         if (cond) { printf("[PASS] %s\n", msg); }              \
@@ -51,6 +52,19 @@ static int brk_fn(void *arg)
     (void)arg;
     void *r = sbrk(64 * 1024);
     _exit(r == (void *)-1 ? 1 : 0);
+}
+
+/* spin writing the page until the parent's mprotect (plus the
+ * shootdown) takes the translation away: the write must fault.
+ * The loop is INFINITE on purpose: a bounded one can finish before
+ * the parent's mprotect and exit 0, turning a stale-TLB bug into a
+ * lucky pass -- here the only exit is being killed by SIGSEGV */
+static int prot_fn(void *arg)
+{
+    volatile int *p = (volatile int *)arg;
+    for (;;)
+        *p = 1;
+    _exit(42);      /* not reached: survived means a stale TLB entry */
 }
 
 int main(void)
@@ -124,6 +138,36 @@ int main(void)
     }
     /* parent still alive and well on its (still-shared-but-)mm */
     CHECK(shared == 42, "parent memory intact after sharer exec");
+
+    /* 6. the shootdown (b24): a sharer spinning on a page the
+     * parent mprotects PROT_NONE must lose its cached TLB entry
+     * and die of SIGSEGV -- a stale entry kept answering would be
+     * use-after-unmap corruption of freed pages */
+    {
+        char *pg = mmap(NULL, 4096, PROT_READ | PROT_WRITE,
+                        MAP_ANONYMOUS | MAP_SHARED, -1, 0);
+        CHECK(pg != MAP_FAILED, "mmap a scratch page for the shootdown");
+        if (pg != MAP_FAILED) {
+            stk = malloc(64 * 1024);
+            pid = clone(prot_fn, stk + 64 * 1024, CLONE_VM | SIGCHLD, pg);
+            CHECK(pid > 0, "clone(CLONE_VM) for the spinning writer");
+            if (pid > 0) {
+                sleep(1);       /* let the writer get into its loop */
+                CHECK(mprotect(pg, 4096, PROT_NONE) == 0,
+                      "mprotect the page PROT_NONE under the writer");
+                waitpid(pid, &st, 0);
+                /* the kernel encodes default-action signal deaths as
+                 * a nonzero exit (thread_exit(-1) -> st=-256), like
+                 * fault_test's expect_fault: the loop cannot exit on
+                 * its own, so ANY exit status means the fault got
+                 * it -- a stale TLB entry instead hangs the child
+                 * (and this waitpid) until the runner's timeout */
+                CHECK(st != 0,
+                      "spinning sharer faults on the PROT_NONE page");
+            }
+            munmap(pg, 4096);
+        }
+    }
 
     if (failures == 0)
         printf("ALL CLONE_VM TESTS PASSED\n");

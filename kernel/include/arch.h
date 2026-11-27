@@ -78,6 +78,22 @@ int arch_ram_bank(int i, uint64 *start, uint64 *end);
  * arch uvmunmap. */
 void arch_tlb_flush_all(void);
 
+/* inter-cpu TLB shootdown (b24): raise the shootdown IPI on one
+ * other cpu. Generic layer serializes with the req/done counters in
+ * kernel/mm/shootdown.c and waits for the flush ack. */
+void arch_ipi_cpu(int cpu);
+
+/* generic shootdown IPI body (local flush + ack): each arch's
+ * interrupt dispatch clears the hardware source FIRST, then calls
+ * this -- a shootdown arriving between the clear and the ack is
+ * re-raised by the sender's IPI, and this cpu's flush/ack covers
+ * every request already counted. */
+void tlb_ipi_intr(void);
+
+/* flush other cpus' cached translations for the mm being dirtied:
+ * called from mm_tlb_dirty() (PTE unmap/rewrite paths) */
+void mm_tlb_shootdown(void);
+
 /* re-arm the next timer tick (tick rate comes from timer.h). SBI
  * set-timer on riscv; the loongarch constant timer is periodic, so
  * it is a no-op there. */

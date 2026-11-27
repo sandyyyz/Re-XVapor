@@ -8,6 +8,7 @@
 #include "arch.h"
 #include "defs.h"
 #include "atomic.h"
+#include "proc.h"
 
 atomic_t g_freecnt = ATOMIC_INIT(0);
 
@@ -316,19 +317,12 @@ void *kalloc(void) {
 /// @param  
 /// @return physical address
 void *kzalloc(void) {
-  struct run *r;
-
-  acquire(&kmem.lock);
-  r = kmem.freelist;
-  if (r)
-    kmem.freelist = r->next;
-  release(&kmem.lock);
-
-  if (r) {
-    memset((char *)r, 0, PGSIZE); // fill with junk
-    atomic_fetch_dec(&g_freecnt);
-  }
-  return (void *)r;
+  /* kalloc already zeroes the page it hands out -- this used to be
+   * a verbatim copy of kalloc's body (pop, memset 0), which also
+   * silently bypassed every diagnostic layered into kalloc's pop
+   * path (the b24-session freelist bitmap never saw kzalloc pages,
+   * making every later free of one look like a double free) */
+  return kalloc();
 }
 
 /** 

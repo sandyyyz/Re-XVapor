@@ -370,6 +370,22 @@ sbi_hart_start(uint64 hartid, uint64 start_addr, uint64 opaque)
     return ret.value;
 }
 
+/* raise SSIP on the harts selected by the mask (a physical
+ * address of an unsigned-long bitmap, hart i = bit i; base 0).
+ * The kernel is identity-mapped, so a kernel address IS the
+ * physical one. Falls back to the legacy 0.1 call when the
+ * firmware predates the sPI extension. */
+static inline void
+sbi_send_ipi(unsigned long *hart_mask)
+{
+    struct sbiret ret = sbi_call(SBI_EXT_IPI, SBI_EXT_IPI_SEND_IPI,
+                                 (uint64)hart_mask, 0,
+                                 0, 0, 0, 0);
+    if (ret.error)
+        sbi_legacy_call(SBI_EXT_0_1_SEND_IPI, (uint64)hart_mask,
+                         0, 0, 0);
+}
+
 static inline void
 sbi_set_timer(uint64 value)
 {
