@@ -60,21 +60,29 @@ int execve(char *path, char **argv, char **envp)
 
   if((f = filealloc()) == 0)
     return -1;
-  if (get_absolute_path(path, myproc()->cinfo->path, abs_path, sizeof(abs_path)) < 0)
-    return -1;
+  if (get_absolute_path(path, myproc()->cinfo->path, abs_path, sizeof(abs_path)) < 0) {
+    /* the filealloc()ed ftable slot was leaked here too -- every
+     * exec of an unresolvable path burned one NFILE slot (the
+     * vfopen failure below already had this fixed) */
+    fileclose(f, 0);
+    return -ENOENT;
+  }
   if((r = ext4_vfopen(f, abs_path, O_RDONLY)) != EOK) {
     /* the filealloc()ed ftable slot was leaked on every failed exec
      * (each exec burns one of the NFILE slots; after NFILE execs the
      * system can no longer open any file) */
     fileclose(f, 0);
-    return -1;
+    return -ENOENT;
   }
-  if(((r = ext4_vfread(f, 0, (uint64) &elf, 0, sizeof(elf), &rcnt)) != EOK) || 
+  if(((r = ext4_vfread(f, 0, (uint64) &elf, 0, sizeof(elf), &rcnt)) != EOK) ||
      (rcnt != sizeof(elf))) {
+    /* errno, not a bare -1 (= EPERM): a short read is a broken
+     * ELF, which is ENOEXEC (the kernel convention is -errno --
+     * see syscall.c) */
     Log("ext4_fread failed %d, rcnt = %d, size of elf == %d", r, rcnt, sizeof(elf));
     ext4_vfclose(f);
     fileclose(f, 0);
-    return -1;
+    return -ENOEXEC;
   }
   if(elf.magic != ELF_MAGIC)
     goto bad;
@@ -243,6 +251,11 @@ int execve(char *path, char **argv, char **envp)
               goto bad;
       }
       ext4_vfclose(interp);
+      /* release the ftable slot too: the success path used to leak
+       * one NFILE slot per DYNAMIC exec (the bad path below always
+       * closed both; this one only closed the ext4 handle) */
+      fileclose(interp, 0);
+      interp = 0;   /* the bad path must not touch it again */
       prog_entry = interp_base + interp_elf.entry;
   } else
       prog_entry = elf.entry;
@@ -374,28 +387,33 @@ int execve(char *path, char **argv, char **envp)
     goto bad;
   
   // now free other threads
-  free_allother_threads_group(t);
   // and transfer trapframe
-  transfer_trapframe(t, pagetable);
-
-  // arguments to user main(argc, argv)
-  // argc is returned via the system call return
-  // value, which goes in a0.
-  t->trapframe->a1 = sp;
-
+  /* ORDERING (the C4 audit): free_allother_threads_group and
+   * transfer_trapframe are the POINT OF NO RETURN -- after the
+   * transfer the trapframe window lives in the NEW pagetable, so a
+   * later goto bad would drop it from the new table while the old
+   * table no longer maps it: the exec-failure return through
+   * usertrapret would write the trapframe at an unmapped VA and
+   * take the kernel down. Every fallible step (the argc push, the
+   * sharer's fresh-mm alloc) now runs BEFORE them, so nothing
+   * below can fail. */
   // push the argc.
   sp -= sizeof(uint64);
   if (sp < stackbase)
-      goto bad;
+    goto bad;
   if (copyout(pagetable, sp, (char *)&argc, sizeof(uint64)) < 0)
-      goto bad;
-      
+    goto bad;
+
+  // arguments to user main(argc, argv): a1 = the argv pointer
+  // array (sp BEFORE the argc push below it)
+  t->trapframe->a1 = sp + sizeof(uint64);
+
   // Save program name for debugging.
   for(last=s=path; *s; s++)
     if(*s == '/')
       last = s+1;
   safestrcpy(p->name, last, sizeof(p->name));
-    
+
   /* Tear down the OLD address space's mmap VMA ranges before
    * switching page tables: fork/clone copy faulted-in VMA pages into
    * the child (proc_copy_vma_pages), and VMA ranges live above p->mm->sz
@@ -409,20 +427,33 @@ int execve(char *path, char **argv, char **envp)
    * (the survivors keep it untouched -- no writeback, no unmap)
    * and gives the exec a fresh private one; an exclusive mm is
    * torn down in place as before */
+  /* the fresh mm is PRE-ALLOCATED here (the last fallible step)
+   * but only SWAPPED IN after transfer_trapframe below: the
+   * transfer reads t->p->mm->pagetable, which must still be the
+   * old (shared) table -- installing the fresh mm first handed
+   * the transfer a NULL pagetable (kerneltrap in walk_span) */
+  struct mm_struct *nmm = 0;
   if(p->mm->refcnt > 1) {
-    struct mm_struct *nmm;
     if((nmm = kmalloc(sizeof(struct mm_struct))) == 0)
       goto bad;   /* nothing torn down yet: the plain bad path frees
-                    the new image's table and files */
+                     the new image's table and files */
     memset(nmm, 0, sizeof(struct mm_struct));
     nmm->refcnt = 1;
     initlock(&nmm->lock, "mm_lock");
-    INIT_LIST_HEAD(&nmm->vma_list);
+    INIT_LIST_HEAD(&nmm->vma_list);   /* VMA list empty: no freeprocvm */
+  }
+
+  free_allother_threads_group(t);
+  transfer_trapframe(t, pagetable);
+
+  /* nothing below can fail: the commit */
+  if(nmm) {
     __sync_fetch_and_add(&p->mm->refcnt, -1);  /* drop the share */
-    p->mm = nmm;          /* VMA list empty: no freeprocvm needed */
+    p->mm = nmm;
   } else {
     freeprocvm(p);
   }
+
 
   // Commit to the user image.
   /* (a CLONE_VM sharer's p->mm is the FRESH one from the branch
@@ -473,7 +504,12 @@ int execve(char *path, char **argv, char **envp)
     ext4_vfclose(interp);
     fileclose(interp, 0);
   }
-  return -1;
+  /* -ENOEXEC (not a bare -1 = EPERM): every way into `bad` is a
+   * broken or non-executable image -- bad header, bad phdrs,
+   * segments that do not fit below the mmap window, argv/envp
+   * that do not fit the 63-page user stack. The early returns
+   * above carry their own -errno (ENOENT/ENOEXEC). */
+  return -ENOEXEC;
 
 }
 

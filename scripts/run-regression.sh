@@ -18,7 +18,7 @@ SMPN="${SMP:-1}"
 # the runner killed QEMU mid-sigwake
 TIMEOUT="${2:-$((300 + 120 * SMPN))}"
 ROOT="$(git rev-parse --show-toplevel)"
-TESTS=(futex_test lifecycle_test panic_test iovec_test dirent_test backlog2_test sigwait_test exec_overlap_test stress_test fault_test pthread_test fp_concur_test ppoll_test shmem_test clone_vm_test clone_flags_test madvise_test asid_test dynamic_test socketpair_test itimer_test fcntl_test sigwake_test tcp_test udp_test)
+TESTS=(futex_test lifecycle_test panic_test iovec_test dirent_test backlog2_test sigwait_test exec_overlap_test exec_fail_test stress_test fault_test pthread_test fp_concur_test ppoll_test shmem_test clone_vm_test clone_flags_test madvise_test asid_test dynamic_test socketpair_test itimer_test fcntl_test sigwake_test tcp_test udp_test)
 BUILD_DIR="$ROOT/user/test/regression/build"
 CMD="$(mktemp /tmp/opencode/cmd-reg.XXXXXX)"
 LOG="$(mktemp /tmp/opencode/qemu-reg.XXXXXX)"
@@ -181,6 +181,7 @@ declare -A MARKERS=(
     [clone_flags_test]="ALL CLONE_FLAGS TESTS PASSED"
     [madvise_test]="ALL MADVISE TESTS PASSED"
     [asid_test]="ALL ASID TESTS PASSED"
+    [exec_fail_test]="ALL EXEC FAIL TESTS PASSED"
     [dynamic_test]="ALL DYNAMIC TESTS PASSED"
     [socketpair_test]="ALL SOCKETPAIR TESTS PASSED"
     [itimer_test]="ALL ITIMER TESTS PASSED"
