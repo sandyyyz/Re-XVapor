@@ -25,11 +25,11 @@ static struct {
 static char digits[] = "0123456789abcdef";
 
 static void
-printint(int xx, int base, int sign)
+printint(int64 xx, int base, int sign)
 {
-  char buf[16];
+  char buf[32];
   int i;
-  uint x;
+  uint64 x;
 
   if(sign && (sign = xx < 0))
     x = -xx;
@@ -58,22 +58,17 @@ printptr(uint64 x)
     consputc(digits[x >> (sizeof(uint64) * 8 - 4)]);
 }
 
-// Print to the console. only understands %d, %x, %p, %s.
-void
-printf(const char *fmt, ...)
+// Print to the console. Understands %d/%i/%u/%x with optional `l`/`ll`
+// length modifiers (%ld, %lu, %lld, %llu, %lx, %llx), plus %zu, %p, %s, %%.
+static void
+vprintf(const char *fmt, va_list ap)
 {
-  va_list ap;
-  int i, c, locking;
+  int i, c, lmod;
   char *s;
-
-  locking = pr.locking;
-  if(locking)
-    acquire(&pr.lock);
 
   if (fmt == 0)
     panic("null fmt");
 
-  va_start(ap, fmt);
   for(i = 0; (c = fmt[i] & 0xff) != 0; i++){
     if(c != '%'){
       consputc(c);
@@ -82,13 +77,61 @@ printf(const char *fmt, ...)
     c = fmt[++i] & 0xff;
     if(c == 0)
       break;
+    lmod = 0;
+    while(c == 'l'){
+      lmod++;
+      c = fmt[++i] & 0xff;
+    }
+    if(c == 0)
+      break;
     switch(c){
     case 'd':
-      printint(va_arg(ap, int), 10, 1);
+    case 'i': {
+      int64 v;
+      if(lmod >= 2)
+        v = va_arg(ap, long long);
+      else if(lmod == 1)
+        v = va_arg(ap, long);
+      else
+        v = va_arg(ap, int);
+      printint(v, 10, 1);
       break;
-    case 'x':
-      printint(va_arg(ap, int), 16, 1);
+    }
+    case 'u': {
+      uint64 v;
+      if(lmod >= 2)
+        v = va_arg(ap, unsigned long long);
+      else if(lmod == 1)
+        v = va_arg(ap, unsigned long);
+      else
+        v = va_arg(ap, unsigned int);
+      printint(v, 10, 0);
       break;
+    }
+    case 'x': {
+      uint64 v;
+      if(lmod >= 2)
+        v = va_arg(ap, unsigned long long);
+      else if(lmod == 1)
+        v = va_arg(ap, unsigned long);
+      else
+        v = va_arg(ap, unsigned int);
+      printint(v, 16, 0);
+      break;
+    }
+    case 'z': {
+      uint64 v;
+      if(lmod >= 2)
+        v = va_arg(ap, unsigned long long);
+      else if(lmod == 1)
+        v = va_arg(ap, unsigned long);
+      else
+        v = va_arg(ap, size_t);
+      printint(v, 10, 0);
+      if((fmt[i+1] & 0xff) == 'u')
+        i++;
+      break;
+    }
     case 'p':
       printptr(va_arg(ap, uint64));
       break;
@@ -108,6 +151,20 @@ printf(const char *fmt, ...)
       break;
     }
   }
+}
+
+void
+printf(const char *fmt, ...)
+{
+  va_list ap;
+  int locking;
+
+  locking = pr.locking;
+  if(locking)
+    acquire(&pr.lock);
+
+  va_start(ap, fmt);
+  vprintf(fmt, ap);
   va_end(ap);
 
   if(locking)
@@ -115,11 +172,15 @@ printf(const char *fmt, ...)
 }
 
 void
-panic(char *s)
+panic(const char *fmt, ...)
 {
+  va_list ap;
+
   pr.locking = 0;
   printf("panic: ");
-  printf(s);
+  va_start(ap, fmt);
+  vprintf(fmt, ap);
+  va_end(ap);
   printf("\n");
   panicked = 1; // freeze uart output from other CPUs
   arch_shutdown(0);

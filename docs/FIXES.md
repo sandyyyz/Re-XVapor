@@ -1982,3 +1982,22 @@ loongarch trapframes ride the kstack: tf_retarget is a no-op there.
 ## Verification
 riscv SMP=1 214/214, SMP=2 214/214; loongarch SMP=1 214/214,
 SMP=2 214/214. ALL GREEN (204 checks + clone_vm_test's 10).
+
+# b19 (roadmap C1): variadic panic + printf length modifiers
+
+The kernel printf understood %d/%x/%p/%s only, and panic() took a
+bare string (b16's debugging hit this: spinlock names had to be
+printed with a separate printf). kernel/lib/printf.c now:
+
+- parses an optional `l`/`ll` length modifier: %ld %lu %lx %lld
+  %llu %llx, plus plain %u and %i, and %zu (consumes a trailing
+  `u`, matching the common %zu spelling).
+- printint works on int64/uint64 (a %lu of 2^32 used to print 0).
+- the format loop moved into a static vprintf(fmt, ap); printf is
+  a thin wrapper; panic(const char *fmt, ...) formats through it
+  (defs.h and printf.h updated -- lwext4's build sees both).
+
+Boot-time self-test verified every specifier on riscv
+(d/i/u/lu/llu/x/lx/llx/zu/p/s) plus panic("...%d %s %lu", ...)
+before the change was reverted. Verification: riscv SMP=1/2 and
+loongarch SMP=1/2 each 214/214, ALL GREEN.

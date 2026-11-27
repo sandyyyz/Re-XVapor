@@ -87,7 +87,7 @@ int pipewrite(struct pipe *pi, int user_src, uint64 addr, int n);
 
 // printf.c
 void            printf(const char*, ...);
-void            panic(char*) __attribute__((noreturn));
+void            panic(const char*, ...) __attribute__((noreturn));
 void            printfinit(void);
 
 // proc.c
