@@ -201,6 +201,9 @@ csr_write(uint64 reg, uint64 v)
 #define EXTIOI_IOCSR_BASE   0x1400
 #define EXTIOI_ENABLE(i)    (EXTIOI_IOCSR_BASE + 0x200 + (i) * 4) /* 256 bits */
 #define EXTIOI_COREISR(i)   (EXTIOI_IOCSR_BASE + 0x400 + (i) * 4) /* per-cpu status: write-1-clear */
+/* coremap: one BYTE per line (4 lines per 4-byte register), the
+ * byte is a cpu bitmap -- QEMU targets ctz(byte) (b22 routing) */
+#define EXTIOI_COREMAP(i)   (EXTIOI_IOCSR_BASE + 0x800 + (i) * 4)
 
 /* extioi lines we route (== pch_pic lines; plicinit enables them) */
 #define IRQ_UART    2  /* ns16550 (GSI 66) */

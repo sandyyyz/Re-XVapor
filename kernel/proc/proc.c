@@ -186,11 +186,15 @@ itimer_tick(uint now)
     if(fire && leader) {
       siginfo_t info;
       signal_info_init(SIGALRM, &info, 1);
-      acquire(&leader->lock);
+      /* b22 deadlock fix: NOT under leader->lock. signal_send takes
+       * the target's sig_pending.siglock; a target blocked in
+       * sigsuspend/sigtimedwait holds that siglock and is itself
+       * acquiring t->lock inside thread_sleep -- holding t->lock here
+       * is the exact AB-BA (both harts spin in acquire, interrupts
+       * off, ticks frozen) that hung sigwake_test's blocking cases
+       * on SMP builds. The send needs no t->lock at all (the
+       * siglock serializes the queue; see thread_send_signal). */
       thread_send_signal(leader, &info);
-      release(&leader->lock);
-      /* wake outside the leader's lock (thread_send_signal would
-       * re-acquire it -- same pattern as proc_exit's SIGCHLD) */
       thread_try_wakeup(leader);
     }
   }
@@ -228,9 +232,8 @@ itimer_cpu_tick(struct proc *p, int in_user)
   if(sig && leader) {
     siginfo_t info;
     signal_info_init(sig, &info, 1);
-    acquire(&leader->lock);
+    /* NOT under leader->lock -- see itimer_tick's deadlock note */
     thread_send_signal(leader, &info);
-    release(&leader->lock);
     thread_try_wakeup(leader);
   }
 }
@@ -1104,11 +1107,11 @@ void proc_exit(int status)
   siginfo_t info;
   struct proc *pp = p->parent;
   signal_info_init(SIGCHLD, &info, 1);
-  acquire(&pp->tg.group_leader->lock);
+  /* NOT under the leader's lock -- see itimer_tick's deadlock note
+   * (the old comment about waking outside the lock was this same
+   * bug, half-fixed: the send itself took the siglock while we held
+   * t->lock) */
   thread_send_signal(pp->tg.group_leader, &info); // send SIGCHLD to the group leader thread
-  release(&pp->tg.group_leader->lock);
-  /* wake the (likely waiting) leader -- outside its lock: waking from
-   * inside thread_send_signal re-acquired t->lock and panicked */
   thread_try_wakeup(pp->tg.group_leader);
 
   release(&wait_lock);
@@ -1399,9 +1402,11 @@ void proc_sendsignal_all_thread(struct proc *p, sig_t signo, int opt) {
   list_for_each_entry_safe(t_cur, t_tmp, &p->tg.threads, threads) {
       signal_info_init(signo, &info, opt);
 
-      acquire(&t_cur->lock);
+      /* NOT under t_cur->lock -- see itimer_tick's deadlock note:
+       * a target blocked in sigsuspend/sigtimedwait holds its
+       * siglock while acquiring t->lock in thread_sleep, so taking
+       * t->lock -> siglock here deadlocked both harts */
       thread_send_signal(t_cur, &info);
-      release(&t_cur->lock);
       thread_try_wakeup(t_cur);
 
       // one thread may wait for the sig

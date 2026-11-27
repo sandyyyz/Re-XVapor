@@ -2072,3 +2072,57 @@ madvise_test (the 24th regression test): anon DONTNEED -> zeros and
 a still-usable mapping, private-file DONTNEED -> the file content
 returns, WILLNEED prefault, ENOMEM/EINVAL error paths. Verification:
 riscv SMP=1/2 and loongarch SMP=1/2 each 252/252, ALL GREEN.
+
+# b22 (roadmap B2 + a signal SMP deep-fix): extioi routing + the sigwake hang
+
+## extioi interrupt routing balance (loongarch)
+The extioi default coremap routed every device line to cpu0. The
+per-cpu plicinithart now claims the PCIe INTx group (the virtio
+disk) on the FIRST secondary core that comes online: the boot core
+keeps console/timer/scheduler work, the disk IRQ load moves off it
+(extioi_route_line patches the byte-per-line cpu bitmap at
+EXTIOI_COREMAP -- QEMU targets ctz(byte); the register layout was
+verified against QEMU 8.2's hw/intc/loongarch_extioi.c). A CPUS=1
+run has no secondary, nobody claims, and the default cpu0 routing
+stands. The per-cpu IOCSR COREISR view means the dispatch loop on
+the secondary reads its own row unchanged.
+
+## the sigwake hang: two races in the signal path (both arches)
+sigwake_test's blocking cases (pipe read/write, sigsuspend,
+sigtimedwait) hung the SMP=2 suite intermittently (~40% of boots,
+killed by the runner timeout mid-test). Reproduced in isolation
+(loops of /sigwake_test on a fresh image) and dumped the harts via
+the QEMU monitor unix socket + nm resolution of the stacks:
+
+1. AB-BA DEADLOCK: the child blocked in sys_rt_sigsuspend holds
+   t->sig_pending.siglock and acquires t->lock inside thread_sleep;
+   the killer (kill -> proc_sendsignal_all_thread) held t_cur->lock
+   and acquired the same thread's siglock inside signal_send. Both
+   harts spun in acquire() with interrupts off (ticks frozen, the
+   one-tick sleep backstops dead too). thread_send_signal's comment
+   already forbade holding t->lock for the WAKE half of the send --
+   the send half had the same bug all along. Fix: thread_send_signal
+   is now called WITHOUT t->lock at all five sites (itimer_tick,
+   itimer_cpu_tick, proc_exit's SIGCHLD, proc_sendsignal_all_thread,
+   thread_kill); the siglock serializes the queue, t->lock was never
+   needed. 48/48 clean loops after this alone.
+
+2. LOST WAKEUP: a signaller that ran between a sleeper's last
+   condition check (signal_intr_pending in the pipe loops) and its
+   SLEEPING registration saw a non-SLEEPING thread and did nothing;
+   the sleeper then slept with a pending signal nobody would
+   deliver -- FOREVER on un-timeout sleeps (pipes, sleeplocks).
+   thread_sleep now re-checks t->pending_cnt AFTER the SLEEPING
+   registration, under t->lock (the Dekker pairing with the
+   signaller's pending store before its t->lock acquire: either the
+   sleeper sees the count, or the signaller saw TCB_SLEEPING and
+   woke it). The abort path detaches from the SLEEPING queue and
+   goes back to RUNNING directly -- tcb_q_change_state(TCB_RUNNING)
+   pushed the on-cpu thread into a state queue and a second cpu
+   dispatched it too (double-run, corrupted contexts, kerneltrap
+   page faults at user PCs); the scheduler's own pop->RUNNING
+   handoff is the model. 72/72 clean loops after both.
+
+Verification: riscv SMP=1/2 and loongarch SMP=1/2 each 252/252,
+ALL GREEN, plus an extra riscv SMP=2 full-suite run to watch the
+flaky path.

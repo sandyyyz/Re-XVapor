@@ -166,11 +166,34 @@ plicinit(void)
                 (0xfu << IRQ_PCIE0));
 }
 
-/* per-cpu: nothing more (the extioi COREISR view and ECFG are set
- * up in trapinithart; the shared extioi/pch_pic state in plicinit) */
+/* per-cpu: a secondary core coming online claims the PCIe INTx
+ * group's device interrupts: the boot core keeps the console,
+ * timer and scheduler work, and the disk IRQ load moves off it
+ * (b22: the extioi default coremap routes everything to cpu0).
+ * On a single-cpu run nobody claims the group and it stays on
+ * cpu0, so a CPUS=1 build is unaffected. */
+static int intx_claimed;
+
+/* route one extioi line to a cpu: coremap is a byte-per-line cpu
+ * bitmap packed 4 lines per 4-byte register -- read-modify-write
+ * the word and patch our byte (QEMU targets ctz(byte)) */
+static void
+extioi_route_line(int line, int cpu)
+{
+  uint64 addr = EXTIOI_COREMAP(line >> 2);
+  uint32 v = iocsr_read32(addr);
+  v &= ~(0xffu << ((line & 3) * 8));
+  v |= 1u << (cpu + (line & 3) * 8);
+  iocsr_write32(addr, v);
+}
+
 void
 plicinithart(void)
 {
+  if(cpuid() != 0 && __sync_lock_test_and_set(&intx_claimed, 1) == 0) {
+    for(int i = 0; i < 4; i++)
+      extioi_route_line(IRQ_PCIE0 + i, cpuid());
+  }
 }
 
 /* dispatch one round of external interrupts: read this cpu's extioi

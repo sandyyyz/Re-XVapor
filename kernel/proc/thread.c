@@ -348,6 +348,36 @@ thread_sleep(void *chan, struct spinlock *lk, __nullable const struct timespec *
     t->timeout = tmo;
   // p->state = SLEEPING;
   tcb_q_change_state(t, TCB_SLEEPING);
+  /* b22 lost-wakeup fix: re-check for a pending signal AFTER the
+   * SLEEPING registration is visible under t->lock. A signaller that
+   * ran between the caller's last condition check and this point
+   * set t->pending_cnt and saw a non-SLEEPING thread (its
+   * thread_try_wakeup was a no-op) -- without this re-check the
+   * sleeper could block FOREVER on an un-timeout sleep (pipes,
+   * sleeplocks) with a pending signal nobody would deliver.
+   * pending_cnt is the lock-free superset of "an interrupt-grade
+   * signal waits"; a false positive just costs the caller's
+   * re-check loop one extra spin (every thread_sleep caller loops
+   * on its condition). The Dekker pairing: the signaller's
+   * pending_cnt store precedes its t->lock acquire (try_wakeup),
+   * this load follows our t->lock acquire -- one of the two t->lock
+   * sections is ordered after the other, so either we see the count
+   * here, or the signaller saw TCB_SLEEPING and woke us. */
+  if(t->pending_cnt != 0) {
+    /* abort the sleep: detach from the SLEEPING queue and go back to
+     * RUNNING directly -- NOT via tcb_q_change_state (it would push
+     * this thread into a state queue, and a queued RUNNING thread
+     * gets dispatched by a second cpu too: two harts inside one
+     * context corrupt it and the kerneltrap page faults follow).
+     * This mirrors the scheduler's own pop->RUNNING handoff. */
+    queue_remove_atomic(g_tcb_queues[TCB_SLEEPING], (void *)t);
+    tcb_change2_running(t);
+    t->chan = 0;
+    t->timeout = 0;
+    release(&t->lock);
+    acquire(lk);
+    return;
+  }
   // sched();
   thread_sched();
   // Tidy up.
@@ -546,9 +576,13 @@ int thread_kill(int tid, sig_t sig) {
     for(t = tcb_pool; t < &tcb_pool[NTHREADS]; t++) {
         acquire(&t->lock);
         if(t->tid == tid) {
+            /* release before the send: signal_send takes the target's
+             * siglock, and a sigsuspend/sigtimedwait sleeper holds that
+             * siglock while acquiring t->lock -- see itimer_tick's
+             * deadlock note in proc.c */
+            release(&t->lock);
             signal_info_init(sig, &info, 0);
             thread_send_signal(t, &info);
-            release(&t->lock);
             /* wake the target if it sleeps on the signal channel --
              * outside t->lock (see thread_send_signal) */
             acquire(&t->sig_pending.siglock);
