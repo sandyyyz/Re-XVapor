@@ -955,21 +955,29 @@ int do_clone(int flags, uint64 stack, uint64 ptid, uint64 tls, uint64 ctid)
   /*
     create a process
   */
-  if((flags & CLONE_VM) && !(flags & CLONE_VFORK)) {
+  int shared_mm = 0;   /* the CLONE_VM share path was taken (below) */
+  if(flags & CLONE_VM) {
     /* b18: cross-process CLONE_VM -- the child shares the WHOLE mm
      * (pagetable, VMA list, lock, asid, tlb_gen), like Linux. The
-     * last user tears it down in proc_exit. A stack argument is
-     * REQUIRED: without one the child would run on the very pages
-     * of the parent's stack (same pagetable, same saved sp).
-     * CLONE_THREAD implies CLONE_VM but is handled by the
-     * in-process branch far above; CLONE_VM|CLONE_VFORK keeps its
-     * fork-copy semantics (see below). */
-    if(stack == 0) {
+     * last user tears it down in proc_exit. Without CLONE_VFORK a
+     * stack argument is REQUIRED: without one the child would run
+     * on the very pages of the parent's stack (same pagetable, same
+     * saved sp) while the parent keeps running.
+     * CLONE_VM|CLONE_VFORK (true vfork, b29) takes this same share
+     * and MAY pass no stack: the child runs on the parent's own
+     * user stack, which is exactly the vfork contract -- the parent
+     * is suspended below until the child execs (its exec detaches
+     * it from this shared mm; the parent's image survives intact,
+     * b18) or exits, and the child is contractually limited to
+     * exec/exit. CLONE_THREAD implies CLONE_VM but is handled by
+     * the in-process branch far above. */
+    if(stack == 0 && !(flags & CLONE_VFORK)) {
       release(&t->lock);
       freeproc(np);
       release(&np->lock);
       return -EINVAL;
     }
+    shared_mm = 1;
     /* the allocproc-made mm is switched out for a share of the
      * parent's -- keep the pointer so the old one can be freed
      * after the trapframe re-target */
@@ -1028,21 +1036,12 @@ int do_clone(int flags, uint64 stack, uint64 ptid, uint64 tls, uint64 ctid)
      * child exactly as to a fork child */
     goto share_done;
   }
-  /* CLONE_VM|CLONE_VFORK (glibc posix_spawn and vfork(2)) is served
-   * as a PLAIN FORK: the child gets a COPY of the address space
-   * instead of a shared one. That is semantically safe for the only
-   * producers of this flag pair:
-   *  - glibc's __spawnix child trampoline runs on a stack inside the
-   *    parent's image and only does fd/sigmask setup and execve
-   *    before returning to the kernel -- all on its own copy, which
-   *    a fork provides verbatim;
-   *  - a real vfork() caller is contractually limited to execve or
-   *    _exit, the classic "copy semantics" vfork implementation.
-   * The parent does not need suspending either: with a copy there is
-   * nothing shared to race on, and posix_spawn's parent-side
-   * cleanup (waitpid) treats the child like any fork.
-   * CLONE_VFORK alone (without CLONE_VM) is folded in here too --
-   * same reasoning, minus the sharing. */
+  /* the fork-COPY path: plain fork(), and CLONE_VFORK WITHOUT
+   * CLONE_VM (folded here -- nothing is shared, so there is
+   * nothing to suspend the parent for; no producer in the wild
+   * sends that pair). CLONE_VM|CLONE_VFORK never reaches here:
+   * it takes the share above and suspends the parent in the tail
+   * (b29). */
   if(uvmcopy(p->mm->pagetable, np->mm->pagetable, p->mm->sz) < 0){
     release(&t->lock);
     freeproc(np);
@@ -1108,6 +1107,31 @@ share_done:
   acquire(&t->lock);
   tcb_q_change_state(t, TCB_RUNNABLE);
   release(&t->lock);
+
+  /* true vfork (b29): the parent is SUSPENDED here -- the child
+   * runs on the parent's own stack/pages (shared mm, possibly no
+   * stack argument) and must be the only one touching them until
+   * it execs or exits. Sleep on OUR OWN chan exactly like waitpid
+   * does: the child's exec-detach (exec.c) and its exit both
+   * wakeup_chan(their parent) while holding wait_lock, so the
+   * condition check and the sleep registration below cannot lose
+   * a wake (the waker either sees us SLEEPING or we see the
+   * condition change -- the waitpid discipline).
+   * Resumed on: the child's exec (its mm became a fresh one, our
+   * image survives untouched -- the b18 detach), or its exit
+   * (ZOMBIE; the mm share simply drops). */
+  if(shared_mm && (flags & CLONE_VFORK)) {
+    /* wait_one's discipline (NOT xv6's): thread_sleep RETURNS WITH
+     * wait_lock re-acquired -- take the lock ONCE and let every
+     * sleep return re-take it (a fresh acquire per loop iteration
+     * double-acquires and panics) */
+    acquire(&wait_lock);
+    while(!(np->state == ZOMBIE || np->state == UNUSED ||
+            np->mm != p->mm)) {
+      thread_sleep(p, &wait_lock, NULL);
+    }
+    release(&wait_lock);
+  }
 
   return pid;
 

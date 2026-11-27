@@ -10,9 +10,13 @@ one commit per batch, docs/FIXES.md entry with every batch.
   stubs (kernel/proc/proc.c). Share fs_struct / the fd table with
   reference counting, following the CLONE_SIGHAND pattern (sigs).
   Real software (busybox spawn, container runtimes) uses them.
-- **A2. true vfork** -- CLONE_VM|CLONE_VFORK is served as a plain
-  fork-copy today (documented in do_clone). Real semantics: the
-  parent suspends until the child execs or exits (completion).
+- **A2. true vfork** -- CLONE_VM|CLONE_VFORK takes the b18 mm [DONE b29]
+  share (no address-space copy at all now) and the parent
+  suspends in do_clone until the child execs (the b18 detach
+  leaves the parent's image intact) or exits; a stack argument is
+  no longer required (the child runs on the parent's own stack --
+  the vfork contract). Suspension follows the waitpid
+  discipline: condition check and wakeup both under wait_lock.
   Main win: one page-table copy saved on posix_spawn paths.
 - **A3. madvise(2)** -- returns ENOSYS today. At minimum [DONE b22]
   MADV_DONTNEED (drop lazily-untouched pages) / MADV_WILLNEED.
@@ -41,9 +45,9 @@ one commit per batch, docs/FIXES.md entry with every batch.
 - **C1. variadic panic + printf %lu/%llu** -- printf only [DONE b19]
   understands %d/%x/%p/%s (kernel/lib/printf.c); panic takes no
   format arguments (hit it in b16's debugging).
-- **C2. shmem large-mapping cap** -- the page-pointer array is a
-  one-page kmalloc: ~500 pages (2MB) per shared mapping
-  (kernel/include/mmap.h; SHMEM_MAX_PAGES is aspirational).
+- **C2. shmem large-mapping cap** -- landed with the two-level [DONE b9-4]
+  directory array (ppdir) in b9-4: SHMEM_MAX_PAGES=1<<20,
+  exercised by shmem_test's 600-page cross-directory case.
 - **C3. kstack pool sizing** -- loongarch's pool is a hard global
   NTHREADS=64 stacks.
 - **C4. exec early-failure path audit** -- b18 fixed the sharer's [DONE b26]

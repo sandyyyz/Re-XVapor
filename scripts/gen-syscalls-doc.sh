@@ -44,7 +44,7 @@ is arch-neutral by construction (numbers shared by kernel and
 userland from this one table).
 
 HEADER
-emit "$process" "## Process / threads / identity" "The clone(2) flag set (CLONE_VM shares the mm, CLONE_FILES the fd table, CLONE_FS the cwd; CLONE_VFORK is still a fork-copy -- see the roadmap); identity stubs are fixed-value (single-user)."
+emit "$process" "## Process / threads / identity" "The clone(2) flag set (CLONE_VM shares the mm, CLONE_FILES the fd table, CLONE_FS the cwd; CLONE_VM|CLONE_VFORK is true vfork: the shared mm plus the parent suspended until the child execs or exits); identity stubs are fixed-value (single-user)."
 emit "$mem" "## Memory" "The mmap family: VMAs, shmem-backed MAP_SHARED, mprotect's ownership rules (shmem detach, file writeback), madvise DONTNEED/WILLNEED, and futex."
 emit "$signal" "## Signals" "sigaction/rt_sigprocmask based delivery; sigreturn through the sigret trampoline; rt_sigsuspend/sigtimedwait blocking."
 emit "$fd" "## File descriptors / IO" "openat-era interface; iov batches; sendfile; fcntl locks; ioctl."

@@ -111,4 +111,10 @@ void proc_sendsignal_all_thread(struct proc *p, sig_t signo, int opt);
 void itimer_tick(uint now);
 void itimer_cpu_tick(struct proc *p, int in_user);
 
+/* proc.c: the process-reaping lock -- held across a parent's
+ * child-state/exit-condition change and its sleeper wakeup (waitpid,
+ * and the vfork parent suspended in do_clone, b29), and across the
+ * child's exec-detach (exec.c) */
+extern struct spinlock wait_lock;
+
 #endif

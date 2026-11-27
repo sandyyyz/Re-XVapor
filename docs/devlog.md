@@ -107,6 +107,19 @@ timeline
 - ASID 池耗尽回收：stop-the-world 重编号活 mm，不再永久降级 asid 0
 - 回归矩阵扩至 25 项测试 / 266 检查点，四组合全绿
 
+### 阶段十：exec 审计、IPI 交付与真 vfork（b26–b29）
+- exec 早期失败路径审计：ftable 槽泄漏、动态 exec 的 NFILE 泄漏、
+  trapframe 迁移后的崩溃窗口（huge-argv 在最后一步失败会走已断链的
+  返回路径）——重排为"全部可失败步骤先于 free+transfer"
+- riscv IPI 交付修复：OpenSBI 1.3 的 sPI 返回 SBI_SUCCESS 但不投递，
+  改 legacy 0.1 send_ipi 优先（教训：timer tick 是 lazy backstop，
+  会把死 IPI 伪装成绿矩阵——回归现查 "ack timeout" WARN 计数）
+- 真 vfork（A2）：CLONE_VM|CLONE_VFORK 走 b18 共享（零拷贝）、
+  允许 stack==0（子进程跑在父栈上即契约本身）、父进程按 waitpid
+  纪律在 do_clone 内挂起至子 exec（b18 分离，父映像完好）或退出；
+  thread_sleep 返回时重新持有传入锁（非 xv6 约定）是循环写法的坑
+- 回归矩阵 26 项测试 / 282 检查点，四组合全绿 + 0 WARN
+
 ---
 
 ### 3. 架构设计（System Architecture）

@@ -2298,3 +2298,55 @@ All four matrix runs now finish with ZERO Warn lines.
 Verification: riscv SMP=1/2 and loongarch SMP=1/2 each 277/277,
 ALL GREEN, 0 shootdown Warns; the riscv SMP=2 mini-boot that
 previously Warned on every shootdown (2/2 runs) is now clean.
+
+## b29 -- true vfork (A2): CLONE_VM|CLONE_VFORK shares the mm and suspends the parent
+
+do_clone served CLONE_VM|CLONE_VFORK (glibc vfork(2), posix_spawn) as
+a plain fork-COPY: semantically safe but it paid a full page-table
+copy on every posix_spawn, and glibc's vfork() contract (child runs on
+the parent's own stack, parent suspended) was not honored.
+
+Now the pair takes the b18 cross-process CLONE_VM share -- zero
+copy -- and two vfork specifics:
+
+- stack==0 is now ALLOWED for CLONE_VM|CLONE_VFORK (rejected before):
+  the child runs on the parent's own user stack, which is the
+  documented vfork contract; safe only because the parent is
+  suspended (below). CLONE_VM without CLONE_VFORK still requires a
+  stack (the parent keeps running).
+- after the common tail the PARENT SUSPENDS inside do_clone until
+  the child execs or exits, exactly wait_one's sleep discipline:
+  condition check and sleep under wait_lock, and BOTH wakers -- the
+  child's exec detach (exec.c swaps in the fresh mm and
+  thread_wakeup_chan(p->parent)) and its exit (proc_exit's existing
+  ZOMBIE-under-wait_lock wakeup) -- hold wait_lock across the
+  condition change and the wakeup, so no wake can be lost.
+
+The exec-detach wake means a vfork parent resumes with its image
+INTACT: the child's exec gives the child a fresh private mm (b18)
+and the parent keeps the old shared one (refcnt drops to 1).
+
+Bug hit on the way (the panic that shaped the loop): thread_sleep
+does NOT follow the xv6 convention -- it RE-ACQUIRES the passed
+lock before returning (both the normal wake path and the b22
+signal-abort path end with acquire(lk)). A suspension loop that
+re-acquired wait_lock at the top of every iteration double-acquired
+on the second pass and panicked ("panic: acquire", caught by the
+regression's clone_vm_test). wait_one's shape (acquire once, sleep
+in a while, release after) is the required idiom here.
+
+clone_vm_test case 7 drives vfork() itself: the child's writes are
+visible in the parent (shared mm, not a copy -- a fork-copy would
+fail this), the parent measures ~10 ticks of suspension while the
+child sleeps (sleep(1) is 10 ticks in this kernel), the child
+execs /bin/true and the parent's memory survives the exec. All the
+parent's post-vfork state lives in .data: the child's libc calls
+trash the shared user stack, so parent stack frames do not survive
+(the classic vfork constraint -- and the test proves the sharing
+this way too).
+
+CLONE_VFORK without CLONE_VM stays folded into the fork-copy path
+(nothing shared, nothing to suspend for; no wild producer).
+
+Verification: riscv SMP=1/2 and loongarch SMP=1/2 each 282/282
+(277 + 5 new vfork checks), ALL GREEN, 0 "ack timeout" Warns.

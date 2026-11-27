@@ -137,7 +137,7 @@ Re-XVapor 采用经典的宏内核结构，所有核心服务（进程调度、�
 │   ├── init/               # 用户空间初始化程序（init）
 │   ├── lib/                # 用户态兼容库
 │   ├── src/                # 普通用户程序
-│   └── test/               # 测试（regression/ 下 25 项回归测试源码）
+│   └── test/               # 测试（regression/ 下 26 项回归测试源码）
 
 ````
 
@@ -233,13 +233,13 @@ Re-XVapor 采用经典的宏内核结构，所有核心服务（进程调度、�
   ➤ 顺带定位并修复真 bug：mprotect(PROT_NONE) 的 PERM_DROP 双释放 shmem 页（freelist 双挂 → 活页被当空闲页弹出）
 - [x] ASID 池回收（b25，路线图 B3）
   ➤ 耗尽时 stop-the-world（IPI park 全部 cpu + 全 TLB flush）→ 无锁重编号活 mm + bump tlb_gen → 恢复；不再永久降级 asid 0
-- [x] 回归矩阵 4/4 全绿：**riscv/loongarch × SMP=1/2 各 266/266**（25 项测试）
+- [x] 回归矩阵 4/4 全绿：**riscv/loongarch × SMP=1/2 各 282/282**（26 项测试）
 
 ---
 
 ### 长期目标
 
-- ☐ 真 `vfork`（`CLONE_VM|CLONE_VFORK` 挂起父进程至 child exec/exit）与 `epoll` —— 见 [ROADMAP](docs/ROADMAP.md)（A2 及 C2–C4 基础设施项）
+- ☑ ~~真 `vfork`（`CLONE_VM|CLONE_VFORK` 共享 mm + 父进程挂起至 child exec/exit，b29）~~；`epoll` 仍缺 —— 见 [ROADMAP](docs/ROADMAP.md)（剩 C3）
 - ☑ ~~SMP 深水区：TLB shootdown IPI、中断路由均衡、ASID 池回收~~（b24/b25 完成）
 - ☐ 实现完整的 TCP/IP 网络协议栈（或集成 lwIP）
 - ☐ 移植到真实硬件（如 FPGA + RISC-V SoC）
@@ -286,7 +286,7 @@ make qemu SMP=1 CPUS=2         # 双核
 ### 自动化回归（推荐）
 
 ```bash
-scripts/run-regression.sh                    # RISC-V，25 项测试 / 266 检查点
+scripts/run-regression.sh                    # RISC-V，26 项测试 / 282 检查点
 ARCH=loongarch scripts/run-regression.sh     # LoongArch
 SMP=2 scripts/run-regression.sh              # 双核（两种架构均可组合）
 ```

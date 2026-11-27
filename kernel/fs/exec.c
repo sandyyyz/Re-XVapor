@@ -448,8 +448,18 @@ int execve(char *path, char **argv, char **envp)
 
   /* nothing below can fail: the commit */
   if(nmm) {
+    /* the fresh mm goes in under wait_lock and wakes the parent:
+     * a vfork parent (b29) is sleeping on its own chan waiting for
+     * exactly this detach -- the waitpid discipline (condition
+     * change and wakeup under the same lock the sleeper checks
+     * under, no lost wake). Harmless for ordinary sharers: waking
+     * a chan with no sleeper is free, and a waitpid sleeper on the
+     * same chan just re-checks and sleeps again. */
+    acquire(&wait_lock);
     __sync_fetch_and_add(&p->mm->refcnt, -1);  /* drop the share */
     p->mm = nmm;
+    thread_wakeup_chan(p->parent);
+    release(&wait_lock);
   } else {
     freeprocvm(p);
   }

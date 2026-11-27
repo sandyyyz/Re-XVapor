@@ -9,7 +9,7 @@ is arch-neutral by construction (numbers shared by kernel and
 userland from this one table).
 
 ## Process / threads / identity
-The clone(2) flag set (CLONE_VM shares the mm, CLONE_FILES the fd table, CLONE_FS the cwd; CLONE_VFORK is still a fork-copy -- see the roadmap); identity stubs are fixed-value (single-user).
+The clone(2) flag set (CLONE_VM shares the mm, CLONE_FILES the fd table, CLONE_FS the cwd; CLONE_VM|CLONE_VFORK is true vfork: the shared mm plus the parent suspended until the child execs or exits); identity stubs are fixed-value (single-user).
 | 1 | `fork` |
 | 3 | `wait` |
 | 160 | `uname` |

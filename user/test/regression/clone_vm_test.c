@@ -67,6 +67,21 @@ static int prot_fn(void *arg)
     _exit(42);      /* not reached: survived means a stale TLB entry */
 }
 
+/* vfork state: all of it lives in .data because the vfork child
+ * runs on the parent's own user stack -- the parent's stack frames
+ * do not survive the child (b29) */
+static volatile int vfork_wrote;
+static volatile unsigned long vfork_t0, vfork_t1;
+static volatile pid_t vfork_pid;
+static int vfork_st;
+
+/* uptime is syscall 14 on our (xv6-style low numbers) table -- the
+ * regression tests link glibc, which does not wrap it */
+static long kuptime(void)
+{
+    return syscall(14);
+}
+
 int main(void)
 {
     static int shared;
@@ -167,6 +182,42 @@ int main(void)
             }
             munmap(pg, 4096);
         }
+    }
+
+    /* 7. true vfork (b29): CLONE_VM|CLONE_VFORK shares the mm and
+     * suspends the parent until the child execs or exits. The
+     * child runs on the parent's OWN user stack (no stack
+     * argument), so after vfork() returns the parent trusts NO
+     * stack state -- everything the parent needs afterwards lives
+     * in .data (the child's libc frames trashed the stack) */
+    {
+        vfork_wrote = 0;
+        vfork_t0 = kuptime();
+        vfork_pid = vfork();
+        if (vfork_pid == 0) {
+            /* the child: the parent is suspended; contractually
+             * limited to exec/exit (the sleep is only to keep the
+             * parent suspended long enough to measure) */
+            vfork_wrote = 42;
+            sleep(1);
+            vfork_wrote = 99;    /* the parent must see THIS, not 42 */
+            execl("/bin/true", "true", (char *)0);
+            _exit(1);             /* exec failed */
+        }
+        vfork_t1 = kuptime();
+        CHECK(vfork_pid > 0, "vfork() returns a child pid");
+        CHECK(vfork_wrote == 99,
+              "child's last write visible (shared mm, parent ran after it)");
+        /* sleep(1) is 10 ticks in this kernel: the parent must have
+         * missed at least that many while suspended -- an unsuspended
+         * parent resumes within a tick or two of the clone */
+        CHECK(vfork_t1 - vfork_t0 >= 9,
+              "parent was suspended while the child ran (sleep 1 = 10 ticks)");
+        waitpid((pid_t)vfork_pid, &vfork_st, 0);
+        CHECK(WIFEXITED(vfork_st) && WEXITSTATUS(vfork_st) == 0,
+              "vfork child exec'ed /bin/true and exited 0");
+        /* the parent's mm survived the child's exec untouched */
+        CHECK(shared == 42, "parent memory intact after the vfork exec");
     }
 
     if (failures == 0)
