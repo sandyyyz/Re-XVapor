@@ -94,6 +94,15 @@ void tlb_ipi_intr(void);
  * called from mm_tlb_dirty() (PTE unmap/rewrite paths) */
 void mm_tlb_shootdown(void);
 
+/* stop-the-world for the ASID pool reclaim (b25): park every other
+ * online cpu inside the shootdown IPI handler, each with its TLB
+ * flushed, so the caller (ASID renumber) is the only runner.
+ * mm_tlb_stop_world returns -1 (world resumed, nothing changed)
+ * if a cpu would not park within the bounded wait; on 0 the
+ * caller MUST call mm_tlb_resume_world when done. */
+int mm_tlb_stop_world(void);
+void mm_tlb_resume_world(void);
+
 /* re-arm the next timer tick (tick rate comes from timer.h). SBI
  * set-timer on riscv; the loongarch constant timer is periodic, so
  * it is a no-op there. */

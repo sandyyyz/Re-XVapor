@@ -126,15 +126,85 @@ struct proc proc[NPROC];
 uint64 mm_next_id = 1;
 
 /* hardware ASID allocator: monotonic until the hardware pool is
- * exhausted, then degrade to 0 (every usertrapret flushes -- the
- * pre-b17 behavior). ASID 0 is RESERVED for degraded mms: real
- * allocations start at 1. The hardware width is read from CSR ASID
- * (bits 63:32, ASIDBITS) -- cached here after the first call. */
+ * exhausted, then RECLAIM it (b25): park every other cpu inside
+ * the shootdown IPI handler with all TLBs flushed (the world
+ * stops -- see mm_tlb_stop_world), renumber every live mm into a
+ * fresh unique 1..N range and bump each one's tlb_gen, then
+ * resume. The generation bump is the safety net: each cpu's
+ * usertrapret compares (mmid, tlb_gen) against its cached pair,
+ * so a renumbered mm is flushed-and-reloaded before any of its
+ * threads run user code again -- mandatory on loongarch, whose
+ * different-mm switch path SKIPS the flush when the target's asid
+ * is real, trusting asid uniqueness to keep the old mm's cached
+ * entries from matching.
+ *
+ * ASID 0 stays RESERVED for degraded mms: real allocations start
+ * at 1. The hardware width is read from the ASID CSR (riscv
+ * satp: 9 bits; loongarch CSR ASID: ASIDBITS) -- cached after the
+ * first call. */
 static uint64 asid_pool_size;
+static uint64 next_asid = 1;
+static struct spinlock asid_lock;   /* serializes the reclaim */
+
+/* the reclaim itself: world stopped, renumber, resume. Returns 0
+ * with the pool reset (next_asid just past the live set), or -1
+ * if the world could not be stopped (nothing was changed). */
+static int
+mm_reclaim_asids(void)
+{
+  /* the scan workspace: with the world parked there is no
+   * concurrency at all, so a static array needs no locking */
+  static struct mm_struct *live[NPROC];
+  int n = 0;
+
+  if(mm_tlb_stop_world() < 0)
+    return -1;
+
+  /* every other cpu is parked in the IPI handler and this cpu has
+   * interrupts off: the proc table and every mm are frozen -- the
+   * scan runs with no locks at all. CLONE_VM sharers point at one
+   * mm; dedupe by pointer. */
+  for(int i = 0; i < NPROC; i++) {
+    struct mm_struct *m;
+    int j;
+
+    if(proc[i].state == UNUSED)
+      continue;
+    m = proc[i].mm;
+    if(m == 0)
+      continue;
+    for(j = 0; j < n; j++)
+      if(live[j] == m)
+        break;
+    if(j == n)
+      live[n++] = m;
+  }
+
+  /* renumber every live mm uniquely (and bump each generation, so
+   * no running satp/CSR.ASID can meet a recycled asid before its
+   * cpu re-flushed). Degraded (asid 0) mms get rescued into the
+   * real range here too. */
+  for(int i = 0; i < n; i++) {
+    live[i]->asid = i + 1;
+    __sync_synchronize();
+    live[i]->tlb_gen++;
+  }
+
+  mm_tlb_resume_world();
+
+  next_asid = n + 1;
+  /* the pool cannot hold the live set (degenerate hardware only:
+   * NPROC real asids need width >= log2(NPROC+1)); stay exhausted
+   * so allocations degrade to 0 rather than re-stop the world on
+   * every mm creation */
+  if(next_asid >= asid_pool_size)
+    next_asid = asid_pool_size;
+  return 0;
+}
+
 uint64
 mm_alloc_asid(void)
 {
-  static uint64 next_asid = 1;
   if(asid_pool_size == 0) {
     extern int arch_asid_bits(void);
     asid_pool_size = 1UL << arch_asid_bits();
@@ -145,10 +215,23 @@ mm_alloc_asid(void)
     return 0;
   uint64 a = __sync_fetch_and_add(&next_asid, 1);
   if(a >= asid_pool_size) {
-    /* exhausted: everything below keeps asid 0. (A full flush of
-     * every cpu and a reset would reclaim the pool; not worth it
-     * before the id space is actually this large in practice.) */
-    return 0;
+    /* exhausted: reclaim (renumber the live set) under asid_lock
+     * and take from the reset pool. Another waiter's reclaim may
+     * have already reset it -- recheck inside the lock. */
+    acquire(&asid_lock);
+    if((volatile uint64)next_asid >= asid_pool_size) {
+      if(mm_reclaim_asids() < 0) {
+        /* the world would not stop: degrade to asid 0 for THIS
+         * mm (flush on every switch, the pre-b25 behavior); the
+         * next exhaustion tries again */
+        release(&asid_lock);
+        return 0;
+      }
+    }
+    a = __sync_fetch_and_add(&next_asid, 1);
+    release(&asid_lock);
+    if(a >= asid_pool_size)  /* degenerate pool clamped to full */
+      return 0;
   }
   return a;
 }
@@ -270,6 +353,7 @@ procinit(void)
   memset(pid_bitmap, 0, sizeof(pid_bitmap));
   pid_hint = 1;
   initlock(&wait_lock, "wait_lock");
+  initlock(&asid_lock, "asid_lock");
   initlock(&pid_hash_lock, "pid_hash");
   for (int i = 0; i < PID_HASH_N; i++)
     INIT_LIST_HEAD(&pid_hash[i]);

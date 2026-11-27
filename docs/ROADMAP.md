@@ -1,12 +1,12 @@
 # Re-XVapor Roadmap
 
 Post-b18 candidate batches, in recommended order. Each batch keeps
-the standing bar: riscv/loongarch x SMP=1/2, 214/214 ALL GREEN,
+the standing bar: riscv/loongarch x SMP=1/2, 266/266 ALL GREEN,
 one commit per batch, docs/FIXES.md entry with every batch.
 
 ## A. semantic completion (moderate)
 
-- **A1. CLONE_FS / CLONE_FILES** -- do_clone's flags are empty
+- **A1. CLONE_FS / CLONE_FILES** -- do_clone's flags are empty [DONE b21]
   stubs (kernel/proc/proc.c). Share fs_struct / the fd table with
   reference counting, following the CLONE_SIGHAND pattern (sigs).
   Real software (busybox spawn, container runtimes) uses them.
@@ -14,31 +14,31 @@ one commit per batch, docs/FIXES.md entry with every batch.
   fork-copy today (documented in do_clone). Real semantics: the
   parent suspends until the child execs or exits (completion).
   Main win: one page-table copy saved on posix_spawn paths.
-- **A3. madvise(2)** -- returns ENOSYS today. At minimum
+- **A3. madvise(2)** -- returns ENOSYS today. At minimum [DONE b22]
   MADV_DONTNEED (drop lazily-untouched pages) / MADV_WILLNEED.
-- **A4. brk vs the shared mm** -- p->sz is per-proc while the mm
+- **A4. brk vs the shared mm** -- p->sz is per-proc while the mm [DONE b23]
   is shared (b18 note): brk() in one CLONE_VM process does not
   match the other's. Move sz into mm_struct (touches
   growproc/uvmalloc call sites).
 
 ## B. SMP deep water (high risk, high value; B1/B3 are coupled)
 
-- **B1. TLB shootdown IPI** -- today only the per-cpu mmid/tlb_gen
+- **B1. TLB shootdown IPI** -- today only the per-cpu mmid/tlb_gen [DONE b24]
   check flushes on the way back to user: a thread of a multi-
   threaded process RUNNING in user mode on another cpu keeps using
   stale entries until it traps. Needs a cross-cpu IPI (loongarch
   IOCSR mailbox; riscv SBI send_ipi) plus a synchronous wait.
-- **B2. interrupt routing balance** -- extioi coremap routes every
+- **B2. interrupt routing balance** -- extioi coremap routes every [DONE 3ee51ec]
   device line to cpu0 (deliberately conservative in b16). Spread
   by line across cpus.
-- **B3. ASID pool reclaim** -- exhaustion permanently degrades to
+- **B3. ASID pool reclaim** -- exhaustion permanently degrades to [DONE b25]
   asid 0 (flush-on-every-switch). A global flush + counter reset
   would reclaim it (depends on B1's IPI or a stop-the-world
   window).
 
 ## C. infrastructure (small)
 
-- **C1. variadic panic + printf %lu/%llu** -- printf only
+- **C1. variadic panic + printf %lu/%llu** -- printf only [DONE b19]
   understands %d/%x/%p/%s (kernel/lib/printf.c); panic takes no
   format arguments (hit it in b16's debugging).
 - **C2. shmem large-mapping cap** -- the page-pointer array is a

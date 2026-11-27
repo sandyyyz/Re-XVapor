@@ -43,6 +43,12 @@
 static volatile uint64 tlb_req[NCPU];
 static volatile uint64 tlb_done[NCPU];
 
+/* b25 stop-the-world state: set while the ASID renumberer holds
+ * every other cpu parked inside tlb_ipi_intr (see
+ * mm_tlb_stop_world) */
+static volatile int tlb_world_stopped;
+static volatile int tlb_parked[NCPU];
+
 /* called from mm_tlb_dirty(): the caller's PTE changes (unmap /
  * rewritten permissions) precede this in program order. */
 void
@@ -94,6 +100,85 @@ tlb_ipi_intr(void)
 
   arch_tlb_flush_all();       /* the actual shootdown */
   __sync_synchronize();       /* flush lands before the ack */
+  if(tlb_world_stopped) {
+    /* b25 stop-the-world: park in the handler until the reclaimer
+     * (the ASID renumber, mm_reclaim_asids) releases us; the
+     * reclaimer is then the only running cpu in the system and
+     * may renumber mms while nothing can read mm->asid */
+    tlb_parked[cid] = 1;
+    __sync_synchronize();
+    while((volatile int)tlb_world_stopped)
+      ;
+    tlb_parked[cid] = 0;
+    __sync_synchronize();
+  }
   tlb_done[cid] = tlb_req[cid];
   __sync_synchronize();
+}
+
+/* b25 stop-the-world for the ASID pool reclaim: park every other
+ * online cpu inside the IPI handler, each with its TLB fully
+ * flushed, and keep it parked until mm_tlb_resume_world. While
+ * the world is stopped, the caller (with its own interrupts off)
+ * is the ONLY running cpu: the proc table and every live mm are
+ * frozen and can be inspected and renumbered with no locks.
+ *
+ * Returns 0 with every other online cpu parked, or -1 if one
+ * would not park inside the bounded wait (a cpu sitting in kernel
+ * mode with interrupts disabled for that long) -- the caller must
+ * then treat the reclaim as failed; the flag is already cleared
+ * and whoever parked has resumed.
+ *
+ * Same deadlock shape as mm_tlb_shootdown: a parked cpu cannot be
+ * waiting for anything the caller wants, because the caller (the
+ * renumber) takes no locks while the world is stopped. */
+int
+mm_tlb_stop_world(void)
+{
+  int me;
+  int failed = 0;
+
+  push_off();
+  me = cpuid();
+  arch_tlb_flush_all();         /* our TLB joins the emptied world */
+  tlb_world_stopped = 1;
+  __sync_synchronize();
+
+  for(int c = 0; c < NCPU; c++) {
+    uint64 spin;
+
+    if(c == me || !cpus[c].online)
+      continue;
+
+    /* the req/done counters keep accounting consistent with the
+     * normal shootdown path; the ack arrives after the park
+     * releases, so wait on tlb_parked here instead */
+    __sync_add_and_fetch((uint64 *)&tlb_req[c], 1);
+    arch_ipi_cpu(c);
+
+    for(spin = 0; !(volatile int)tlb_parked[c]; spin++) {
+      if(spin >= 10000000ULL) {
+        failed = 1;
+        break;
+      }
+    }
+  }
+
+  if(failed) {
+    /* release whoever did park; the straggler (if it ever takes
+     * the IPI) finds the flag clear and just acks */
+    tlb_world_stopped = 0;
+    __sync_synchronize();
+    pop_off();
+    return -1;
+  }
+  return 0;     /* pop_off happens in mm_tlb_resume_world */
+}
+
+void
+mm_tlb_resume_world(void)
+{
+  tlb_world_stopped = 0;
+  __sync_synchronize();
+  pop_off();
 }

@@ -2188,3 +2188,43 @@ every kzalloc caller).
 
 Verification: riscv SMP=1/2 and loongarch SMP=1/2 each 260/260,
 ALL GREEN.
+
+# b25 (roadmap B3): the ASID pool is reclaimed, not lost
+
+The hardware ASID allocator was monotonic: past the pool width
+(512 on riscv, 2^ASIDBITS on loongarch) every new mm degraded to
+asid 0 -- flush on every address-space switch, forever. At
+exhaustion the pool is now reclaimed instead: a stop-the-world
+built on the b24 shootdown IPI parks every other online cpu
+INSIDE the handler with its TLB fully flushed (mm_tlb_stop_world
+/ mm_tlb_resume_world in kernel/mm/shootdown.c), the reclaiming
+cpu -- with interrupts off, now the only runner in the system --
+walks the proc table with NO locks, renumbers every live mm into a
+fresh unique 1..N range and bumps each one's tlb_gen, then
+resumes the world and restarts the allocator at N+1. Degraded
+(asid 0) mms are rescued into the real range by the same pass.
+
+The tlb_gen bump is the load-bearing part: loongarch's
+different-mm switch path skips invtlb when the target asid is
+real, TRUSTING asid uniqueness -- so a renumbered mm must be
+flushed-and-reloaded before any of its threads run user code
+again. Every user entry passes usertrapret's (mmid, tlb_gen)
+check, and a mismatch there flushes and rewrites satp/CSR.ASID, so
+the bump guarantees exactly that. On riscv the trampoline already
+sfences on every satp write, making the same renumber safe.
+
+Failure mode kept honest: if any cpu will not park within the
+bounded wait (interrupts off for that long), the reclaim aborts
+unchanged and the allocation degrades to asid 0 (the pre-b25
+behavior); the next exhaustion tries again. asid_lock serializes
+reclaimers; a parked cpu can never hold it (parking happens only
+inside the reclaim, and only one reclaimer runs).
+
+asid_test (25th): 1200 fork+exit iterations (a fresh mm each)
+burn past every pool we ship on, with a private canary page that
+must survive every renumber and a CLONE_VM sharer whose shared mm
+is renumbered under its feet -- its counter must keep strictly
+advancing across the reclaim and the thread must exit cleanly.
+
+Verification: riscv SMP=1/2 and loongarch SMP=1/2 each 266/266,
+ALL GREEN.
