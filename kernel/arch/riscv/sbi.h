@@ -373,17 +373,31 @@ sbi_hart_start(uint64 hartid, uint64 start_addr, uint64 opaque)
 /* raise SSIP on the harts selected by the mask (a physical
  * address of an unsigned-long bitmap, hart i = bit i; base 0).
  * The kernel is identity-mapped, so a kernel address IS the
- * physical one. Falls back to the legacy 0.1 call when the
- * firmware predates the sPI extension. */
+ * physical one.
+ *
+ * LEGACY FIRST (empirical, b30): the new-style sPI
+ * (SBI_EXT_IPI) call returns SBI_SUCCESS on OpenSBI 1.3/QEMU 8.2
+ * but the interrupt NEVER LANDS on the target -- every shootdown
+ * silently degraded to the lazy tlb_gen backstop (masked by the
+ * timer tick: every user thread traps within 10ms anyway, so the
+ * whole suite stayed green with a completely dead IPI path; the
+ * ack-timeout Warns on every shootdown were the only symptom).
+ * The legacy 0.1 send_ipi on the same firmware delivers
+ * immediately (sPI with hart_mask_base!=0 is INVALID_PARAM
+ * there, so the base-0 form is the only accepted one -- and the
+ * one that does not deliver). Firmware that drops the legacy
+ * extension makes it return an error; only then do we try sPI. */
 static inline void
 sbi_send_ipi(unsigned long *hart_mask)
 {
-    struct sbiret ret = sbi_call(SBI_EXT_IPI, SBI_EXT_IPI_SEND_IPI,
-                                 (uint64)hart_mask, 0,
-                                 0, 0, 0, 0);
-    if (ret.error)
-        sbi_legacy_call(SBI_EXT_0_1_SEND_IPI, (uint64)hart_mask,
-                         0, 0, 0);
+    /* legacy 0.1 calls return 0 on success, negative SBI error
+     * otherwise (e.g. NOT_SUPPORTED on firmware that dropped 0.1) */
+    uint64 r = sbi_legacy_call(SBI_EXT_0_1_SEND_IPI,
+                              (uint64)hart_mask, 0, 0, 0);
+    if (r != 0) {
+        sbi_call(SBI_EXT_IPI, SBI_EXT_IPI_SEND_IPI,
+                 (uint64)hart_mask, 0, 0, 0, 0, 0);
+    }
 }
 
 static inline void

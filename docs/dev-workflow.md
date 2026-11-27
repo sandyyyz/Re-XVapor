@@ -93,6 +93,13 @@ See [arch-port.md](arch-port.md).
   looping the failing binary on a fresh image
   (`QEMU_IMAGE=... scripts/run-qemu-test.sh` with a scratch
   command file) until it dies, then instrument the corpse.
+- **A green suite can mask a dead IPI path** (b27): the timer
+  tick forces every user thread through usertrapret's TLB check
+  within 10ms, so the lazy backstop alone covers everything the
+  suite tests -- riscv's shootdown IPI was completely dead for a
+  whole batch cycle under a fully green 4-matrix. CHECK THE WARN
+  LINES in every regression log ("ack timeout" counts), not just
+  PASS/FAIL.
 - **b24's allocator-corruption hunt**: a double free on the
   freelist hands out LIVE pages; the "corrupt next" value was
   literally busybox text found by byte-searching the disk image.

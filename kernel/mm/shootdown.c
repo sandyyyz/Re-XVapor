@@ -157,7 +157,7 @@ mm_tlb_stop_world(void)
     arch_ipi_cpu(c);
 
     for(spin = 0; !(volatile int)tlb_parked[c]; spin++) {
-      if(spin >= 10000000ULL) {
+      if(spin >= 100000000ULL) {
         failed = 1;
         break;
       }

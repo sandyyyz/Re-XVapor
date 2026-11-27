@@ -46,7 +46,7 @@ one commit per batch, docs/FIXES.md entry with every batch.
   (kernel/include/mmap.h; SHMEM_MAX_PAGES is aspirational).
 - **C3. kstack pool sizing** -- loongarch's pool is a hard global
   NTHREADS=64 stacks.
-- **C4. exec early-failure path audit** -- b18 fixed the sharer's
+- **C4. exec early-failure path audit** -- b18 fixed the sharer's [DONE b26]
   oldpagetable gate; the generic ENOENT-mid-exec
   proc_freepagetable(pagetable, sz, 1) path has not been
   systematically exercised since.

@@ -2228,3 +2228,73 @@ advancing across the reclaim and the thread must exit cleanly.
 
 Verification: riscv SMP=1/2 and loongarch SMP=1/2 each 266/266,
 ALL GREEN.
+
+# b26 (roadmap C4): the exec early-failure audit
+
+Three real bugs in exec's failure paths:
+
+1. ftable slot leaked on every exec of an unresolvable path (the
+   get_absolute_path early return skipped fileclose -- the same
+   leak the vfopen failure below it had already fixed).
+2. ftable slot leaked on every SUCCESSFUL dynamic exec: the interp
+   file was ext4_vfclose'd but never fileclose'd (the bad path
+   always closed both; the success path only one). One NFILE slot
+   (system-wide, 1024) burned per glibc-exec.
+3. A CRASH WINDOW after the point of no return: failures that
+   landed AFTER free_allother_threads_group + transfer_trapframe
+   (the last one: argv/envp that overflow the 63-page user stack,
+   failing at the final argc push; each fetchstr-capped string is
+   <= 4KB, so 80 of them overflow it) dropped the trapframe window
+   from the NEW pagetable while the old one no longer mapped it --
+   the exec-failure return through usertrapret wrote the trapframe
+   at an unmapped VA and took the kernel down. Fixed by ordering:
+   every fallible step (the argc push, the sharer's fresh-mm
+   kmalloc -- now PRE-allocated) runs BEFORE the thread-kill and
+   the transfer; nothing after them can fail. The fresh mm is
+   swapped in only after the transfer reads t->p->mm->pagetable
+   (installing it first handed the transfer a NULL pagetable --
+   kerneltrap in walk_span; clone_vm_test caught this within one
+   run of the reorder).
+
+exec's error codes now follow the -errno convention (ENOENT /
+ENOEXEC) instead of a bare -1 (= EPERM).
+
+exec_fail_test (26th): missing path (ENOENT), garbage file
+(ENOEXEC), truncated ELF (ENOEXEC), stack-overflowing argv (the
+pre-fix crash window -- the caller surviving it is the point),
+a 25-round failure battery, then canary/files/fork+exec must all
+still work.
+
+Verification: riscv SMP=1/2 and loongarch SMP=1/2 each 277/277,
+ALL GREEN (verified together with the b27 IPI fix below -- the
+b26-only tree also passed riscv SMP=1/2 before b27 was written).
+
+# b27: the riscv shootdown IPI never actually delivered
+
+Found while verifying b26: the riscv SMP=2 regression logs carried
+THOUSANDS of "tlb shootdown: cpuN ack timeout" Warns -- every
+single shootdown timed out (10M, 100M and 2G-spin probes: the ack
+NEVER comes; the IPI is lost, not slow). The suite was green
+anyway, and that is the interesting part: the timer tick forces
+every user thread through usertrapret's (mmid, tlb_gen) check
+within one 10ms slice, so the lazy backstop alone covers
+everything the suite tests -- a COMPLETELY DEAD cross-cpu IPI path
+hid under a fully green 4-matrix, including clone_vm_test's
+spinning-writer kill (killed by the tick, not the IPI).
+
+Root cause: sbi_send_ipi used the new-style sPI (SBI_EXT_IPI
+0x735049, hart_mask + base 0). On this firmware (OpenSBI 1.3,
+QEMU 8.2) that call returns SBI_SUCCESS and delivers NOTHING
+(base != 0 returns INVALID_PARAM, static vs stack mask makes no
+difference). The legacy 0.1 send_ipi on the same firmware delivers
+immediately. The call now uses legacy FIRST (0 on success) and
+only tries sPI when the firmware reports an error for the legacy
+call (i.e. firmware that dropped 0.1). loongarch's IOCSR IPI path
+was probed the same way (mini-boot shootdowns, Warn count 0) and
+delivers correctly.
+
+All four matrix runs now finish with ZERO Warn lines.
+
+Verification: riscv SMP=1/2 and loongarch SMP=1/2 each 277/277,
+ALL GREEN, 0 shootdown Warns; the riscv SMP=2 mini-boot that
+previously Warned on every shootdown (2/2 runs) is now clean.

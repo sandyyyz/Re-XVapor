@@ -101,6 +101,13 @@ Design choices worth remembering:
   translations.
 - **cpus[].online** is set only after a hart finishes early setup
   -- boot-stage secondaries are never poked mid-init.
+- **The tick is a universal backstop** (and a mask): every user
+  thread traps at least once per 10ms slice (the timer), so the
+  Layer 1 check alone covers almost every scenario -- a dead IPI
+  path hid under a green matrix for a whole batch (b27: riscv's
+  sPI returned SUCCESS and delivered nothing; the legacy 0.1 call
+  delivers). Verify the IPI path by reading the Warn counts in
+  the regression logs, not just the pass markers.
 - **The ack wait is bounded**: a target sitting in kernel mode
   with interrupts disabled (holding a spinlock this shooter wants)
   cannot ack; shooters would deadlock waiting forever. After a
