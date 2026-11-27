@@ -777,6 +777,101 @@ uint64 sys_mprotect(void) {
     return do_mprotect(addr, size, prot);
 }
 
+/* madvise(2) advice values (the Linux/glibc ABI) */
+#define MADV_NORMAL      0
+#define MADV_RANDOM     1
+#define MADV_SEQUENTIAL 2
+#define MADV_WILLNEED   3
+#define MADV_DONTNEED   4
+#define MADV_FREE       8
+
+/* madvise: MADV_DONTNEED zaps the range's pages (dirty MAP_SHARED
+ * file pages are written back first, shmem pages are only detached
+ * -- the object owns them, the content survives; private anon/file
+ * pages are freed): the next access refaults, zeros for anonymous
+ * memory, the FILE's content for a private file mapping (private
+ * modifications are discarded, exactly Linux's semantics).
+ * MADV_WILLNEED prefaults file-backed pages (read-ahead); anonymous
+ * memory has nothing to read ahead. The read-ahead hints
+ * (NORMAL/RANDOM/SEQUENTIAL/FREE) are honoured as no-ops -- there
+ * is no read-ahead layer to tune, but only on a mapped range. */
+static int
+do_madvise(uint64 addr, uint64 len, int advice)
+{
+    struct proc *p = myproc();
+    struct vma_struct *vma;
+    struct vma_struct *hits[32];
+    uint64 lo[32], hi[32];
+    int nhits = 0, i;
+    uint64 end, va;
+
+    if(addr % PGSIZE != 0 || len == 0)
+        return -EINVAL;
+    end = addr + PGROUNDUP(len);
+    if(end < addr)
+        return -EINVAL;
+    switch(advice){
+    case MADV_NORMAL:
+    case MADV_RANDOM:
+    case MADV_SEQUENTIAL:
+    case MADV_FREE:
+    case MADV_WILLNEED:
+    case MADV_DONTNEED:
+        break;
+    default:
+        return -EINVAL;
+    }
+
+    /* collect the overlapping VMAs under the mm lock, then act
+     * WITHOUT it -- the page work sleeps (file I/O), the same
+     * pattern as do_munmap */
+    acquire(&p->mm->lock);
+    list_for_each_entry(vma, &p->mm->vma_list, vma_list) {
+        if(vma->vm_end <= addr)
+            continue;
+        if(vma->vm_start >= end)
+            break;
+        if(nhits >= 32)
+            break;
+        hits[nhits] = vma;
+        lo[nhits] = vma->vm_start > addr ? vma->vm_start : addr;
+        hi[nhits] = vma->vm_end < end ? vma->vm_end : end;
+        nhits++;
+    }
+    release(&p->mm->lock);
+    if(nhits == 0)
+        return -ENOMEM;   /* Linux: no VMA covers the range */
+
+    switch(advice){
+    case MADV_DONTNEED:
+        for(i = 0; i < nhits; i++)
+            vma_unmap_pages(p, p->mm->pagetable, hits[i], lo[i], hi[i]);
+        break;
+    case MADV_WILLNEED:
+        for(i = 0; i < nhits; i++) {
+            if(hits[i]->type != VMA_FILE || hits[i]->file == 0)
+                continue;
+            for(va = PGROUNDDOWN(lo[i]); va < hi[i]; va += PGSIZE)
+                resolve_user_fault(va, 13); /* read-fault it in */
+        }
+        break;
+    default:
+        break;
+    }
+    return 0;
+}
+
+uint64 sys_madvise(void) {
+    uint64 addr;
+    uint64 len;
+    int advice;
+
+    argaddr(0, &addr);
+    argaddr(1, &len);
+    argint(2, &advice);
+    return do_madvise(addr, len, advice);
+}
+
 /* Materialize the page for a user address: the generic trap paths
  * (riscv pgfault, loongarch PIL/PIS/PIF) and copyin/copyout call
  * this on a missing page. cause: 12 = exec, 13 = read, 15 = write

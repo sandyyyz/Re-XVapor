@@ -106,6 +106,7 @@ entry("clone");
 entry("execve");
 entry("mmap");
 entry("mprotect");
+entry("madvise");
 entry("accept4");
 entry("wait4");
 entry("prlimit64");

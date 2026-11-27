@@ -10,12 +10,15 @@ set -euo pipefail
 
 ARCH="${ARCH:-riscv}"
 IMAGE="${1:-$( [ "$ARCH" = loongarch ] && echo sdcard-loong.img || echo sdcard-rv.img )}"
-TIMEOUT="${2:-420}"
 # SMP mode: SMP=2 builds with secondary-hart support and runs QEMU with
 # 2 CPUs (regression on the multi-core scheduling path)
 SMPN="${SMP:-1}"
+# the budget scales with the core count: the growing suite (23 tests
+# now) plus the slower multi-core boots ran out of the flat 420s and
+# the runner killed QEMU mid-sigwake
+TIMEOUT="${2:-$((300 + 120 * SMPN))}"
 ROOT="$(git rev-parse --show-toplevel)"
-TESTS=(futex_test lifecycle_test panic_test iovec_test dirent_test backlog2_test sigwait_test exec_overlap_test stress_test fault_test pthread_test fp_concur_test ppoll_test shmem_test clone_vm_test clone_flags_test dynamic_test socketpair_test itimer_test fcntl_test sigwake_test tcp_test udp_test)
+TESTS=(futex_test lifecycle_test panic_test iovec_test dirent_test backlog2_test sigwait_test exec_overlap_test stress_test fault_test pthread_test fp_concur_test ppoll_test shmem_test clone_vm_test clone_flags_test madvise_test dynamic_test socketpair_test itimer_test fcntl_test sigwake_test tcp_test udp_test)
 BUILD_DIR="$ROOT/user/test/regression/build"
 CMD="$(mktemp /tmp/opencode/cmd-reg.XXXXXX)"
 LOG="$(mktemp /tmp/opencode/qemu-reg.XXXXXX)"
@@ -176,6 +179,7 @@ declare -A MARKERS=(
     [shmem_test]="ALL SHMEM TESTS PASSED"
     [clone_vm_test]="ALL CLONE_VM TESTS PASSED"
     [clone_flags_test]="ALL CLONE_FLAGS TESTS PASSED"
+    [madvise_test]="ALL MADVISE TESTS PASSED"
     [dynamic_test]="ALL DYNAMIC TESTS PASSED"
     [socketpair_test]="ALL SOCKETPAIR TESTS PASSED"
     [itimer_test]="ALL ITIMER TESTS PASSED"

@@ -94,6 +94,7 @@ const char *syscall_name[] = {
     [SYS_execve] = "sys_execve",
     [SYS_mmap] = "sys_mmap",
     [SYS_mprotect] = "sys_mprotect",
+    [SYS_madvise] = "sys_madvise",
     [SYS_accept4] = "sys_accept4",
     [SYS_wait4] = "sys_wait4",
     [SYS_prlimit64] = "sys_prlimit64",

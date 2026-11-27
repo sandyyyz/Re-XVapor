@@ -87,6 +87,7 @@
 130 tkill   sys_tkill
 137 sigtimedwait    sys_sigtimedwait
 226 mprotect    sys_mprotect
+233 madvise    sys_madvise
 43  statfs  sys_statfs
 276 renameat2   sys_renameat2
 142 reboot    sys_reboot

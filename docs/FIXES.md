@@ -2043,3 +2043,32 @@ the child's close() kills the parent's fd, the child's open() is
 readable by the parent, the child's chdir() moves the parent, and
 without the flags none of that happens (copy). Verification: riscv
 SMP=1/2 and loongarch SMP=1/2 each 231/231, ALL GREEN.
+
+# b21 (roadmap A3): madvise(2)
+
+sys_madvise (233 in the table, kernel/mm/mmap.c) was ENOSYS before;
+glibc's malloc and the dynamic loader probe it.
+
+- MADV_DONTNEED: zaps the range's pages through the same
+  vma_unmap_pages munmap uses -- dirty MAP_SHARED file pages are
+  written back, shmem pages are only detached (the object owns
+  them, the content survives), private anon/file pages are freed.
+  The next access refaults: zeros for anonymous memory, the FILE's
+  content for a private file mapping (private modifications are
+  discarded, Linux's semantics).
+- MADV_WILLNEED: prefaults file-backed pages (read faults, one page
+  at a time through resolve_user_fault); anonymous memory has
+  nothing to read ahead.
+- MADV_NORMAL/RANDOM/SEQUENTIAL/FREE: accepted as no-ops on a
+  mapped range (there is no read-ahead layer to tune).
+- errors: no overlapping VMA -> -ENOMEM (Linux), bad advice /
+  unaligned addr / zero len -> -EINVAL.
+
+Also: the regression runner's flat 420s QEMU budget killed the
+grown suite (23 tests) mid-sigwake on SMP=2; the budget now scales
+with the core count (300 + 120*smp).
+
+madvise_test (the 24th regression test): anon DONTNEED -> zeros and
+a still-usable mapping, private-file DONTNEED -> the file content
+returns, WILLNEED prefault, ENOMEM/EINVAL error paths. Verification:
+riscv SMP=1/2 and loongarch SMP=1/2 each 252/252, ALL GREEN.
