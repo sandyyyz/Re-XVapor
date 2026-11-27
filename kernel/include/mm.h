@@ -5,6 +5,10 @@
 #include "list.h"
 
 typedef struct mm_struct {
+    /* the break: the top of the image+heap span uvmcopy/growproc
+     * manage. Lives in the mm (not proc) since CLONE_VM shares it:
+     * a brk in one sharer moves every sharer (b23) */
+    uint64 sz;
     uint64 max_vma; // max vma virtual address can used, make sure down side of this address is free
     list_head_t vma_list;
     spinlock_t lock;

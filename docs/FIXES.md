@@ -2126,3 +2126,20 @@ the QEMU monitor unix socket + nm resolution of the stacks:
 Verification: riscv SMP=1/2 and loongarch SMP=1/2 each 252/252,
 ALL GREEN, plus an extra riscv SMP=2 full-suite run to watch the
 flaky path.
+
+# b23 (roadmap A4): the break moves into mm_struct
+
+p->sz (the break, the top of the image+heap span uvmcopy/growproc
+manage) was per-proc: with a CLONE_VM shared mm each sharer kept
+its OWN copy, so a brk() in one sharer never moved the other's --
+two breaks over one pagetable. The break now lives in the mm
+(mm_struct.sz, ~20 uses), so a brk in one sharer moves every
+sharer, exactly like the rest of the address space. growproc
+serializes the read-modify-write under mm->lock (nothing under it
+sleeps); the fork/clone copy paths copy mm->sz; the CLONE_VM path
+needs no assignment at all (same mm); fetchaddr bounds, exec and
+the teardown read it through p->mm.
+
+clone_vm_test gained a brk-sharing case (child's sbrk moves the
+parent's break). Verification: riscv SMP=1/2 and loongarch SMP=1/2
+each 256/256, ALL GREEN.

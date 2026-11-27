@@ -524,12 +524,12 @@ void freeproc(struct proc *p)
     // have unmmaped threads' trapframe in free_thread
     // so needn't free them again
     if(p->mm->pagetable)
-      proc_freepagetable(p->mm->pagetable, p->sz, 0);
+      proc_freepagetable(p->mm->pagetable, p->mm->sz, 0);
     kfree(p->mm);
   }
   p->mm = 0;
   p->tg.group_leader = NULL;
-  p->sz = 0;
+  /* p->sz is gone (b23): the break lives in the mm */
   /* drop the fd table and the cwd. proc_exit normally dropped the
    * table already (a zombie keeps no open files, so pipe readers
    * see EOF the moment the last holder exits, not when reaped);
@@ -639,7 +639,7 @@ userinit(void)
   sz = sz1;
   uvmclear(p->mm->pagetable, sz - 8 * PGSIZE); // clear the stack guard page  
 
-  p->sz = sz; // TODO: how large?? maybe bug here
+  p->mm->sz = sz;
 
 
   // prepare for the very first "return" from kernel to user.
@@ -664,15 +664,22 @@ growproc(int n)
   uint64 sz;
   struct proc *p = myproc();
 
-  sz = p->sz;
+  /* the break is shared mm state since b23: CLONE_VM sharers
+   * brk() through the SAME mm->sz -- serialize the read-modify-
+   * write (nothing under the lock sleeps: uvmalloc/uvmdealloc
+   * only kalloc/kfree and walk the table) */
+  acquire(&p->mm->lock);
+  sz = p->mm->sz;
   if(n > 0){
     if((sz = uvmalloc(p->mm->pagetable, sz, sz + n, PTE_W)) == 0) {
+      release(&p->mm->lock);
       return -1;
     }
   } else if(n < 0){
     sz = uvmdealloc(p->mm->pagetable, sz, sz + n);
   }
-  p->sz = sz;
+  p->mm->sz = sz;
+  release(&p->mm->lock);
   return 0;
 }
 
@@ -687,12 +694,12 @@ fork(void)
   if((np = create_proc()) == 0) {
     return -1;
   }
-  if(uvmcopy(p->mm->pagetable, np->mm->pagetable, p->sz) < 0){
+  if(uvmcopy(p->mm->pagetable, np->mm->pagetable, p->mm->sz) < 0){
     freeproc(np);
     release(&np->lock);
     return -1;
   }
-  np->sz = p->sz;
+  np->mm->sz = p->mm->sz;
   
   // copy vma
   acquire(&p->mm->lock);
@@ -890,7 +897,8 @@ int do_clone(int flags, uint64 stack, uint64 ptid, uint64 tls, uint64 ctid)
     __sync_fetch_and_add(&p->mm->refcnt, 1);
     release(&p->mm->lock);
     np->mm = p->mm;
-    np->sz = p->sz;
+    /* np's mm IS p's mm now: sz (the break) shares with it too --
+     * a brk() in one sharer moves every sharer (b23) */
 
     /* re-establish the leader's trapframe against the SHARED table:
      * riscv's lives in a per-mm VA window that was allocated
@@ -951,7 +959,7 @@ int do_clone(int flags, uint64 stack, uint64 ptid, uint64 tls, uint64 ctid)
    * cleanup (waitpid) treats the child like any fork.
    * CLONE_VFORK alone (without CLONE_VM) is folded in here too --
    * same reasoning, minus the sharing. */
-  if(uvmcopy(p->mm->pagetable, np->mm->pagetable, p->sz) < 0){
+  if(uvmcopy(p->mm->pagetable, np->mm->pagetable, p->mm->sz) < 0){
     release(&t->lock);
     freeproc(np);
     release(&np->lock);
@@ -977,7 +985,7 @@ int do_clone(int flags, uint64 stack, uint64 ptid, uint64 tls, uint64 ctid)
   }
   release(&np->mm->lock);
   release(&p->mm->lock);
-  np->sz = p->sz;
+  np->mm->sz = p->mm->sz;
 share_done:
   /* b20: CLONE_FILES shares the whole fd table (close/open in the
    * child lands in the parent's table and vice versa); without the

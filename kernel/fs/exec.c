@@ -151,7 +151,7 @@ int execve(char *path, char **argv, char **envp)
          * at its default base 0x120000000: filling from sz meant
          * uvmalloc'ing 4.6GB of page tables and zero pages (and
          * failing -- busybox needed a -Ttext-segment=0x100000
-         * rebuild to dodge it). With gaps, p->sz now means "image
+         * rebuild to dodge it). With gaps, p->mm->sz now means "image
          * top" (highest mapped page), not "[0,sz) is fully
          * mapped"; every walker of [0,sz) must tolerate holes
          * (uvmcopy/uvmunmap skip them). */
@@ -253,7 +253,7 @@ int execve(char *path, char **argv, char **envp)
    * or the stack uvmalloc would remap the trapframe window */
   if(PGROUNDUP(sz) + (64 + 1) * PGSIZE > MMAP_MAX_ADDR_START)
     goto bad;
-  uint64 oldsz = p->sz;
+  uint64 oldsz = p->mm->sz;
 
   // Allocate two pages at the next page boundary.
   // Make the first inaccessible as a stack guard.
@@ -398,7 +398,7 @@ int execve(char *path, char **argv, char **envp)
     
   /* Tear down the OLD address space's mmap VMA ranges before
    * switching page tables: fork/clone copy faulted-in VMA pages into
-   * the child (proc_copy_vma_pages), and VMA ranges live above p->sz
+   * the child (proc_copy_vma_pages), and VMA ranges live above p->mm->sz
    * where neither this exec's uvmunmap(0..sz) nor proc_freepagetable
    * ever reaches -- leaving their leaf PTEs in the old page table
    * panicked freewalk() ("freewalk: leaf") on the next exec of a
@@ -434,7 +434,7 @@ int execve(char *path, char **argv, char **envp)
   p->mm->pagetable = pagetable;
   p->mm->mmid = __sync_fetch_and_add(&mm_next_id, 1); /* new mm incarnation */
   p->mm->asid = mm_alloc_asid();
-  p->sz = sz;
+  p->mm->sz = sz;
   /* fresh mmap area for the new image: max_vma still pointed below
    * the old program's last mapping */
   p->mm->max_vma = MMAP_MAX_ADDR_START;

@@ -432,7 +432,7 @@ sys_sbrk(void)
   int n;
 
   argint(0, &n);
-  addr = myproc()->sz;
+  addr = myproc()->mm->sz;
   if(growproc(n) < 0)
     return -1;
   return addr;
@@ -448,7 +448,7 @@ uint64 sys_brk(void) {
     Warn("brk %p failed\n", addr);
     return -1;
   }
-  oldsz = myproc()->sz;
+  oldsz = myproc()->mm->sz;
 
   if(addr == 0) {
     return oldsz;
@@ -457,7 +457,7 @@ uint64 sys_brk(void) {
     if (growproc(addr - oldsz) < 0)
       return -1;
     else
-      return myproc()->sz;
+      return myproc()->mm->sz;
   } 
   return oldsz;
   

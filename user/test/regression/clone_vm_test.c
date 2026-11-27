@@ -45,6 +45,14 @@ static int exec_fn(void *arg)
     _exit(91);                    /* exec failed */
 }
 
+/* a brk in the sharer moves the shared mm's break */
+static int brk_fn(void *arg)
+{
+    (void)arg;
+    void *r = sbrk(64 * 1024);
+    _exit(r == (void *)-1 ? 1 : 0);
+}
+
 int main(void)
 {
     static int shared;
@@ -87,7 +95,25 @@ int main(void)
               "CLONE_VM without a stack returns EINVAL");
     }
 
-    /* 4. a sharer's exec detaches it from the shared mm */
+    /* 4. the break (mm->sz, b23) shares too: a brk in the child
+     * moves the parent's -- the mm owns it, not the proc */
+    {
+        long before = (long)sbrk(0);
+        CHECK(before >= 0, "sbrk(0) reads the current break");
+        pid = clone(brk_fn, stk + 64 * 1024, CLONE_VM | SIGCHLD, NULL);
+        CHECK(pid > 0, "clone(CLONE_VM) for the brk child");
+        if (pid > 0) {
+            waitpid(pid, &st, 0);
+            CHECK(WIFEXITED(st) && WEXITSTATUS(st) == 0,
+                  "brk child exits 0");
+            long after = (long)sbrk(0);
+            CHECK(after == before + 64 * 1024,
+                  "child's brk moved the parent's break (shared mm->sz)");
+            sbrk(-64 * 1024);          /* give it back */
+        }
+    }
+
+    /* 5. a sharer's exec detaches it from the shared mm */
     stk = malloc(64 * 1024);
     pid = clone(exec_fn, stk + 64 * 1024, CLONE_VM | SIGCHLD, NULL);
     CHECK(pid > 0, "clone(CLONE_VM) for the exec child");

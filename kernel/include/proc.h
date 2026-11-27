@@ -47,7 +47,7 @@ struct proc {
   struct list_head pid_hash;
 
   // these are private to the process, so p->lock need not be held.
-  uint64 sz;                   // Size of process memory (bytes)
+  /* sz moved into mm_struct (b23): CLONE_VM sharers share the break */
   // pagetable_t pagetable;       // User page table(put in mm_struct now)
 
   /* the fd table and the cwd are separate refcounted objects: a
