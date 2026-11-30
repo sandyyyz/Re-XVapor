@@ -140,5 +140,6 @@ dev ioctls, pipes, ppoll.
 | 20 | `epoll_create1` |
 | 21 | `epoll_ctl` |
 | 22 | `epoll_pwait` |
+| 227 | `msync` |
 
 Anything listed here needs a category in `scripts/gen-syscalls-doc.sh`.

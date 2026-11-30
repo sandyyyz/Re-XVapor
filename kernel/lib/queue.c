@@ -69,6 +69,16 @@ void queue_push_back(queue_t *q, void *node) {
     q->cnt++;
 }
 
+// push front (atomic) -- b33 wakeup priority: a sleeper woken by
+// an event runs before the queue's older, already-preempted batch
+void queue_push_front_atomic(queue_t *q, void *node) {
+    acquire(&q->lock);
+    struct list_head *list = queue_entry(node, q->type);
+    list_add(list, &(q->list));
+    q->cnt++;
+    release(&q->lock);
+}
+
 // push back (atomic)
 void queue_push_back_atomic(queue_t *q, void *node) {
     acquire(&q->lock);

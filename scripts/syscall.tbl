@@ -111,3 +111,7 @@
 20  epoll_create1 sys_epoll_create1
 21  epoll_ctl sys_epoll_ctl
 22  epoll_pwait sys_epoll_pwait
+# b33: lmbench lat_pagefault probes msync by design; a table stub
+# returns ENOSYS quietly instead of the unknown-syscall WARN flood
+# (70031 lines in one full-suite log)
+227 msync      sys_msync

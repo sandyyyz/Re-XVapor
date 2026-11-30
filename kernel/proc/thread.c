@@ -452,7 +452,12 @@ thread_wakeup_chan(void *chan)
         if(t!= cur_threads) {
             acquire(&t->lock);
             if(t->chan == chan && t->state == TCB_SLEEPING) {
-                tcb_q_change_state(t, TCB_RUNNABLE);
+                /* b33 wakeup priority: enter at the head so a woken
+                 * IPC peer is dispatched before the older, preempted
+                 * (possibly CPU-bound) threads -- with a tail push the
+                 * ping-pong still paid one full tick behind the
+                 * preempted spinner */
+                tcb_q_change_state_front(t, TCB_RUNNABLE);
                 // queue_t *tcb_q_new = g_tcb_queues[TCB_RUNNABLE];
                 // queue_t *tcb_q_old = g_tcb_queues[TCB_SLEEPING];
                 // queue_remove(t, TCB_STATE_QUEUE);

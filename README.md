@@ -7,7 +7,7 @@
 
 截至目前：
 
-- 实现并扩展了 **106 个系统调用**（含 `madvise(2)`、`mprotect(2)`、`mmap(2)` 家族、`clone(2)` 旗标集与 `epoll(7)` 家族）
+- 实现并扩展了 **107 个系统调用**（含 `madvise(2)`、`mprotect(2)`、`mmap(2)` 家族、`clone(2)` 旗标集与 `epoll(7)` 家族）
 - **RISC-V 与 LoongArch 双架构**：完整的 Linux 式 arch 抽象层，通用内核代码零架构分支
 - **对称多处理（SMP）**：双架构均支持 `-smp 2` 多核启动、per-CPU 栈与 TLB 状态、硬件 ASID 隔离、**跨核 TLB shootdown IPI**（riscv SBI sPI / loongarch IOCSR 信箱）与 **ASID 池耗尽回收**（stop-the-world 重编号）
 - 支持 `CLONE_VM` 跨进程地址空间共享（引用计数 mm、共享 brk）、`CLONE_FS`/`CLONE_FILES` 共享 cwd 与 fd 表、`mount(2)` 多盘挂载、内核线程与 futex
@@ -246,6 +246,8 @@ Re-XVapor 采用经典的宏内核结构，所有核心服务（进程调度、�
 - [x] epoll(7)（b32，水平触发）
   ➤ `epoll_create1`/`epoll_ctl`/`epoll_pwait` 复用 ppoll 就绪机制（fd_revents + ppoll_chan 切片睡眠）；管道端感知就绪（只读端不再报 POLLOUT，ppoll 同步修正）；mkdir 让出 asm-generic 20 号给 epoll
 - [x] 回归矩阵 4/4 全绿：**riscv/loongarch × SMP=1/2 各 322/322**（27 项测试）
+- [x] lmbench on loongarch + 唤醒优先级（b33）
+  ➤ lmbench 子集双架构跑通；lat_udp 200ms（整 2 tick）根因：tick 抢占后的 CPU 忙转者仍排 FIFO 就绪队前部，事件唤醒线程每腿等满一个自旋片——`thread_wakeup_chan` 改**队头插入**，200383µs → 361µs（554×）；msync(227) 表桩静默 ENOSYS
 
 ---
 

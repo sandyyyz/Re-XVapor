@@ -1,6 +1,17 @@
-CROSS   ?= riscv64-linux-gnu-
-CC      := $(CROSS)gcc
-CFLAGS  := -static -O2 -w -Isrc
+# ARCH=riscv (default) | loongarch (b33): the toolchain and the
+# no-vector flags mirror scripts/run-regression.sh (Ubuntu's
+# loongarch cross gcc only exists as the -14 suffix binary, and gcc-14
+# auto-vectorizes into LSX which the kernel does not enable)
+ARCH ?= riscv
+ifeq ($(ARCH),loongarch)
+# (:= not ?=: make predefines CC=cc, and ?= would keep the host cc)
+CC      := loongarch64-linux-gnu-gcc-14
+ARCHCFLAGS := -mno-lsx -mno-lasx
+else
+CC      := riscv64-linux-gnu-gcc
+ARCHCFLAGS :=
+endif
+CFLAGS  := -static -O2 -w -D_GNU_SOURCE -Isrc $(ARCHCFLAGS)
 LDLIBS  := -lm
 
 # timing/support library objects every benchmark links against

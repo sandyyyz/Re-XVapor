@@ -544,3 +544,12 @@ uint64 sys_reboot(void) {
     /* arch reset should not return; if it did, report failure */
     return -EINVAL;
 }
+/* b33: known-but-unimplemented msync. The table stub keeps the
+ * unknown-syscall WARN quiet (lmbench's lat_pagefault calls it
+ * expecting failure and falls back) while returning the same
+ * -ENOSYS the dispatcher would. */
+uint64
+sys_msync(void)
+{
+    return -ENOSYS;
+}

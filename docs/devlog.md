@@ -133,6 +133,22 @@ timeline
 - mkdir 让出 asm-generic 20 号（epoll_create1）；27 项测试 /
   322 检查点，四组合全绿 + 0 WARN
 
+### 阶段十二：loongarch 上的 lmbench（b33）
+- lmbench 子集移植到 loongarch（Makefile ARCH 分支、
+  -mno-lsx/-mno-lasx、-D_GNU_SOURCE；run-bench.sh 支持双架构）
+- lat_udp 200ms（整 2 tick）问题：微秒级探针链（rdtime.d 时间戳
+  + 调度器/唤醒/恢复三点点位）定位为**唤醒优先级缺失**——
+  benchmp 中介进程 l_overhead 的 gettimeofday 忙转被 tick 抢占
+  后仍排在 FIFO 就绪队列前部，事件唤醒的 IPC 线程每腿等一整
+  个自旋时间片；修复为 thread_wakeup_chan 队头插入
+  （tcb_q_change_state_front），lat_udp 200383µs → 361µs（554×）
+- 试错记录：need_resched 无条件让出（usertrapret 内 yield）是
+  错误方案——发送方在到达自身睡眠点前被排到队尾，忙转者照样
+  烧满一个片（实测正好 100ms 一拍）；乒乓对的天然睡眠点即是
+  让出点，队头插入是唯一需要的改动
+- msync(227) 表桩静默返回 ENOSYS（lat_pagefault 故意探测它，
+  全套日志曾刷 70031 行 WARN）
+
 ---
 
 ### 3. 架构设计（System Architecture）

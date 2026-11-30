@@ -7,6 +7,7 @@
 #include "debug.h"
 
 queue_t unused_p_q, used_p_q, zombie_p_q;
+
 queue_t *g_pcb_queues[PROC_STATEMAX] = {
     [UNUSED] & unused_p_q,
     [USED] & used_p_q,
@@ -66,6 +67,25 @@ void tcb_q_change_state(struct tcb *t, enum thread_state state_new) {
     return;
 }
 
+/// @brief like tcb_q_change_state, but the thread enters the new
+/// queue at the HEAD -- b33 wakeup priority (see queue_push_front_atomic)
+/// @attention must hold the t->lock. return with the thread's lock held.
+void tcb_q_change_state_front(struct tcb *t, enum thread_state state_new) {
+    queue_t *tcb_q_new = g_tcb_queues[state_new];
+
+    queue_t *tcb_q_old = g_tcb_queues[t->state];
+
+    if (t->state != TCB_RUNNING) {
+        queue_remove_atomic(tcb_q_old, (void *)t);
+    } else {
+        queue_remove((void *)t, TCB_STATE_QUEUE);
+    }
+    queue_push_front_atomic(tcb_q_new, (void *)t);
+
+    t->state = state_new;
+    return;
+}
+
 /**
  * @brief change the tcb's state to tcb_running 
  * @attention must hold the t->lock, return with the thread's lock held. make sure the t has been removed from it's old state_queue
@@ -119,7 +139,7 @@ void thread_scheduler(void) {
         t = (struct tcb *)queue_pop_atomic(g_tcb_queues[TCB_RUNNABLE], 1); // remove it
         if (t == NULL)
             continue;
-        else 
+        else
         acquire(&t->lock);
         // t->state = TCB_RUNNING;
         // tcb_q_change_state(t, TCB_RUNNING); // buggy

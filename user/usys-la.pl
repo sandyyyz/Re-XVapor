@@ -109,6 +109,7 @@ entry("clone");
 entry("execve");
 entry("mmap");
 entry("mprotect");
+entry("msync");
 entry("madvise");
 entry("accept4");
 entry("wait4");

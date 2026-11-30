@@ -7,33 +7,63 @@
 # self-calibrating; see docs/BENCHMARKS.md for the ported set, skipped
 # components and known kernel-syscall gaps.
 #
-# Usage: [SMP=n] [ENOUGH=usecs] [BENCH_TIMEOUT=s] scripts/run-bench.sh [log]
+# Usage: [ARCH=riscv|loongarch] [SMP=n] [ENOUGH=usecs] [BENCH_TIMEOUT=s] scripts/run-bench.sh [log]
 set -u
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT"
 
-IMAGE=sdcard-rv.img
-OUT="${1:-build/bench-lmbench.log}"
+ARCH="${ARCH:-riscv}"
+case "$ARCH" in
+riscv)
+    QEMU=qemu-system-riscv64
+    QMACH=(-machine virt -bios default)
+    QDEV=(-device virtio-blk-device,drive=x0,bus=virtio-mmio-bus.0)
+    IMAGE=sdcard-rv.img
+    # the loader copies are for the odd non-static piece; PT_INTERP is /lib
+    LIBDIR=/lib
+    LD_SO=ld-linux-riscv64-lp64d.so.1
+    GLIBC_DIR=/usr/riscv64-linux-gnu/lib
+    BOOT_WAIT=8
+    ;;
+loongarch)
+    QEMU=qemu-system-loongarch64
+    QMACH=(-machine virt)
+    QDEV=(-device virtio-blk-pci-transitional,drive=x0)
+    IMAGE=sdcard-loong.img
+    # Ubuntu 24's loongarch gcc bakes PT_INTERP=/lib64 (the lp64d ABI
+    # moved); ld.so still searches /lib -- drop the libs in both
+    LIBDIR=/lib64
+    LD_SO=ld-linux-loongarch-lp64d.so.1
+    GLIBC_DIR=/usr/loongarch64-linux-gnu/lib
+    # loongarch boots slower: the ext4 journal recovery on the sdcard
+    # adds ~8s over the riscv boot
+    BOOT_WAIT=16
+    ;;
+*)
+    echo "run-bench.sh: unknown ARCH '$ARCH'"; exit 2 ;;
+esac
+OUT="${1:-build/bench-lmbench-$ARCH.log}"
 SMPN="${SMP:-1}"
 ENOUGH="${ENOUGH:-200000}"
 TIMEOUT="${BENCH_TIMEOUT:-4500}"
 DATA_MB="${DATA_MB:-16}"
 BENCH_DIR=bench/lmbench/build
 
-echo "==> building kernel (SMP=$SMPN)"
+echo "==> building kernel (ARCH=$ARCH SMP=$SMPN)"
 if [ "$SMPN" -gt 1 ]; then
-    make all SMP=1 CPUS="$SMPN" >/dev/null
+    make all ARCH="$ARCH" SMP=1 CPUS="$SMPN" >/dev/null
 else
-    make all >/dev/null
+    make all ARCH="$ARCH" >/dev/null
 fi
 
 echo "==> building lmbench subset"
-make -C bench/lmbench >/dev/null
+make -C bench/lmbench clean ARCH="$ARCH" >/dev/null
+make -C bench/lmbench ARCH="$ARCH" >/dev/null
 
 echo "==> preparing image (fresh copy + ${DATA_MB}MB bench data)"
 DDATA="$(mktemp /tmp/opencode/benchdata.XXXXXX)"
 dd if=/dev/urandom of="$DDATA" bs=1M count="$DATA_MB" status=none
-cp scripts/sdcard-rv.img.pristine "$IMAGE"
+cp "scripts/${IMAGE}.pristine" "$IMAGE"
 INJ="$(mktemp /tmp/opencode/bench-inj.XXXXXX)"
 SCRIPT="$(mktemp /tmp/opencode/bench-script.XXXXXX)"
 {
@@ -94,10 +124,17 @@ SCRIPT="$(mktemp /tmp/opencode/bench-script.XXXXXX)"
 } > "$SCRIPT"
 {
     echo 'mkdir /bench'
-    echo 'mkdir /lib'
-    echo 'write /usr/riscv64-linux-gnu/lib/ld-linux-riscv64-lp64d.so.1 /lib/ld-linux-riscv64-lp64d.so.1'
-    echo 'write /usr/riscv64-linux-gnu/lib/libc.so.6 /lib/libc.so.6'
-    echo 'write /usr/riscv64-linux-gnu/lib/libm.so.6 /lib/libm.so.6'
+    echo "mkdir $LIBDIR"
+    echo "write $GLIBC_DIR/$LD_SO $LIBDIR/$LD_SO"
+    echo "write $GLIBC_DIR/libc.so.6 $LIBDIR/libc.so.6"
+    echo "write $GLIBC_DIR/libm.so.6 $LIBDIR/libm.so.6"
+    if [ "$ARCH" = loongarch ]; then
+        # ld.so's baked search path still looks in /lib on loongarch
+        echo 'mkdir /lib'
+        echo "write $GLIBC_DIR/$LD_SO /lib/$LD_SO"
+        echo "write $GLIBC_DIR/libc.so.6 /lib/libc.so.6"
+        echo "write $GLIBC_DIR/libm.so.6 /lib/libm.so.6"
+    fi
     echo "write $DDATA /benchdata"
     echo "write $BENCH_DIR/hello /tmp/hello"
     echo "write $SCRIPT /bench/run.sh"
@@ -110,20 +147,20 @@ SCRIPT="$(mktemp /tmp/opencode/bench-script.XXXXXX)"
 debugfs -w -f "$INJ" "$IMAGE" >/dev/null 2>&1
 rm -f "$INJ"
 
-echo "==> running QEMU benchmark session (timeout ${TIMEOUT}s, smp=$SMPN)"
+echo "==> running QEMU benchmark session (timeout ${TIMEOUT}s, arch=$ARCH, smp=$SMPN)"
 # One typed line only: the benchmark list runs from the on-image script,
 # the serial input buffer could never survive 25 minutes of queued lines
 printf '%s\n' 'sh /bench/run.sh' > /tmp/opencode/bench-cmd.txt
 rm -f "$OUT"
 {
-  sleep 8
+  sleep "$BOOT_WAIT"
   cat /tmp/opencode/bench-cmd.txt
   sleep 5
-} | timeout "$TIMEOUT" qemu-system-riscv64 \
-    -machine virt -bios default -kernel build/kernel/kernel \
+} | timeout "$TIMEOUT" "$QEMU" \
+    "${QMACH[@]}" -kernel build/kernel/kernel \
     -m 1G -smp "$SMPN" -nographic \
     -drive file="$IMAGE",if=none,format=raw,id=x0 \
-    -device virtio-blk-device,drive=x0,bus=virtio-mmio-bus.0 \
+    "${QDEV[@]}" -net none \
     -no-reboot > "$OUT" 2>&1
 
 rm -f "$SCRIPT" "$DDATA" /tmp/opencode/bench-cmd.txt

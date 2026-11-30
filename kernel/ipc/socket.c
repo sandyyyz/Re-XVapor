@@ -477,6 +477,8 @@ sock_sendto(struct file *f, int user_src, uint64 buf, int len,
           r = len;
         }
         release(&dst->lock);
+        {
+        }
         thread_wakeup_chan(&dst->dgrams);
         return r;
       }

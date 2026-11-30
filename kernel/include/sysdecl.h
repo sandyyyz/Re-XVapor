@@ -96,6 +96,7 @@ extern uint64 sys_clone(void);
 extern uint64 sys_execve(void);
 extern uint64 sys_mmap(void);
 extern uint64 sys_mprotect(void);
+extern uint64 sys_msync(void);
 extern uint64 sys_madvise(void);
 extern uint64 sys_accept4(void);
 extern uint64 sys_wait4(void);

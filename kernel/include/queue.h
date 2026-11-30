@@ -42,6 +42,7 @@ void *queue_first_node(queue_t *q);
 void queue_push_back(queue_t *q, void *node);
 
 // push back (atomic)
+void queue_push_front_atomic(queue_t *q, void *node);
 void queue_push_back_atomic(queue_t *q, void *node);
 
 // move it from its old Queue

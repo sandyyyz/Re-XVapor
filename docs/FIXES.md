@@ -2441,3 +2441,48 @@ calls 20-as-mkdir (glibc/busybox mkdir goes through mkdirat=34).
 27th regression test epoll_test (33 checks). Verification: riscv
 SMP=1/2 and loongarch SMP=1/2 each 322/322, ALL GREEN, 0 "ack
 timeout" Warns.
+
+## b33 -- lmbench on loongarch: wakeup priority (the 200ms lat_udp)
+
+The loongarch port of the lmbench subset ran the whole suite with
+sane numbers except lat_udp (200383us -- exactly 2 ticks) and the
+throughput benches that ride it (bw_tcp 0.00, bw_udp 0.16 MB/s vs
+the riscv baseline 271/171us and 20.3/19.6 MB/s). A bare
+`lat_udp -s; sleep 1; lat_udp` measured ~196us; adding the lat_tcp
+preamble (a `lat_tcp -s ... lat_tcp -S` pair before it) reproduced
+the 200ms -- which made it look like the shutdown path's
+kill(getppid()=pid 1, SIGTERM) broke something globally. It did not.
+
+The microsecond probe trail (rdtime.d timestamps in the wake path,
+the scheduler pop, and the sleeper resume):
+
+- the datagram enqueue found the sleeper every time (state SLEEPING
+  on the right chan), called thread_wakeup_chan, and the push was
+  verifiably IN the runnable list -- yet the scheduler popped it
+  99000us later, and the pop order at every tick boundary ran the
+  benchmp mediator first.
+- the mediator (the benchmp parent process) busy-calibrates
+  l_overhead -- a gettimeofday spin loop bounded by ENOUGH -- and a
+  tick-preempted spinner stays ahead of the freshly woken IPC
+  threads in the FIFO runnable queue. Each round-trip leg needs one
+  dispatch, each dispatch waits out one 100ms spinner slice: 2 legs
+  = 2 ticks = 200ms. The bare-sequence run was fast only by phase
+  luck (its calibration finished before the measured window).
+
+Fix: wakeup priority. thread_wakeup_chan now moves the woken thread
+into the runnable queue at the HEAD (tcb_q_change_state_front /
+queue_push_front_atomic), so an event-woken sleeper is dispatched
+before the older, tick-preempted CPU-bound batch. An unconditional
+yield-on-wake was tried first (need_resched in usertrapret) but is
+wrong: the yielding sender lands at the TAIL before it reaches its
+own sleep point, and the spinner burns a full slice anyway (100ms,
+exactly one tick -- measured). The natural sleep points of a
+ping-pong pair are the yield points; the head insertion is the only
+change needed.
+
+lat_udp localhost: 200383us -> 361us (554x). All 27 tests pass on
+riscv/loongarch SMP=1/2 (322/322 each), 0 "ack timeout" Warns.
+
+Also: msync (227) returns -ENOSYS from a table stub instead of the
+unknown-syscall WARN -- lat_pagefault probes it by design and the
+full-suite log carried 70031 WARN lines for it.

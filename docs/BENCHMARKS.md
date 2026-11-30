@@ -156,6 +156,70 @@ skipped: it needs sunrpc's clnt_create.
   with a bigger size if needed.
 - **lat_syscall fstat mode**: in the suite.
 
+## loongarch port (b33 kernel, TCG, QEMU 8.2, ENOUGH=200000, SMP=1)
+
+Same suite on the loongarch64 port (`ARCH=loongarch scripts/run-bench.sh`;
+`-machine virt`, virtio-blk-pci-transitional, dual /lib64+/lib loader
+copies). Measured at the b33 kernel, which carries the wakeup-priority
+fix below -- without it lat_udp read 200383 usec (exactly 2 ticks) and
+bw_udp 0.16 MB/s: a tick-preempted CPU-bound spinner (the benchmp
+mediator's l_overhead gettimeofday calibration) stayed ahead of every
+event-woken IPC thread in the FIFO runnable queue, so each round-trip
+leg paid one full 100ms slice.
+
+| benchmark                     | loongarch SMP=1   |
+|-------------------------------|-------------------|
+| mhz                           | 4436 MHz          |
+| lat_syscall null              | 1.90 usec         |
+| lat_syscall read              | 2.60 usec         |
+| lat_syscall write             | 2.42 usec         |
+| lat_syscall open/close        | 92.2 usec         |
+| lat_syscall fstat             | 56.9 usec         |
+| lat_syscall stat              | 65.3 usec         |
+| lat_pipe                      | 237.7 usec        |
+| lat_unix                      | 243.0 usec        |
+| lat_proc fork                 | 10.94 msec        |
+| lat_proc exec                 | 176.0 msec        |
+| lat_proc shell                | 644.2 msec        |
+| lat_sig catch                 | 34.6 usec         |
+| lat_sig install               | 3.42 usec         |
+| lat_sig prot                  | 9.67 usec         |
+| lat_ctx (2/4/8 procs, 128k)   | 40.7/43.3/48.7 usec |
+| lat_fcntl                     | 34.4 usec         |
+| lat_pagefault                 | 816.6 usec        |
+| lat_mmap (4MB, file-backed)   | 21990 (raw row)   |
+| lat_mem_rd (32KB / 8MB)       | 2.63 / 7.12 nsec  |
+| bw_mem rd (1MB)               | 26.2 GB/sec       |
+| bw_mem wr (1MB)               | 24.5 GB/sec       |
+| bw_mem bcopy (1MB)            | 7.6 GB/sec        |
+| bw_pipe                       | 1.32 MB/sec       |
+| bw_unix                       | 1.49 MB/sec       |
+| lat_tcp (localhost)           | 241.5 usec        |
+| lat_udp (localhost)           | 377.4 usec        |
+| lat_connect (localhost)       | 35.8 usec         |
+| bw_tcp (localhost)            | 0.91 MB/sec       |
+| bw_udp (localhost, 2k msgs)   | 13.0 MB/sec       |
+| bw_file_rd (16MB, io_only)    | 16.78 MB/sec      |
+| lat_fs (0k create/del/ucov)   | 52/45/53 usec     |
+
+Notes:
+
+- lat_udp after the wakeup-priority fix: 200383 -> 377 usec (530x),
+  bw_udp 0.16 -> 13.0 MB/s (81x). The whole-suite runtime dropped
+  enough that lat_udp/bw_udp no longer push the run against the
+  BENCH_TIMEOUT (the pre-fix suite spent ~35 minutes just waiting
+  out spinner slices inside the UDP benches).
+- bw_file_rd and lat_fs completed in a follow-up targeted run (the
+  7200s whole-suite budget ran out inside lat_fs; rows above are
+  the 0k..10k sizes).
+- loongarch lat_syscall numbers are *lower* than the b23 riscv rows
+  (1.9 vs 11 usec): TCG's loongarch target emulates a leaner trap
+  path and the b33 kernel is seven scheduler batches newer -- treat
+  cross-arch numbers as independent measurements, not a ranking.
+- Known issue (pre-b33, loongarch): lat_fcntl's tempnam/unlink
+  cleanup logs `ext4_vunlink error! r=-22` x4 (EINVAL) -- the
+  measurement itself is unaffected; the unlink path needs a look.
+
 ## Known-benign runtime noise
 
 - `syscall 233` (`madvise`) and `435` (`clone3`) probes from glibc:
