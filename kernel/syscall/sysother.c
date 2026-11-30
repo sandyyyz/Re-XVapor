@@ -18,10 +18,10 @@
 
 /* ---- ppoll(2) machinery ------------------------------------------- */
 
-/* every ppoll sleeper waits on this one channel; any pipe state
- * change wakes it (see poll_wake()) */
-static struct spinlock ppoll_lock;
-static int ppoll_chan;
+/* every ppoll/epoll sleeper waits on this one channel; any pipe
+ * state change wakes it (see poll_wake()) */
+struct spinlock ppoll_lock;
+int ppoll_chan;
 
 /* bounded kernel copy of the user pollfd array */
 #define MAX_POLL_FDS 64
@@ -41,13 +41,24 @@ poll_wake(void)
     thread_wakeup_chan(&ppoll_chan);
 }
 
-/* revents for a non-pipe fd, given the requested event bits */
-static short
+/* revents for a non-pipe fd, given the requested event bits: also
+ * the epoll readiness oracle (epoll.c) */
+short
 fd_revents(struct file *f, short events)
 {
     switch (f->type) {
-    case FD_PIPE:
-        return pipeready(f->pipe, events);
+    case FD_PIPE: {
+        /* pipeready is PIPE-level (it cannot know which end this
+         * file is): mask the result by the file's own open mode --
+         * a read-only end never reports write-readiness (b32, shared
+         * by ppoll and epoll) */
+        short re = pipeready(f->pipe, events);
+        if (!IS_WRITABLE(f->flags))
+            re &= ~(POLLOUT | POLLWRNORM);
+        if (!IS_READABLE(f->flags))
+            re &= ~(POLLIN | POLLPRI | POLLRDNORM);
+        return re;
+    }
     case FD_SOCKET:
         return sock_ready(f, events);
     case FD_DEVICE:

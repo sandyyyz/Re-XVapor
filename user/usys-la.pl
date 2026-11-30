@@ -14,6 +14,7 @@ sub entry {
 entry("fork");
 entry("dev");
 entry("wait");
+entry("mkdir");
 entry("mknod");
 entry("sbrk");
 entry("sleep");
@@ -22,7 +23,9 @@ entry("open");
 entry("getcwd");
 entry("unlink");
 entry("link");
-entry("mkdir");
+entry("epoll_create1");
+entry("epoll_ctl");
+entry("epoll_pwait");
 entry("dup");
 entry("dup3");
 entry("fcntl");

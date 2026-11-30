@@ -47,6 +47,14 @@ struct pipe; /* defined in pipe.c */
 int             pipeready(struct pipe *pi, short events);
 void            poll_wake(void);
 void            ppollinit(void);
+/* poll/epoll shared wait channel + readiness oracle (sysother.c,
+ * epoll.c): every pipe/socket state change broadcasts poll_wake() on
+ * ppoll_chan; sleepers poll their sets in one-tick slices */
+extern struct spinlock ppoll_lock;
+extern int ppoll_chan;
+short           fd_revents(struct file *f, short events);
+int             fdalloc(struct file *f);
+void            epoll_close(struct file *f);
 void            fileinit(void);
 int fileread(struct file *f, int user_dst, uint64 addr, size_t n, int64_t off);
 int filewrite(struct file *f, int user_src, uint64 addr, size_t n, int64_t off);

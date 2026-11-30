@@ -126,6 +126,13 @@ void fileclose(struct file *f, int drop_ofile_cnt)
     ff.private_data = 0;
   }
 
+  if(ff.type == FD_EPOLL){
+    /* the eventpoll owns one file reference per registration
+     * (epoll_ctl ADD's filedup): drop them and the object */
+    epoll_close(&ff);
+    ff.private_data = 0;
+  }
+
   if(ff.private_data) {
     ff.fops->close(&ff);
     ff.fops->cleansf(&ff);

@@ -46,7 +46,8 @@ int argfd(int n, int *pfd, struct file **pf)
 
 // Allocate a file descriptor for the given file.
 // Takes over file reference from caller on success.
-static int
+// (not static: epoll_create1 assigns its fd the same way, b32)
+int
 fdalloc(struct file *f)
 {
   int fd;

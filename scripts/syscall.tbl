@@ -53,7 +53,7 @@
 33 mknodat sys_mknodat
 34 mkdirat sys_mkdirat
 11 mknod sys_mknod
-20  mkdir sys_mkdir
+8   mkdir sys_mkdir
 214 brk sys_brk
 113 clock_gettime sys_clock_gettime
 61 getdents64 sys_getdents64
@@ -108,3 +108,6 @@
 209 getsockopt  sys_getsockopt
 210 shutdown  sys_shutdown
 242 accept4   sys_accept4
+20  epoll_create1 sys_epoll_create1
+21  epoll_ctl sys_epoll_ctl
+22  epoll_pwait sys_epoll_pwait

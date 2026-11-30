@@ -59,7 +59,7 @@ struct file_info {
 };
 
 struct file {
-  enum { FD_NONE, FD_PIPE, FD_INODE, FD_DEVICE, FD_SOFTLINK, FD_SOCKET, FD_DIR} type;
+  enum { FD_NONE, FD_PIPE, FD_INODE, FD_DEVICE, FD_SOFTLINK, FD_SOCKET, FD_DIR, FD_EPOLL} type;
   int ref; // reference count
   // char readable;  // char writable;
   int flags;

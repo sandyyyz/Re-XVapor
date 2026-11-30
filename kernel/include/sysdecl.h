@@ -1,6 +1,7 @@
 extern uint64 sys_fork(void);
 extern uint64 sys_dev(void);
 extern uint64 sys_wait(void);
+extern uint64 sys_mkdir(void);
 extern uint64 sys_mknod(void);
 extern uint64 sys_sbrk(void);
 extern uint64 sys_sleep(void);
@@ -9,7 +10,9 @@ extern uint64 sys_open(void);
 extern uint64 sys_getcwd(void);
 extern uint64 sys_unlink(void);
 extern uint64 sys_link(void);
-extern uint64 sys_mkdir(void);
+extern uint64 sys_epoll_create1(void);
+extern uint64 sys_epoll_ctl(void);
+extern uint64 sys_epoll_pwait(void);
 extern uint64 sys_dup(void);
 extern uint64 sys_dup3(void);
 extern uint64 sys_fcntl(void);
