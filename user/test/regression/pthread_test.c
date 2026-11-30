@@ -18,6 +18,13 @@ static int failures = 0;
 
 static void *fn(void *arg) { return (void *)((long)arg + 1); }
 
+/* locks the robust mutex and DIES holding it (b31): returning without
+ * unlocking leaves the futex word owned by this (dead) thread */
+static void *robust_owner_fn(void *arg) {
+    pthread_mutex_lock((pthread_mutex_t *)arg);
+    return NULL;
+}
+
 /* stays alive long enough for all 5 create attempts to run against a
  * full thread table (fn returns instantly and frees its slot, making
  * the limit check racy) */
@@ -58,6 +65,37 @@ int main(void) {
         int ok2 = (m != MAP_FAILED);
         if (ok2) { m[0] = 0x5a; ok2 = (m[0] == 0x5a); munmap(m, 4096); }
         CHECK(ok2, "mmap area intact after thread churn");
+    }
+
+    /* robust mutex (b31): an owner thread dies holding the lock -- the
+     * kernel's exit walk (futex_exit_robust_list) ORs OWNER_DIED into
+     * the futex word and wakes the next locker, which then sees
+     * EOWNERDEAD, makes the mutex consistent, and the lock recovers */
+    {
+        static pthread_mutex_t rm;
+        pthread_mutexattr_t a;
+        int ok = 1;
+        pthread_mutexattr_init(&a);
+        pthread_mutexattr_setrobust(&a, PTHREAD_MUTEX_ROBUST);
+        pthread_mutex_init(&rm, &a);
+
+        pthread_t th;
+        pthread_create(&th, NULL, robust_owner_fn, &rm);
+        pthread_join(th, NULL);         /* owner exited holding rm */
+
+        int r = pthread_mutex_lock(&rm);
+        ok &= (r == EOWNERDEAD);
+        CHECK(ok, "robust mutex reports EOWNERDEAD after owner death");
+        r = pthread_mutex_consistent(&rm);
+        CHECK(r == 0, "pthread_mutex_consistent marks it usable again");
+        r = pthread_mutex_unlock(&rm);
+        ok &= (r == 0);
+        r = pthread_mutex_lock(&rm);     /* must be a normal lock now */
+        ok &= (r == 0);
+        pthread_mutex_unlock(&rm);
+        CHECK(ok, "recovered robust mutex locks/unlocks normally");
+        pthread_mutex_destroy(&rm);
+        pthread_mutexattr_destroy(&a);
     }
 
     if (failures == 0) { printf("ALL PTHREAD TESTS PASSED\n"); return 0; }

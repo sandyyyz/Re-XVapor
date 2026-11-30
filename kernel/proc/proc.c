@@ -1288,12 +1288,21 @@ wait_one(uint64 addr)
 }
 
 /**
- * @brief wait for a specific child process to exit
- * 
- * @param pid child pid
+ * @brief wait4: the ONE reaping implementation
+ *
+ * @param pid -1 means wait for ANY child, > 0 means that specific child
  * @param pstatus child process's status
- * @param options options to specify the behavior of wait4, see wait.h
- * @return child process's pid
+ * @param options only WNOHANG is honored (WUNTRACED/WCONTINUED need job
+ *        control, which the kernel does not have)
+ * @return the reaped child's pid, 0 (WNOHANG, nothing ready yet), or
+ *         -ECHILD (no matching child at all)
+ *
+ * The sleep is on OUR OWN chan (the waitpid discipline): every child's
+ * exit wakes its parent under wait_lock. A waiter for a SPECIFIC child
+ * is therefore also woken by its siblings' exits -- the loop just
+ * rescans and sleeps again (a spurious wake costs one scan; the
+ * correctness comes from rechecking under wait_lock, the same
+ * discipline as the vfork parent in do_clone, b29).
  */
 pid_t wait4(pid_t pid, uint64 pstatus, int options) {
   struct proc *pp;
@@ -1306,7 +1315,7 @@ pid_t wait4(pid_t pid, uint64 pstatus, int options) {
     // Scan through table looking for exited children.
     havekids = 0;
     for(pp = proc; pp < &proc[NPROC]; pp++){
-      if(pp->parent == p && pid == pp->pid){
+      if(pp->parent == p && (pid == -1 || pid == pp->pid)){
         // make sure the child isn't still in exit() or swtch().
         acquire(&pp->lock);
 
@@ -1317,21 +1326,22 @@ pid_t wait4(pid_t pid, uint64 pstatus, int options) {
                                   sizeof(pp->xstate)) < 0) {
             release(&pp->lock);
             release(&wait_lock);
-            return -1;
+            return -EFAULT;
           }
+          pid_t got = pp->pid;
           freeproc(pp);
           release(&pp->lock);
           release(&wait_lock);
-          return pid;
+          return got;
         }
         release(&pp->lock);
       }
     }
 
-    // No point waiting if we don't have any children.
+    // No point waiting if we don't have any (matching) children.
     if(!havekids || proc_killed(p)){
       release(&wait_lock);
-      return -1;
+      return -ECHILD;
     }
 
     // WNOHANG: return immediately if no child has exited.
@@ -1340,11 +1350,9 @@ pid_t wait4(pid_t pid, uint64 pstatus, int options) {
       return 0;
     }
     // Wait for a child to exit.
-    // TODO: how to wait for a specific child process to exit??
-    // TODO: bug here: any child process will wake up this parent process
     thread_sleep(p, &wait_lock, NULL);  //DOC: wait-sleep
   }
-  
+
 }
 
 /**
@@ -1363,11 +1371,11 @@ pid_t waitpid(pid_t pid, uint64 wstatus, int options) {
   if(pid < -1 || pid == 0) {
     return -EINVAL;
   }
-  if(pid == -1 && options == 0) {
-    return wait_one(wstatus);
-  } else {
-    return wait4(pid, wstatus, options);
-  }
+  /* wait4 is the single implementation: pid == -1 (any child,
+   * with or without options -- the old waitpid(-1, ..., WNOHANG)
+   * fell into wait4's pid-matching scan, never matched, and
+   * returned -ECHILD) and pid > 0 (specific child) both land here */
+  return wait4(pid, wstatus, options);
 }
 
 

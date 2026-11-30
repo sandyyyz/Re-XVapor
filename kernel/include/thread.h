@@ -84,7 +84,10 @@ struct tcb {
     /* CLONE_CHILD_SETTID: */
     uint64 set_child_tid;
     /* CLONE_CHILD_CLEARTID: */
-    uint64 clear_child_tid;   
+    uint64 clear_child_tid;
+    /* set_robust_list(2): the user robust_list_head for the exit walk
+     * (futex_exit_robust_list); 0 = none registered */
+    uint64 robust_list; 
     
     struct sighand *sigs; // store all signal action
     sigset_t blocked; // the blocked signal

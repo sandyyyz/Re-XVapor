@@ -160,6 +160,7 @@ void free_thread(struct tcb *t) {
     signal_queue_flush(&t->sig_pending);
     t->chan = NULL;
     t->wait_chan_entry = NULL;
+    t->robust_list = 0;
     if(t->sigs) {
         int ref = atomic_fetch_dec(&t->sigs->ref);
         if(ref == 1) {
@@ -272,9 +273,15 @@ void thread_exit(int status) {
     struct thread_group *tg = &(p->tg);
     int thread_cnt = 0;
 
-    if( t->state == TCB_SLEEPING) 
+    if( t->state == TCB_SLEEPING)
         thread_wakeup_specific(t);
-    
+
+    /* the robust-list walk FIRST: it writes user memory and futex-wakes
+     * lockers -- doing it before the clear_child_tid wake below means
+     * a joiner that wakes on the tid word already sees OWNER_DIED set
+     * on any mutex the dying thread held (b31) */
+    futex_exit_robust_list(t);
+
     if(t->set_child_tid) {
         thread_wakeup_chan((void*)t->set_child_tid);
     }

@@ -320,3 +320,58 @@ int futex_wake(uint64 uaddr, int nr_wake) {
     }
     return ret;
 }
+
+/* ---- the robust-list exit walk (set_robust_list, b31) -----------------
+ * A thread that registered a robust list may die holding user-space
+ * locks (pthread robust mutexes). Every such lock's futex word still
+ * carries the dying TID in its low bits; OR FUTEX_OWNER_DIED into it
+ * and wake one waiter so the next locker sees EOWNERDEAD instead of
+ * waiting forever on a dead owner. All failures are silent: this runs
+ * on the exit path (bad user memory just ends the walk, like Linux). */
+#define ROBUST_LIST_LIMIT 2048   /* corrupt user list: give up */
+
+static void
+futex_exit_robust_entry(struct tcb *t, uint64 entry, long futex_offset)
+{
+    uint64 uaddr = entry + futex_offset;   /* signed: offset may be negative */
+    uint32 val;
+
+    if (copyin(t->p->mm->pagetable, (char *)&val, uaddr, sizeof(val)) < 0)
+        return;
+    if ((val & FUTEX_TID_MASK) != (uint32)t->tid)
+        return;                     /* not owned by the dying thread */
+    val |= FUTEX_OWNER_DIED;         /* WAITERS bit (if set) is kept */
+    if (copyout(t->p->mm->pagetable, uaddr, (char *)&val, sizeof(val)) < 0)
+        return;
+    futex_wake(uaddr, 1);
+}
+
+void
+futex_exit_robust_list(struct tcb *t)
+{
+    uint64 head = t->robust_list;
+    uint64 entry, pending;
+    long futex_offset;
+    int i;
+
+    if (head == 0)
+        return;
+    /* futex_offset and list_op_pending are at +8/+16 of the head */
+    if (copyin(t->p->mm->pagetable, (char *)&futex_offset, head + 8, 8) < 0)
+        return;
+    if (copyin(t->p->mm->pagetable, (char *)&pending, head + 16, 8) < 0)
+        return;
+    /* a lock being acquired right at death time never made it onto the
+     * linked list -- userspace publishes it in list_op_pending first
+     * (the header comment documents the protocol) */
+    if (pending)
+        futex_exit_robust_entry(t, pending, futex_offset);
+    /* then the list itself: head->list.next ... until it wraps to head */
+    if (copyin(t->p->mm->pagetable, (char *)&entry, head, 8) < 0)
+        return;
+    for (i = 0; entry != head && i < ROBUST_LIST_LIMIT; i++) {
+        futex_exit_robust_entry(t, entry, futex_offset);
+        if (copyin(t->p->mm->pagetable, (char *)&entry, entry, 8) < 0)
+            return;
+    }
+}

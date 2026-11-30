@@ -579,8 +579,19 @@ uint64 sys_set_tid_address(void) {
 
 extern struct proc proc[NPROC];
 
-// TODO: implement this
+/* set_robust_list(2) (b31): register (or, with head == 0, clear) this
+ * thread's robust list head for the exit walk. The walk itself lives
+ * in futex.c (futex_exit_robust_list, called from thread_exit). The
+ * head is not validated now -- a bad pointer just ends the exit walk
+ * early (silent, like Linux). */
 uint64 sys_set_robust_list(void) {
+  uint64 head;
+  uint64 len;
+  argaddr(0, &head);
+  arguint64(1, &len);
+  if(len != sizeof(struct robust_list_head))
+    return -EINVAL;
+  mythread()->robust_list = head;
   return 0;
 }
 

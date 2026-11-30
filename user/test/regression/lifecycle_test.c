@@ -86,6 +86,29 @@ next1:
         waitpid(fast, &st, 0);
     }
 
+    /* 4b. waitpid(-1, WNOHANG) semantics (b31): 0 while the child lives,
+     * the pid once it exited, and ECHILD with no children. The old
+     * kernel routed this into wait4's pid-matching scan, never matched
+     * pid == -1, and returned ECHILD for a LIVE child */
+    {
+        int st = 0;
+        int r;
+        pid_t pid = fork();
+        if (pid == 0) { usleep(150000); _exit(5); }
+        r = waitpid(-1, NULL, WNOHANG);
+        CHECK(r == 0, "waitpid(-1, WNOHANG) returns 0 while the child lives");
+        usleep(300000);                  /* let it exit */
+        r = waitpid(-1, &st, WNOHANG);
+        CHECK(r == pid && WIFEXITED(st) && WEXITSTATUS(st) == 5,
+              "waitpid(-1, WNOHANG) reaps the exited child");
+        r = waitpid(pid, &st, 0);
+        CHECK(r == -1 && errno == ECHILD,
+              "waitpid(already-reaped pid) returns ECHILD");
+        r = waitpid(999999, &st, 0);
+        CHECK(r == -1 && errno == ECHILD,
+              "waitpid(unknown pid) returns ECHILD");
+    }
+
     /* 5. file mmap round-trip: write via fd, read via mapping */
     {
         const char *msg = "mmap-roundtrip-payload";

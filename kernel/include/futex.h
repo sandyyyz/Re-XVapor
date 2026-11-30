@@ -28,6 +28,13 @@
 
 #define FUTEX_WAIT_PRIVATE	(FUTEX_WAIT | FUTEX_PRIVATE_FLAG)
 #define FUTEX_WAKE_PRIVATE	(FUTEX_WAKE | FUTEX_PRIVATE_FLAG)
+
+/* bits of a robust/PI futex WORD (the value at the uaddr, not the op):
+ * the owner TID lives in the low 30 bits, WAITERS says a futex_wait
+ * is parked on it, OWNER_DIED is what the exit walk ORs in */
+#define FUTEX_WAITERS		0x80000000u
+#define FUTEX_OWNER_DIED	0x40000000u
+#define FUTEX_TID_MASK		0x3fffffffu
 #define FUTEX_REQUEUE_PRIVATE	(FUTEX_REQUEUE | FUTEX_PRIVATE_FLAG)
 #define FUTEX_CMP_REQUEUE_PRIVATE (FUTEX_CMP_REQUEUE | FUTEX_PRIVATE_FLAG)
 #define FUTEX_WAKE_OP_PRIVATE	(FUTEX_WAKE_OP | FUTEX_PRIVATE_FLAG)
@@ -95,5 +102,10 @@ int futex_need_timeout(int futex_op);
 int futex_wake(uint64 uaddr, int nr_wake);
 int do_futex(uint64 uaddr, int futex_op, uint32 val, __nullable __kernel_space const struct timespec *timeout, uint32 val2, uint64 uaddr2, uint32 val3);
 void futex_hash_init();
+
+/* the robust-list exit walk: mark every futex the dying thread still
+ * owns FUTEX_OWNER_DIED and wake one waiter each (glibc's pthread
+ * robust mutexes then report EOWNERDEAD to the next locker) */
+void futex_exit_robust_list(struct tcb *t);
 
 #endif
