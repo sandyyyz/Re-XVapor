@@ -122,6 +122,17 @@ timeline
   真正的旋钮 NTHREADS 64→128（双架构多线程余量）
 - 回归矩阵 26 项测试 / 282 检查点，四组合全绿 + 0 WARN
 
+### 阶段十一：语义收尾（b31–b32）
+- wait4 统一：pid==-1 任意子进程 + 特定 pid 单实现（修复
+  waitpid(-1, WNOHANG) 对活子进程误报 ECHILD），-ECHILD 返回
+- set_robust_list：线程退出遍历 robust 链表，OWNER_DIED + 唤醒，
+  pthread robust mutex EOWNERDEAD 端到端
+- epoll（水平触发）：注册集 + fd_revents 扫描 + ppoll_chan 切片
+  睡眠；EPOLL_CTL 常量对调坑（Linux ADD=1/DEL=2/MOD=3）与
+  pipeready 管道级不分端问题（fd_revents 端感知修正）
+- mkdir 让出 asm-generic 20 号（epoll_create1）；27 项测试 /
+  322 检查点，四组合全绿 + 0 WARN
+
 ---
 
 ### 3. 架构设计（System Architecture）

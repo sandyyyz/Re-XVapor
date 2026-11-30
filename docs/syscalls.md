@@ -86,7 +86,7 @@ dir ops (the *at family), statx, ext4 via lwext4 behind VFS, mount/umount2 multi
 | 33 | `mknodat` |
 | 34 | `mkdirat` |
 | 11 | `mknod` |
-| 20 | `mkdir` |
+| 8 | `mkdir` |
 | 61 | `getdents64` |
 | 49 | `chdir` |
 | 80 | `fstat` |
@@ -137,5 +137,8 @@ dev ioctls, pipes, ppoll.
 
 ## Uncategorized
 
+| 20 | `epoll_create1` |
+| 21 | `epoll_ctl` |
+| 22 | `epoll_pwait` |
 
 Anything listed here needs a category in `scripts/gen-syscalls-doc.sh`.

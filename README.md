@@ -7,7 +7,7 @@
 
 截至目前：
 
-- 实现并扩展了 **103 个系统调用**（含 `madvise(2)`、`mprotect(2)`、`mmap(2)` 家族与 `clone(2)` 旗标集）
+- 实现并扩展了 **106 个系统调用**（含 `madvise(2)`、`mprotect(2)`、`mmap(2)` 家族、`clone(2)` 旗标集与 `epoll(7)` 家族）
 - **RISC-V 与 LoongArch 双架构**：完整的 Linux 式 arch 抽象层，通用内核代码零架构分支
 - **对称多处理（SMP）**：双架构均支持 `-smp 2` 多核启动、per-CPU 栈与 TLB 状态、硬件 ASID 隔离、**跨核 TLB shootdown IPI**（riscv SBI sPI / loongarch IOCSR 信箱）与 **ASID 池耗尽回收**（stop-the-world 重编号）
 - 支持 `CLONE_VM` 跨进程地址空间共享（引用计数 mm、共享 brk）、`CLONE_FS`/`CLONE_FILES` 共享 cwd 与 fd 表、`mount(2)` 多盘挂载、内核线程与 futex
@@ -137,7 +137,7 @@ Re-XVapor 采用经典的宏内核结构，所有核心服务（进程调度、�
 │   ├── init/               # 用户空间初始化程序（init）
 │   ├── lib/                # 用户态兼容库
 │   ├── src/                # 普通用户程序
-│   └── test/               # 测试（regression/ 下 26 项回归测试源码）
+│   └── test/               # 测试（regression/ 下 27 项回归测试源码）
 
 ````
 
@@ -241,13 +241,18 @@ Re-XVapor 采用经典的宏内核结构，所有核心服务（进程调度、�
   ➤ `CLONE_VM|CLONE_VFORK` 走 b18 共享（零拷贝）+ 允许 stack==0（子进程跑父栈即契约）+ 父进程按 waitpid 纪律挂起至子 exec/exit
 - [x] kstack 池定容分析 + NTHREADS 64→128（b30，路线图 C3）
   ➤ 池 == tcb 上限（按构造不可能是瓶颈、无泄漏路径）；真正的旋钮是 NTHREADS 本身
-- [x] 回归矩阵 4/4 全绿：**riscv/loongarch × SMP=1/2 各 282/282**（26 项测试）
+- [x] wait4 统一 + set_robust_list（b31）
+  ➤ `waitpid(-1, WNOHANG)` 修复（原对活子进程误报 ECHILD）；robust futex 退出遍历：OWNER_DIED + 唤醒等待者，pthread robust mutex 端到端恢复
+- [x] epoll(7)（b32，水平触发）
+  ➤ `epoll_create1`/`epoll_ctl`/`epoll_pwait` 复用 ppoll 就绪机制（fd_revents + ppoll_chan 切片睡眠）；管道端感知就绪（只读端不再报 POLLOUT，ppoll 同步修正）；mkdir 让出 asm-generic 20 号给 epoll
+- [x] 回归矩阵 4/4 全绿：**riscv/loongarch × SMP=1/2 各 322/322**（27 项测试）
 
 ---
 
 ### 长期目标
 
-- ☑ ~~真 `vfork`（`CLONE_VM|CLONE_VFORK` 共享 mm + 父进程挂起至 child exec/exit，b29）~~；`epoll` 仍缺 —— [ROADMAP](docs/ROADMAP.md) 全部条目已清空（A/B/C 三组基础设施完成）
+- ☑ ~~真 `vfork`（`CLONE_VM|CLONE_VFORK` 共享 mm + 父进程挂起至 child exec/exit，b29）~~
+- ☑ ~~`epoll`（`epoll_create1`/`epoll_ctl`/`epoll_pwait`，水平触发，b31–b32）~~；wait4 任意/特定子进程统一 + `set_robust_list` 退出遍历（robust mutex EOWNERDEAD 端到端）—— [ROADMAP](docs/ROADMAP.md) 全部条目已清空（A/B/C 三组基础设施完成）
 - ☑ ~~SMP 深水区：TLB shootdown IPI、中断路由均衡、ASID 池回收~~（b24/b25 完成）
 - ☐ 实现完整的 TCP/IP 网络协议栈（或集成 lwIP）
 - ☐ 移植到真实硬件（如 FPGA + RISC-V SoC）
@@ -294,7 +299,7 @@ make qemu SMP=1 CPUS=2         # 双核
 ### 自动化回归（推荐）
 
 ```bash
-scripts/run-regression.sh                    # RISC-V，26 项测试 / 282 检查点
+scripts/run-regression.sh                    # RISC-V，27 项测试 / 322 检查点
 ARCH=loongarch scripts/run-regression.sh     # LoongArch
 SMP=2 scripts/run-regression.sh              # 双核（两种架构均可组合）
 ```

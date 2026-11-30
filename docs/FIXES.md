@@ -2380,3 +2380,64 @@ freelist (scales with it too).
 Verification: riscv SMP=1/2 and loongarch SMP=1/2 each 282/282,
 ALL GREEN, 0 "ack timeout" Warns (both arches boot and run the full
 matrix with the doubled reservation).
+
+## b31 -- wait4 unification + set_robust_list
+
+wait4's scan matched `pid == pp->pid` only, so waitpid(-1, st, WNOHANG)
+(the glibc ppoll-style polling path) fell into it, never matched
+pid == -1, and returned -ECHILD for a LIVE child. wait4 is now the
+single reaping implementation: pid == -1 (any child, with or without
+options) or > 0 (specific), WNOHANG honored, -ECHILD when no
+matching child exists (was a bare -1), -EFAULT on a bad status
+pointer. The specific-child wait is the same sleep discipline as
+before: any sibling's exit spuriously wakes the waiter, which just
+rescans under wait_lock -- correct, one scan of overhead.
+
+set_robust_list(2) was a return-0 stub. Now the head is validated
+(len == sizeof(struct robust_list_head)) and stored on the tcb; on
+thread_exit (BEFORE the clear_child_tid wake, so a joiner that wakes
+on the tid word already sees OWNER_DIED) the kernel walks the user
+list: list_op_pending first (the lock being acquired at death time),
+then the linked list (bounded, silently aborting on any bad user
+pointer), and for every futex word still owned by the dying TID:
+OR in FUTEX_OWNER_DIED, preserve WAITERS, futex_wake one. glibc's
+PTHREAD_MUTEX_ROBUST mutexes then return EOWNERDEAD to the next
+locker (pthread_test: EOWNERDEAD -> pthread_mutex_consistent ->
+normal lock/unlock recovery, end to end).
+
+## b32 -- epoll (create1/ctl/pwait): ppoll with a persistent set
+
+The EPOLL* user bits are numeric equals of the POLL* bits, and glibc
+implements epoll_wait via epoll_pwait on this ABI (verified against
+the static disassembly), so epoll slots onto the existing readiness
+machinery: a registration is a filedup'ed struct file + interest
+mask in POLL terms; epoll_wait scans fd_revents per registration and
+sleeps on the ppoll wake channel in one-tick slices (the exact ppoll
+discipline -- poll_wake broadcasts without a lock, the slice is the
+backstop). Level-triggered only: EPOLLET is accepted and ignored
+(more wakeups, never fewer), EPOLLONESHOT is refused (EINVAL),
+epoll-in-epoll is EPERM (nesting needs the callback machinery).
+
+Two bugs hit on the way:
+
+- the EPOLL_CTL op constants were swapped (Linux: ADD=1, DEL=2,
+  MOD=3): glibc's MOD reached the kernel's DEL branch, which deleted
+  the registration and made every later MOD/DEL return ENOENT. The
+  kernel printf trace caught it (the test's unbuffered stdout was
+  the other half -- glibc fully buffers, a hang or early death
+  swallows every [PASS] line; epoll_test runs setvbuf _IONBF).
+- pipeready is PIPE-level (it cannot see which end the file is), so
+  a read-only pipe end reported POLLOUT. fd_revents now masks the
+  result by the file's own open mode (read-only ends never report
+  write-readiness) -- this also fixes ppoll, which had the same
+  blind spot (nobody polled a read end for POLLOUT before).
+
+mkdir's syscall number moved 20 -> 8 (internal, stubs regenerate
+from the shared table): asm-generic 20 is epoll_create1, and glibc's
+epoll_wait/pwait path calls it -- the old custom numbering would
+have dispatched epoll_create1 into sys_mkdir. No external producer
+calls 20-as-mkdir (glibc/busybox mkdir goes through mkdirat=34).
+
+27th regression test epoll_test (33 checks). Verification: riscv
+SMP=1/2 and loongarch SMP=1/2 each 322/322, ALL GREEN, 0 "ack
+timeout" Warns.
